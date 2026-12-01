@@ -50,6 +50,7 @@ RETRIES = 2                              # extra attempts after a retryable erro
 RETRY_STATUS = frozenset({429, 500, 502, 503, 504, 529})
 BACKOFF_SECONDS = 2.0                    # first wait; doubled per attempt unless the API sends retry-after
 ERROR_TYPE = re.compile(r"[a-z_]{1,64}")   # an API error type is a fixed label; anything else is not shown
+EFFORTS = ("low", "medium", "high", "xhigh", "max")
 
 _sleep = time.sleep                      # replaced in tests
 
@@ -92,9 +93,13 @@ def cache_dir() -> Path:
     return Path(os.getenv("PBI_OUTPUT_DIR") or ROOT / "outputs") / ".llm_cache"
 
 
-def cache_key(system: str, prompt: str, schema: dict, model: str, prompt_version: str) -> str:
-    blob = json.dumps({"prompt_version": str(prompt_version), "model": model, "system": system, "prompt": prompt,
-                       "schema": schema}, sort_keys=True, ensure_ascii=False)
+def cache_key(system: str, prompt: str, schema: dict, model: str, prompt_version: str,
+              effort: str | None = None) -> str:
+    fields = {"prompt_version": str(prompt_version), "model": model, "system": system, "prompt": prompt,
+              "schema": schema}
+    if effort:                           # only when set, so answers cached before effort existed keep their keys
+        fields["effort"] = effort
+    blob = json.dumps(fields, sort_keys=True, ensure_ascii=False)
     return hashlib.sha256(blob.encode("utf-8")).hexdigest()
 
 
@@ -216,18 +221,21 @@ def _answer(response: Any) -> dict:
 
 
 def complete_json(system: str, prompt: str, schema: dict, *, prompt_version: str = "1",
-                  use_cache: bool = True) -> dict | None:
+                  use_cache: bool = True, effort: str | None = None) -> dict | None:
     """Ask Claude for a JSON object matching `schema`. Returns None when the LLM is off (LLM_PROVIDER=none).
 
-    `system` is the large shared context (prompt-cached), `prompt` the question for this call. Raises LLMRefused
-    when the model declines (show it as "LLM refused"), LLMError when the LLM is on but no valid answer comes back."""
+    `system` is the large shared context (prompt-cached), `prompt` the question for this call. `effort` (low,
+    medium, high, xhigh, max; default: the model's own) trades depth for tokens. Raises LLMRefused when the model
+    declines (show it as "LLM refused"), LLMError when the LLM is on but no valid answer comes back."""
     if not enabled():
         return None                      # off: not even the schema is checked, so a bad LLM caller can't break a run
     problem = schema_problem(schema)
     if problem:
         raise LLMError(f"the schema is not usable for structured outputs: {problem}")
+    if effort is not None and effort not in EFFORTS:
+        raise LLMError(f"effort must be one of {', '.join(EFFORTS)}, not {effort!r}")
     model = model_name()
-    key = cache_key(system, prompt, schema, model, prompt_version)
+    key = cache_key(system, prompt, schema, model, prompt_version, effort)
     path = cache_dir() / f"{key}.json"
     if use_cache:
         cached = _cache_read(path)
@@ -240,11 +248,14 @@ def complete_json(system: str, prompt: str, schema: dict, *, prompt_version: str
         raise LLMError("LLM_PROVIDER=anthropic but the anthropic package is not installed: "
                        "pip install -r requirements.txt") from None
     client = _client(anthropic)
+    output_config: dict = {"format": {"type": "json_schema", "schema": schema}}
+    if effort:
+        output_config["effort"] = effort
     request = dict(
         model=model, max_tokens=MAX_TOKENS,
         system=[{"type": "text", "text": system, "cache_control": {"type": "ephemeral"}}],
         messages=[{"role": "user", "content": prompt}],
-        output_config={"format": {"type": "json_schema", "schema": schema}},
+        output_config=output_config,
     )
     for attempt in range(RETRIES + 1):
         try:

@@ -157,6 +157,19 @@ def test_disk_cache_key(sdk, monkeypatch, tmp_path):
     assert len(sdk.requests) == 6
 
 
+def test_effort_is_sent_and_part_of_the_cache_key(sdk):
+    llm.complete_json(SYSTEM, PROMPT, SCHEMA, effort="medium")
+    assert sdk.requests[0]["output_config"] == {"format": {"type": "json_schema", "schema": SCHEMA},
+                                                "effort": "medium"}
+    llm.complete_json(SYSTEM, PROMPT, SCHEMA, effort="medium")         # cached
+    llm.complete_json(SYSTEM, PROMPT, SCHEMA, effort="low")            # another effort: another answer
+    llm.complete_json(SYSTEM, PROMPT, SCHEMA)                          # none: the model's default
+    assert len(sdk.requests) == 3 and "effort" not in sdk.requests[2]["output_config"]
+    assert llm.cache_key(SYSTEM, PROMPT, SCHEMA, "m", "1") == llm.cache_key(SYSTEM, PROMPT, SCHEMA, "m", "1", None)
+    with pytest.raises(llm.LLMError, match="effort must be one of"):
+        llm.complete_json(SYSTEM, PROMPT, SCHEMA, effort="extreme")
+
+
 def test_cache_records_the_model_used(sdk, monkeypatch, tmp_path):
     monkeypatch.setenv("LLM_MODEL", "claude-opus-5-5")
     llm.complete_json(SYSTEM, PROMPT, SCHEMA)
