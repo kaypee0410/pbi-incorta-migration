@@ -74,6 +74,20 @@ def columns_section(model: dict) -> list[dict]:
             for c in model.get("columns", []) if not c.get("auto_date")]
 
 
+def resolve(idx: ModelIndex, name: str, home: str):
+    """A bare [Name]: a measure if one has that name, else a column of the home table, else the only column of that
+    name in the model. Uses ModelIndex.resolve when the translator has it, so both always agree."""
+    if hasattr(idx, "resolve"):
+        return idx.resolve(name, home)
+    if idx.measure(name):
+        return "measure", idx.measure(name)
+    hit = idx.column(home, name)
+    if hit:
+        return "column", hit
+    cands = [k for k in idx.columns if k[1].lower() == str(name).lower()]
+    return ("column", cands[0]) if len(cands) == 1 else None
+
+
 def direct_columns(dax: str, idx: ModelIndex, home: str) -> list[str]:
     """Columns the measure's own DAX names (not the ones reached through other measures)."""
     try:
@@ -86,7 +100,7 @@ def direct_columns(dax: str, idx: ModelIndex, home: str) -> list[str]:
         if n[0] == "col":
             hit = idx.column(n[1], n[2])
         elif n[0] == "ref" and str(n[1]).lower() not in created:
-            kind, what = idx.resolve(n[1], home) or (None, None)     # the translator's rule for a bare [Name]
+            kind, what = resolve(idx, n[1], home) or (None, None)    # the translator's rule for a bare [Name]
             hit = what if kind == "column" else None
         if hit and ref(*hit) not in out:
             out.append(ref(*hit))
