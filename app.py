@@ -189,7 +189,8 @@ def create_job():
     name = secure_filename(f.filename) or "upload.pbix"
     if Path(name).suffix.lower() not in SUPPORTED_EXTENSIONS:
         return jsonify(error=f"{f.filename} is not a Power BI file. Use a .pbix, .pbit or .bim file."), 400
-    options = Options(read_data=request.form.get("read_data") == "on", incorta=request.form.get("incorta") == "on")
+    options = Options(read_data=request.form.get("read_data") == "on", incorta=request.form.get("incorta") == "on",
+                      explain_llm=request.form.get("explain_llm") == "on")
     job_id = uuid.uuid4().hex[:12]
     up_dir = UPLOADS / job_id
     up_dir.mkdir(parents=True, exist_ok=True)
