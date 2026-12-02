@@ -1,5 +1,6 @@
-"""pbi_insights/llm/glossary.py with complete_json replaced by a fake (no API, no key): the view, the batching, the
-evidence check, confirmed vs ambiguous vs assumed, the two shuffled runs, the dry run and the CLI."""
+"""pbi_insights/llm/glossary.py with complete_json replaced by a fake (no API, no key): the view, the relevance
+filter, the batching, the evidence check, kinds, phrases, the statuses, confidence, the two shuffled runs, the dry
+run and the CLI."""
 from __future__ import annotations
 
 import importlib.util
@@ -22,25 +23,31 @@ def project_map() -> dict:
                    {"name": "Branch", "power_query": None}],
         "columns": [{"table": "Stock", "name": "SOH Qty", "type": "Int64", "description": "", "folder": ""},
                     {"table": "Stock", "name": "Unused Col", "type": "String", "description": "", "folder": ""},
+                    {"table": "Stock", "name": "ERP Code", "type": "String", "description": "", "folder": ""},
                     {"table": "Branch", "name": "Region", "type": "String", "description": "Sales area", "folder": ""}],
         "measures": [
             {"name": "Total SOH", "table": "Stock", "folder": "KPIs", "format_string": "#,0",
-             "dax": "SUM(Stock[SOH Qty]) -- stock on hand, units", "measures_used": []},
+             "dax": "SUM(Stock[SOH Qty]) -- stock on hand, units", "measures_used": [],
+             "columns_used": ["Stock[SOH Qty]"], "base_columns": ["Stock[SOH Qty]"]},
             {"name": "GIT Value", "table": "Stock", "folder": "", "format_string": "", "dax": "1 + " * 600},
             {"name": "Other Measure", "table": "Stock", "folder": "", "format_string": "", "dax": "2"},
         ],
-        "pages": [{"name": "Overview", "slicers": [{"id": "OV-03", "field": "Branch[Region]"}], "visuals": [
-            {"id": "OV-01", "title": "Total SOH by Region", "decorative": False, "measures": ["Total SOH"],
-             "columns": ["Branch[Region]"], "filters": [], "slicers_on_page": ["Branch[Region]"]},
-            {"id": "OV-02", "title": "", "decorative": True},
-        ]}],
+        "pages": [{"name": "Overview", "filters": [],
+                   "slicers": [{"id": "OV-03", "field": "Branch[Region]", "fields": ["Branch[Region]"]}],
+                   "visuals": [
+                       {"id": "OV-01", "title": "Total SOH by Region", "decorative": False,
+                        "measures": ["Total SOH", "GIT Value"], "columns": ["Branch[Region]"], "filters": [],
+                        "slicers_on_page": ["Branch[Region]"]},
+                       {"id": "OV-02", "title": "", "decorative": True}]}],
+        "report_filters": [],
         "relationships": [{"from": "Stock[BranchID]", "to": "Branch[BranchID]"}],
         "rls_roles": ["Managers"],
         "candidates": {
             "uppercase_tokens": [
                 {"token": "SOH", "count": 3, "places": ["column: Stock[SOH Qty]", "measure: Stock[Total SOH]",
                                                         "visual: OV-01"]},
-                {"token": "GIT", "count": 1, "places": ["measure: Stock[GIT Value]"]}],
+                {"token": "GIT", "count": 1, "places": ["measure: Stock[GIT Value]"]},
+                {"token": "ERP", "count": 1, "places": ["column: Stock[ERP Code]"]}],
             "word_parts": [
                 {"part": "Total", "count": 2, "places": ["measure: Stock[Total SOH]", "visual: OV-01"]},
                 {"part": "SOH", "count": 3, "places": ["column: Stock[SOH Qty]", "measure: Stock[Total SOH]",
@@ -73,21 +80,134 @@ def ask(monkeypatch, tmp_path, answer, pm=None, **kwargs):
     return result, fake, said
 
 
-def term(name, meaning, evidence=(), confidence="medium", note=""):
-    return {"term": name, "meaning": meaning, "note": note, "evidence": list(evidence), "confidence": confidence}
+def term(name, meaning, evidence=(), confidence="high", note="", kind="abbreviation"):
+    return {"term": name, "kind": kind, "meaning": meaning, "note": note, "evidence": list(evidence),
+            "confidence": confidence}
+
+
+def same_each_run(*terms):
+    return lambda n, prompt: {"terms": list(terms)}
 
 
 def prompt_terms(prompt: str) -> list[str]:
     return json.loads(prompt.split("Candidates (in this order):\n", 1)[1])
 
 
+def by_term(result: dict) -> dict:
+    return {t["term"]: t for t in result["terms"]}
+
+
+# ------------------------------------------------------------------------------------------------ relevance
+def test_used_columns_come_from_measures_visuals_filters_and_slicers():
+    pm = project_map()
+    pm["report_filters"] = [{"field": "Stock[Report Col]", "field_kind": "Column"}]
+    pm["pages"][0]["filters"] = [{"field": "Stock[Page Col]", "field_kind": "Column"},
+                                 {"field": "Stock[Total SOH]", "field_kind": "Measure"}]
+    pm["pages"][0]["visuals"][0]["filters"] = [{"field": "Stock[Visual Col]", "field_kind": "Column"}]
+    pm["pages"][0]["visuals"][0]["columns"] = ["Branch[Region]", "Sum(Stock[Agg Col])"]
+    pm["pages"][0]["slicers"] = [{"id": "OV-03", "field": "Stock[Slicer Col]", "fields": ["Stock[Slicer Col]"]}]
+    used = g.used_columns(pm)
+    for col in ("Stock[SOH Qty]", "Branch[Region]", "Stock[Agg Col]", "Stock[Report Col]", "Stock[Page Col]",
+                "Stock[Visual Col]", "Stock[Slicer Col]"):
+        assert col in used
+    assert "Stock[ERP Code]" not in used and "Stock[Total SOH]" not in used          # a measure filter is no column
+
+
+def test_unused_erp_column_candidate_is_not_sent(monkeypatch, tmp_path):
+    sent, not_sent = g.select_candidates(project_map())
+    assert [c["term"] for c in sent] == ["SOH", "GIT", "Total"] and all(c["used_in_report"] for c in sent)
+    assert [(c["term"], c["used_in_report"]) for c in not_sent] == [("ERP", False)]
+    result, fake, _ = ask(monkeypatch, tmp_path, same_each_run())
+    assert result["not_sent"] == ["ERP"] and result["counts"]["not_sent"] == 1
+    assert all("ERP" not in prompt_terms(c["prompt"]) and "ERP Code" not in c["system"] for c in fake.calls)
+    every, _, _ = ask(monkeypatch, tmp_path, same_each_run(), all_candidates=True)
+    assert every["not_sent"] == []
+    sent_all, _ = g.select_candidates(project_map(), all_candidates=True)
+    assert {c["term"]: c["used_in_report"] for c in sent_all}["ERP"] is False       # marked, but sent
+
+
+def chain_map() -> dict:
+    """project_map() plus measures reached in every way the report can reach them, and two that it cannot."""
+    pm = project_map()
+    pm["tables"] += [{"name": t, "power_query": None}
+                     for t in ("Calc", "Staging", "Filtered", "PageF", "ReportF", "Deep", "Nested", "Orphan")]
+    pm["columns"] += [{"table": t, "name": c, "type": "String", "description": "", "folder": ""}
+                      for t, c in (("Staging", "Raw"), ("Deep", "Leaf"), ("Orphan", "Lonely"))]
+    pm["measures"] += [
+        {"name": "Calc M", "table": "Calc", "dax": "[Deep M]", "measures_used": ["Deep M"],
+         "measures_used_all": ["Deep M"]},                                            # on a visual
+        {"name": "Deep M", "table": "Deep", "dax": "SUM(Deep[Leaf])", "columns_used": ["Deep[Leaf]"],
+         "base_columns": ["Deep[Leaf]"]},                                             # reached through Calc M
+        {"name": "Filter M", "table": "Filtered", "dax": "1"},                        # in a visual filter
+        {"name": "Page M", "table": "PageF", "dax": "1"},                             # in a page filter
+        {"name": "Report M", "table": "ReportF", "dax": "1"},                         # in a report filter
+        {"name": "Inner M", "table": "Nested", "dax": "1"},                           # used only by Outer M ...
+        {"name": "Outer M", "table": "Stock", "dax": "[Inner M] + SUM(Orphan[Lonely])",
+         "measures_used": ["Inner M"], "measures_used_all": ["Inner M"],
+         "columns_used": ["Orphan[Lonely]"], "base_columns": ["Orphan[Lonely]"]},     # ... which nothing uses
+    ]
+    visual = pm["pages"][0]["visuals"][0]
+    visual["measures"] = ["Total SOH", "GIT Value", "Calc M"]
+    visual["filters"] = [{"field": "Filtered[Filter M]", "field_kind": "Measure"}]
+    pm["pages"][0]["filters"] = [{"field": "PageF[Page M]", "field_kind": "Measure"}]
+    pm["report_filters"] = [{"field": "ReportF[Report M]", "field_kind": "Measure"}]
+    return pm
+
+
+def test_measures_are_used_only_through_the_report():
+    pm = chain_map()
+    assert g.report_measures(pm) == {"Total SOH", "GIT Value", "Calc M", "Deep M", "Filter M", "Page M", "Report M"}
+    assert "Deep[Leaf]" in g.used_columns(pm)                     # through Calc M -> Deep M
+    assert "Orphan[Lonely]" not in g.used_columns(pm)             # only the unused Outer M reads it
+
+
+def test_used_tables_through_columns_and_measures():
+    tables = g.used_tables(chain_map())
+    assert tables == {"Stock", "Branch", "Calc", "Deep", "Filtered", "PageF", "ReportF"}
+    assert not {"Nested", "Orphan", "Staging"} & tables          # an unused chain and an untouched table
+
+
+def test_measure_places_count_only_for_used_measures():
+    pm = chain_map()
+    pm["candidates"]["uppercase_tokens"] += [
+        {"token": "DEEP", "count": 1, "places": ["measure: Deep[Deep M]"]},      # reached through Calc M
+        {"token": "INN", "count": 1, "places": ["measure: Nested[Inner M]"]},    # only the unused Outer M uses it
+        {"token": "OTH", "count": 1, "places": ["measure: Stock[Other Measure]"]}]  # not used at all
+    sent, not_sent = g.select_candidates(pm)
+    assert "DEEP" in {c["term"] for c in sent}
+    assert {"INN", "OTH"} <= {c["term"] for c in not_sent}
+
+
+def test_a_table_name_counts_when_the_table_is_used():
+    pm = project_map()
+    pm["tables"].append({"name": "Staging", "power_query": {"source_tables": ["erp.STG_ITEMS"]}})
+    pm["columns"].append({"table": "Staging", "name": "Raw", "type": "String", "description": "", "folder": ""})
+    pm["candidates"]["uppercase_tokens"] += [
+        {"token": "STK", "count": 1, "places": ["table: Stock"]},                       # Stock has a used column
+        {"token": "BRN", "count": 1, "places": ["table: Branch"]},                      # Branch[Region] on a visual
+        {"token": "STG", "count": 1, "places": ["table: Staging"]},                     # nothing in Staging is used
+        {"token": "ITM", "count": 1, "places": ["source: Staging <- erp.STG_ITEMS"]},   # source objects stay unsent
+        {"token": "KPI", "count": 1, "places": ["folder: KPIs"]},                       # folders too
+        {"token": "MGR", "count": 1, "places": ["role: Managers"]}]                     # and roles
+    sent, not_sent = g.select_candidates(pm)
+    assert {"STK", "BRN"} <= {c["term"] for c in sent}
+    assert {c["term"] for c in not_sent} == {"ERP", "STG", "ITM", "KPI", "MGR"}
+
+
+def test_a_column_used_only_by_a_slicer_counts_as_used():
+    pm = project_map()
+    pm["candidates"]["uppercase_tokens"].append({"token": "RGN", "count": 1, "places": ["column: Branch[Region]"]})
+    pm["pages"][0]["visuals"][0]["columns"] = []                                       # only the slicer uses it
+    assert "RGN" in [c["term"] for c in g.select_candidates(pm)[0]]
+
+
 # ------------------------------------------------------------------------------------------------ the view
 def test_view_keeps_only_what_the_glossary_needs():
     [view] = g.glossary_view(project_map())
     assert set(view) == {"candidates", "measures", "columns", "tables", "pages", "visuals"}
-    assert [c["term"] for c in view["candidates"]] == ["SOH", "GIT", "Total"]          # SOH merged once
-    assert view["candidates"][0]["places"] == ["column: Stock[SOH Qty]", "measure: Stock[Total SOH]",
-                                               "visual: OV-01"]
+    assert [c["term"] for c in view["candidates"]] == ["SOH", "GIT", "Total"]          # SOH merged once, ERP not sent
+    assert view["candidates"][0] == {"term": "SOH", "places": ["column: Stock[SOH Qty]", "measure: Stock[Total SOH]",
+                                                               "visual: OV-01"]}
     assert view["columns"] == [{"table": "Stock", "name": "SOH Qty", "type": "Int64"}]  # unused columns left out
     assert [m["name"] for m in view["measures"]] == ["Total SOH", "GIT Value"]         # Other Measure left out
     soh = view["measures"][0]
@@ -100,7 +220,7 @@ def test_view_keeps_only_what_the_glossary_needs():
     assert view["pages"] == ["Overview"]
     assert view["visuals"] == [{"id": "OV-01", "page": "Overview", "title": "Total SOH by Region"}]
     text = json.dumps(view)
-    for left_out in ("Unused Col", "Sales area", "Other Measure", "relationships", "slicers", "BranchID"):
+    for left_out in ("Unused Col", "ERP Code", "Sales area", "Other Measure", "relationships", "slicers", "BranchID"):
         assert left_out not in text
 
 
@@ -143,6 +263,7 @@ def test_a_candidate_too_big_for_any_batch_gets_its_own():
                        "dax": ("x" * 1500) if i == 0 else "1"} for i in range(4)]
     pm["candidates"] = {"uppercase_tokens": [{"token": f"T{i}", "count": 1, "places": [f"measure: Stock[M{i}]"]}
                                              for i in range(4)], "word_parts": []}
+    pm["pages"][0]["visuals"][0]["measures"] = [f"M{i}" for i in range(4)]       # so every candidate is used
     small = g.glossary_view({**pm, "measures": pm["measures"][1:],
                              "candidates": {"uppercase_tokens": pm["candidates"]["uppercase_tokens"][1:]}})[0]
     limit = len(g._dumps(small)) + 10                    # room for T1-T3 together, never for T0's long DAX
@@ -159,110 +280,159 @@ def test_known_names_cover_every_kind_of_name():
     assert "" not in known
 
 
+# ------------------------------------------------------------------------------------------------ meanings
+@pytest.mark.parametrize("a, b, agree", [
+    ("Sales at reduced (discounted) prices", "Sales at reduced price", True),   # brackets and plurals
+    ("Goods in transit", "Gift item tax", False),                               # nothing in common
+    ("Stock on hand", "Stock on hand quantity", True),                          # one set inside the other
+    ("Stock on hand", "  stock ON hand ", True),                                # case and spaces
+    ("Stock-on-hand.", "stock on hand", True),                                  # punctuation
+    ("The value of the stock, by branch", "stock value with branch", True),     # stop words incl. by, with
+    ("Goods in transit value", "Goods in transit cost", True),                  # Jaccard 2/4 = 0.5: the boundary
+    ("Goods in transit value", "Goods transit cost price", False),              # 2/5 = 0.4, neither inside
+    ("Gas cost [estimate]", "gas costs", True),                                 # 'gas' (3 letters) keeps its s
+    ("", "", False), ("of the", "of the", False),                               # no words left: never agreement
+])
+def test_same_meaning(a, b, agree):
+    assert g.same_meaning(a, b) is agree
+
+
+def test_meaning_words_normalise():
+    assert g.meaning_words("Sales at reduced (discounted) prices") == {"sale", "at", "reduced", "price"}
+    assert g.meaning_words("Units [estimated] by gas") == {"unit", "gas"}
+
+
 # ------------------------------------------------------------------------------------------------ the pass
 def test_two_runs_per_batch_same_context_shuffled_candidates(monkeypatch, tmp_path):
     pm = big_map(12)
-    _, fake, _ = ask(monkeypatch, tmp_path, lambda n, p: {"terms": []}, pm=pm)
+    _, fake, _ = ask(monkeypatch, tmp_path, same_each_run(), pm=pm)
     assert len(fake.calls) == 2
     first, second = fake.calls
     assert first["system"] == second["system"]                              # cached prefix for the second run
     assert sorted(prompt_terms(first["prompt"])) == sorted(prompt_terms(second["prompt"]))
     assert prompt_terms(first["prompt"]) != prompt_terms(second["prompt"])
     assert first["prompt"].startswith(g.PROMPT_FILE.read_text(encoding="utf-8").strip())
-    assert first["effort"] == "medium" and first["prompt_version"] == g.PROMPT_VERSION
+    assert first["effort"] == "medium" and first["prompt_version"] == "glossary-4"
     assert first["schema"] == g.SCHEMA and schema_problem(g.SCHEMA) is None
-    assert ("meaning: the shortest expansion or definition (at most 8 words), no explanation; put any explanation "
-            "in a separate field note") in first["prompt"]
+    for line in ("meaning: the shortest expansion or definition (at most 8 words), no explanation; put any "
+                 "explanation in a separate field note",
+                 "Answer each candidate on its own; do not merge two candidates into one answer. You may add "
+                 "phrases separately with kind 'phrase'.",
+                 "For every candidate"):
+        assert line in first["prompt"]
     item = g.SCHEMA["properties"]["terms"]["items"]
-    assert item["properties"]["note"] == {"type": "string"} and "note" in item["required"]
-    _, again, _ = ask(monkeypatch, tmp_path, lambda n, p: {"terms": []}, pm=pm)
+    assert item["properties"]["kind"]["enum"] == ["abbreviation", "code", "domain_term", "technical",
+                                                  "ordinary_word", "phrase"]
+    assert {"kind", "note"} <= set(item["required"])
+    _, again, _ = ask(monkeypatch, tmp_path, same_each_run(), pm=pm)
     assert [c["prompt"] for c in again.calls] == [c["prompt"] for c in fake.calls]   # repeatable: disk cache hits
 
 
-def test_confirmed_and_ambiguous(monkeypatch, tmp_path):
+def test_statuses_confirmed_ambiguous_single_run(monkeypatch, tmp_path):
     def answer(n, prompt):
         if n == 1:
             return {"terms": [term("SOH", "Stock on hand", ["Total SOH", "Stock[SOH Qty]"], "high"),
-                              term("GIT", "Goods in transit", ["GIT Value"]),
-                              term("Total", "Sum of values", ["Total SOH"])]}
-        return {"terms": [term("soh", "  stock ON hand ", ["Total SOH"], "high"),
-                          term("GIT", "General inventory total", ["GIT Value"], "low")]}
+                              term("GIT", "Goods in transit", ["GIT Value"], "medium"),
+                              term("Total", "Sum of values", ["Total SOH"], "high", kind="technical")]}
+        return {"terms": [term("soh", "  stock ON hand quantity ", ["Total SOH"], "high"),
+                          term("GIT", "Gift item tax", ["GIT Value"], "low")]}
     result, _, said = ask(monkeypatch, tmp_path, answer)
-    by = {t["term"]: t for t in result["terms"]}
-    assert by["SOH"]["status"] == "confirmed" and by["SOH"]["meaning"] == "Stock on hand"
-    assert by["SOH"]["confidence"] == "high" and by["SOH"]["evidence"] == ["Total SOH", "Stock[SOH Qty]"]
-    assert by["GIT"]["status"] == "ambiguous" and by["GIT"]["meanings"] == ["Goods in transit", "General inventory total"]
-    assert "meaning" not in by["GIT"] and by["GIT"]["model_confidence"] == ["medium", "low"]
-    assert by["Total"]["status"] == "ambiguous" and by["Total"]["found_in_runs"] == 1     # answered in one run only
-    assert result["counts"] == {"confirmed": 1, "assumed": 0, "ambiguous": 2}
-    saved = json.loads((tmp_path / "shop_glossary.json").read_text(encoding="utf-8"))
-    assert saved["terms"] == result["terms"] and saved["model"] == "claude-sonnet-5-5"
-    assert any("1 confirmed" in s for s in said)
-
-
-@pytest.mark.parametrize("a, b, agree", [
-    ("Stock on hand", "Stock on hand quantity", True),        # one word set inside the other
-    ("Goods in transit", "Gift item tax", False),             # nothing in common
-    ("Stock on hand", "  stock ON hand ", True),              # case and spaces
-    ("Stock-on-hand.", "stock on hand", True),                # punctuation
-    ("The value of the stock", "stock value", True),          # stop words
-    ("Goods in transit stock value", "Goods in transit stock cost", True),  # Jaccard 3/5 = 0.6: the boundary
-    ("Goods in transit value", "Goods in transit cost", False),  # Jaccard 2/4 = 0.5
-    ("Goods in transit value", "Goods transit cost price", False),  # Jaccard 2/5 = 0.4, neither inside the other
-    ("", "", False), ("of the", "of the", False),             # no words left: never agreement
-])
-def test_same_meaning(a, b, agree):
-    assert g.same_meaning(a, b) is agree
-
-
-def test_meaning_overlap_decides_confirmed_or_ambiguous(monkeypatch, tmp_path):
-    def answer(n, prompt):
-        if n == 1:
-            return {"terms": [term("SOH", "Stock on hand", ["Total SOH"], note="units in the warehouse"),
-                              term("GIT", "Goods in transit", ["GIT Value"])]}
-        return {"terms": [term("SOH", "Stock on hand quantity", ["Total SOH"]),
-                          term("GIT", "Gift item tax", ["GIT Value"])]}
-    result, _, _ = ask(monkeypatch, tmp_path, answer)
-    by = {t["term"]: t for t in result["terms"]}
-    assert by["SOH"]["status"] == "confirmed" and by["SOH"]["meaning"] == "Stock on hand"    # first run's wording
-    assert by["SOH"]["agreement"] == round(2 / 3, 2) and by["SOH"]["notes"] == ["units in the warehouse"]
+    by = by_term(result)
+    assert by["SOH"]["status"] == "confirmed" and by["SOH"]["meaning"] == "Stock on hand"   # first run's wording
+    assert by["SOH"]["kinds"] == ["abbreviation", "abbreviation"] and by["SOH"]["used_in_report"] is True
     assert by["GIT"]["status"] == "ambiguous" and by["GIT"]["meanings"] == ["Goods in transit", "Gift item tax"]
-    assert by["GIT"]["agreement"] == 0.0
+    assert by["Total"]["status"] == "single_run" and by["Total"]["found_in_runs"] == 1     # second run left it out
+    assert result["counts"]["confirmed"] == 1 and result["counts"]["ambiguous"] == 1
+    assert result["counts"]["single_run"] == 1
+    saved = json.loads((tmp_path / "shop_glossary.json").read_text(encoding="utf-8"))
+    assert saved["terms"] == result["terms"] and saved["prompt_version"] == "glossary-4"
+    assert any("1 confirmed" in s and "1 single run" in s for s in said)
 
 
-def test_evidence_matches_ignoring_case_and_spaces(monkeypatch, tmp_path):
-    def answer(n, prompt):
-        return {"terms": [term("SOH", "Stock on hand", [" total soh ", "STOCK[SOH  QTY]", "kpis", "TotalSOH"])]}
-    result, _, _ = ask(monkeypatch, tmp_path, answer)
-    soh = result["terms"][0]
-    assert soh["status"] == "confirmed" and soh["missing_evidence"] == []
-    assert soh["evidence"] == ["Total SOH", "Stock[SOH Qty]", "KPIs"]          # the map's spelling, once each
-    assert soh["confidence"] == "high"
-
-
-def test_evidence_must_exist_in_the_map(monkeypatch, tmp_path):
-    def answer(n, prompt):
-        return {"terms": [term("GIT", "Goods in transit", ["GIT Value", "Transit Table"]),
-                          term("SOH", "Stock on hand", ["Nowhere"]),
-                          term("Total", "Sum", [])]}
-    result, _, _ = ask(monkeypatch, tmp_path, answer)
-    by = {t["term"]: t for t in result["terms"]}
-    assert by["GIT"]["status"] == "assumed" and by["GIT"]["missing_evidence"] == ["Transit Table"]
-    assert by["GIT"]["evidence"] == ["GIT Value"] and by["GIT"]["confidence"] == "medium"
-    assert by["SOH"]["status"] == "assumed" and by["SOH"]["confidence"] == "low"
-    assert by["Total"]["status"] == "confirmed" and by["Total"]["confidence"] == "low"     # no evidence, none false
-
-
-def test_skipped_unexpected_and_failed_runs(monkeypatch, tmp_path):
+def test_single_run_after_a_failed_run_is_capped_at_medium(monkeypatch, tmp_path):
     def answer(n, prompt):
         if n == 2:
             return LLMRefused("LLM refused (category: cyber)")
-        return {"terms": [term("SOH", "Stock on hand", ["Total SOH"]), term("XYZ", "Not a candidate")]}
+        return {"terms": [term("SOH", "Stock on hand", ["Total SOH", "Stock[SOH Qty]"], "high"),
+                          term("XYZ", "Not a candidate")]}
     result, _, said = ask(monkeypatch, tmp_path, answer)
+    soh = by_term(result)["SOH"]
+    assert soh["status"] == "single_run" and soh["confidence"] == "medium"        # high evidence, capped
     assert result["errors"] == [{"batch": 1, "run": 2, "error": "LLM refused (category: cyber)"}]
-    assert result["terms"][0]["term"] == "SOH" and result["terms"][0]["status"] == "ambiguous"
     assert result["not_returned"] == ["GIT", "Total"] and result["unexpected_terms"] == ["XYZ"]
     assert any("LLM refused" in s for s in said)
+
+
+@pytest.mark.parametrize("evidence_names, model, expected", [
+    (["Total SOH", "Stock[SOH Qty]"], ("high", "high"), "high"),
+    (["Total SOH", "Stock[SOH Qty]"], ("high", "low"), "low"),      # the lowest model rating wins
+    (["Total SOH"], ("high", "high"), "medium"),                    # one existing name: medium at most
+    (["Total SOH", "Stock[SOH Qty]"], ("medium", "high"), "medium"),
+])
+def test_confidence_is_the_lower_of_evidence_and_model(monkeypatch, tmp_path, evidence_names, model, expected):
+    def answer(n, prompt):
+        return {"terms": [term("SOH", "Stock on hand", evidence_names, model[n - 1])]}
+    result, _, _ = ask(monkeypatch, tmp_path, answer)
+    soh = by_term(result)["SOH"]
+    assert soh["status"] == "confirmed" and soh["confidence"] == expected
+    assert soh["model_confidence"] == list(model)
+
+
+def test_place_label_citations_match(monkeypatch, tmp_path):
+    result, _, _ = ask(monkeypatch, tmp_path, same_each_run(
+        term("SOH", "Stock on hand", ["table: Stock", "column: Stock[SOH Qty]", "MEASURE:  total soh",
+                                      "source: Stock <- dbo.StockOnHand", "visual: OV-01", "page: Overview"])))
+    soh = by_term(result)["SOH"]
+    assert soh["evidence"] == ["Stock", "Stock[SOH Qty]", "Total SOH", "dbo.StockOnHand", "OV-01", "Overview"]
+    assert soh["missing_evidence"] == [] and soh["status"] == "confirmed"
+    assert g.strip_place_label("table: Stock") == "Stock" and g.strip_place_label("Ratio: 2") == "Ratio: 2"
+
+
+def test_evidence_matches_ignoring_case_and_spaces(monkeypatch, tmp_path):
+    result, _, _ = ask(monkeypatch, tmp_path, same_each_run(
+        term("SOH", "Stock on hand", [" total soh ", "STOCK[SOH  QTY]", "kpis", "TotalSOH"])))
+    soh = by_term(result)["SOH"]
+    assert soh["status"] == "confirmed" and soh["missing_evidence"] == []
+    assert soh["evidence"] == ["Total SOH", "Stock[SOH Qty]", "KPIs"]          # the map's spelling, once each
+
+
+def test_assumed_only_when_no_cited_name_exists(monkeypatch, tmp_path):
+    result, _, _ = ask(monkeypatch, tmp_path, same_each_run(
+        term("GIT", "Goods in transit", ["GIT Value", "Transit Table"], "medium"),   # one valid, one invalid
+        term("SOH", "Stock on hand", ["Nowhere", "Neither"]),                       # none valid
+        term("Total", "Sum", [])))                                                   # nothing cited
+    by = by_term(result)
+    assert by["GIT"]["status"] == "confirmed" and by["GIT"]["evidence"] == ["GIT Value"]
+    assert by["GIT"]["missing_evidence"] == ["Transit Table"] and by["GIT"]["confidence"] == "medium"
+    assert by["SOH"]["status"] == "assumed" and by["SOH"]["confidence"] == "low"
+    assert by["Total"]["status"] == "assumed"
+
+
+def test_ordinary_words_are_listed_apart(monkeypatch, tmp_path):
+    def answer(n, prompt):
+        return {"terms": [term("Total", "", kind="ordinary_word"),
+                          term("GIT", "Goods in transit", ["GIT Value"], kind="ordinary_word" if n == 1 else "code"),
+                          term("SOH", "Stock on hand", ["Total SOH"])]}
+    result, _, _ = ask(monkeypatch, tmp_path, answer)
+    assert result["ordinary_words"] == ["Total"] and "Total" not in by_term(result)
+    git = by_term(result)["GIT"]
+    assert git["kinds"] == ["ordinary_word", "code"]                 # the runs disagree on the kind: still a term
+    assert result["counts"]["ordinary_words"] == 1
+
+
+def test_phrases_are_kept_only_with_existing_evidence(monkeypatch, tmp_path):
+    result, _, _ = ask(monkeypatch, tmp_path, same_each_run(
+        term("SOH", "Stock on hand", ["Total SOH"]),
+        term("Stock On Hand Total", "Total units in stock", ["column: Stock[SOH Qty]"], kind="phrase"),
+        term("Gross Margin", "Sales minus cost", ["Margin Table"], kind="phrase"),
+        term("Random Term", "Not a phrase", ["Total SOH"], kind="domain_term")))
+    by = by_term(result)
+    phrase = by["Stock On Hand Total"]
+    assert phrase["kinds"] == ["phrase", "phrase"] and phrase["status"] == "confirmed"
+    assert phrase["places"] == [] and phrase["used_in_report"] is None
+    assert result["phrases_dropped"] == ["Gross Margin"] and "Gross Margin" not in by
+    assert result["unexpected_terms"] == ["Random Term"]                # not a candidate and not a phrase
+    assert result["counts"]["phrases_kept"] == 1 and result["counts"]["phrases_dropped"] == 1
 
 
 def test_dry_run_makes_no_api_call(monkeypatch, tmp_path):
@@ -275,6 +445,7 @@ def test_dry_run_makes_no_api_call(monkeypatch, tmp_path):
     [line] = said
     chars = len(g._dumps(g.glossary_view(project_map())[0]))
     assert f"{chars:,} characters" in line and f"about {chars // 4:,} tokens" in line and "1 batch(es)" in line
+    assert "3 candidates sent, 1 not sent" in line
     assert not list(tmp_path.iterdir())
 
 
@@ -312,11 +483,13 @@ def test_places_written_by_dump_context_are_understood(pbit):
     kpi = next(c for c in view["candidates"] if c["term"] == "KPI")
     assert "measure: Orders[Price KPI]" in kpi["places"]
     assert "Price KPI" in {m["name"] for m in view["measures"]}
-    assert all(not k.startswith("_") for k in view)
+    assert "Branch[Channel]" in g.used_columns(pm)                     # the test page's slicer field
 
 
 def test_cli_dry_run(pbit, capsys):
     cli = _load("build_glossary_cli", ROOT / "tools" / "build_glossary.py")
     assert cli.main([str(pbit), "--dry-run"]) == 0
-    out = capsys.readouterr().out
-    assert "characters" in out and "tokens" in out and "batch(es)" in out
+    default = capsys.readouterr().out
+    assert cli.main([str(pbit), "--dry-run", "--all-candidates"]) == 0
+    every = capsys.readouterr().out
+    assert "batch(es)" in default and "0 not sent" in every

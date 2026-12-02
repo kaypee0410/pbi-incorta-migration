@@ -6,24 +6,37 @@ own metadata by Claude and checked in code.
 
 Input is the project map of tools/dump_context.py (metadata only: names, DAX, no data rows).
 
-The view holds the candidates (uppercase tokens and recurring word parts, each with its places), the measures named
-in those places (name, table, folder, format string, DAX cut to 1,500 characters, comments kept), the columns named
-in those places, every table with its Power Query source tables, the page names and the visual titles. Other
-columns, relationships, slicers and visual fields are left out. When the view is over max_chars, the candidates are
-split into batches; a candidate always travels with all its places and the measures and columns they name.
+Which candidates are sent: by default only those used in the report, following the chain from the report itself.
+A measure is used when it is on a visual, in a visual, page or report filter, or in measures_used_all of such a
+measure. A column is used when a used measure, a visual, a filter or a slicer uses it (the map has no filter or
+slicer places: they count through the columns they filter). A table is used when it has a used column or a used
+measure. A candidate is used when one of its places is a visual, a page, or a used measure, column or table; source
+objects, folders and roles never make it used. all_candidates=True sends every candidate. The others are listed
+under "not_sent".
+
+The view holds the sent candidates (each with its places), the measures named in those places (name, table, folder,
+format string, DAX cut to 1,500 characters, comments kept), the columns named in those places, every table with its
+Power Query source tables, the page names and the visual titles. Other columns, relationships, slicers and visual
+fields are left out. When the view is over max_chars, the candidates are split into batches; a candidate always
+travels with all its places and the measures and columns they name.
 
 Each batch is sent twice. The view is the system prompt (identical in both runs, so the second run reads it from
 the prompt cache); the user prompt is pbi_insights/llm/prompts/glossary.md followed by the candidate terms in a
-shuffled order (a different, repeatable order per run). The model gives a short meaning (at most 8 words) and puts
-any explanation in `note`. Then, in code:
-  - evidence: every name the model cites must exist in the map, ignoring case and spaces (the map's own spelling is
-    kept); a term citing a name that does not is "assumed".
-  - agreement: the meanings of the two runs are compared as word sets (lowercase, punctuation stripped, stop words
-    dropped): Jaccard similarity >= 0.6, or one set inside the other, is "confirmed" and the first run's meaning is
-    kept; otherwise, or for a term answered in one run only, "ambiguous", keeping every meaning given.
-    Order of precedence: ambiguous, then assumed, then confirmed.
-  - confidence: high = 2 or more cited names that exist, medium = 1, low = 0 (the model's own rating is kept apart
-    as model_confidence).
+shuffled order (a different, repeatable order per run). The model answers every candidate with a kind
+(abbreviation, code, domain_term, technical, ordinary_word), a short meaning (none for an ordinary word) and any
+explanation in `note`; it may add multi-word phrases with kind "phrase". Then, in code:
+  - ordinary words: a candidate every answering run calls ordinary_word goes to "ordinary_words", not "terms".
+  - phrases: kept as terms when at least one cited name exists in the map, else listed in "phrases_dropped".
+  - evidence: a leading place label ("table: ", "column: ", ...) is stripped from each cited name, then the name is
+    matched to the map ignoring case and spaces (the map's own spelling is kept). Names that match are the
+    evidence, the others are listed in missing_evidence.
+  - status, in this order: "single_run" when only one run answered the term; "ambiguous" when the two meanings
+    differ; "assumed" when none of the cited names exists in the map (or nothing was cited); else "confirmed".
+    Two meanings agree when their normalised word sets (lowercase, text in brackets removed, punctuation stripped,
+    stop words dropped, a trailing "s" stripped from words over 3 letters) have Jaccard similarity >= 0.5 or one
+    set contains the other; the first run's meaning is kept.
+  - confidence: the lower of the evidence level (high = 2 or more existing names, medium = 1, low = 0) and the
+    lowest model_confidence; a single_run term is capped at medium.
 """
 from __future__ import annotations
 
@@ -38,24 +51,28 @@ from typing import Any, Callable
 from .client import ROOT, LLMError, complete_json, enabled, model_name
 
 PROMPT_FILE = Path(__file__).parent / "prompts" / "glossary.md"
-PROMPT_VERSION = "glossary-2"
+PROMPT_VERSION = "glossary-4"
 DAX_LIMIT = 1500
 RUNS = 2
 EFFORT = "medium"
-SIMILAR = 0.6                            # Jaccard similarity of the two runs' meaning words that counts as agreement
-STOP_WORDS = frozenset({"a", "an", "the", "of", "on", "in", "for", "and", "or", "to"})
+SIMILAR = 0.5                            # Jaccard similarity of the two runs' meaning words that counts as agreement
+STOP_WORDS = frozenset({"a", "an", "the", "of", "on", "in", "for", "and", "or", "to", "by", "with"})
+KINDS = ("abbreviation", "code", "domain_term", "technical", "ordinary_word", "phrase")
+LEVELS = ("low", "medium", "high")
+PLACE_LABELS = ("table", "column", "measure", "page", "visual", "source", "folder", "role")
 SCHEMA = {
     "type": "object",
     "properties": {"terms": {"type": "array", "items": {
         "type": "object",
         "properties": {
             "term": {"type": "string"},
+            "kind": {"type": "string", "enum": list(KINDS)},
             "meaning": {"type": "string"},
             "note": {"type": "string"},
             "evidence": {"type": "array", "items": {"type": "string"}},
             "confidence": {"type": "string", "enum": ["high", "medium", "low"]},
         },
-        "required": ["term", "meaning", "note", "evidence", "confidence"],
+        "required": ["term", "kind", "meaning", "note", "evidence", "confidence"],
         "additionalProperties": False,
     }}},
     "required": ["terms"],
@@ -72,7 +89,7 @@ def _dumps(obj: Any) -> str:
     return json.dumps(obj, ensure_ascii=False, separators=(",", ":"))
 
 
-# ------------------------------------------------------------------------------------------------ the view
+# ------------------------------------------------------------------------------------------------ candidates
 def candidates(project_map: dict) -> list[dict]:
     """Uppercase tokens, then word parts, merged by term (case-insensitive), each with all its places."""
     merged: dict[str, dict] = {}
@@ -89,6 +106,102 @@ def candidates(project_map: dict) -> list[dict]:
     return list(merged.values())
 
 
+def _filters(project_map: dict) -> list[dict]:
+    """Every report, page and visual filter in the map."""
+    filters = list(project_map.get("report_filters") or [])
+    for p in project_map.get("pages", []):
+        filters += p.get("filters") or []
+        for v in p.get("visuals", []):
+            filters += v.get("filters") or []
+    return filters
+
+
+def report_measures(project_map: dict) -> set[str]:
+    """Names of the measures the report uses: on a visual, in a visual, page or report filter, and every measure
+    in measures_used_all of those (followed through measures_used as well, for a map without measures_used_all).
+    A measure only another unused measure needs is not one of them."""
+    measures = {m["name"]: m for m in project_map.get("measures", [])}
+    by_ref = {_ref(m["table"], m["name"]): m["name"] for m in measures.values()}
+    roots = {name for p in project_map.get("pages", []) for v in p.get("visuals", [])
+             for name in v.get("measures") or [] if name in measures}
+    roots |= {by_ref[f["field"]] for f in _filters(project_map)
+              if f.get("field_kind") == "Measure" and f.get("field") in by_ref}
+    used, todo = set(), list(roots)
+    while todo:
+        name = todo.pop()
+        if name in used or name not in measures:
+            continue
+        used.add(name)
+        m = measures[name]
+        todo += list(m.get("measures_used_all") or []) + list(m.get("measures_used") or [])
+    return used
+
+
+def used_columns(project_map: dict, measures_in_use: set[str] | None = None) -> set[str]:
+    """Table[Column] of every column a used measure (report_measures), a visual, a filter (report, page, visual) or
+    a slicer uses."""
+    measures_in_use = report_measures(project_map) if measures_in_use is None else measures_in_use
+    used: set[str] = set()
+    for m in project_map.get("measures", []):
+        if m["name"] in measures_in_use:
+            used.update(m.get("columns_used") or [])
+            used.update(m.get("base_columns") or [])
+    for p in project_map.get("pages", []):
+        for s in p.get("slicers") or []:
+            used.update(s.get("fields") or ([s["field"]] if s.get("field") else []))
+        for v in p.get("visuals", []):
+            for col in v.get("columns") or []:
+                inner = re.fullmatch(r"[A-Za-z]+\((.+)\)", col)      # an implicit aggregate: Sum(Table[Column])
+                used.add(col)
+                if inner:
+                    used.add(inner.group(1))
+    used.update(f["field"] for f in _filters(project_map) if f.get("field") and f.get("field_kind") != "Measure")
+    return used
+
+
+def used_tables(project_map: dict, columns_in_use: set[str] | None = None,
+                measures_in_use: set[str] | None = None) -> set[str]:
+    """Tables with a used column (used_columns) or a used measure (report_measures). Tables are found through the
+    map's own column and measure lists, never by splitting Table[Name]."""
+    measures_in_use = report_measures(project_map) if measures_in_use is None else measures_in_use
+    columns_in_use = used_columns(project_map, measures_in_use) if columns_in_use is None else columns_in_use
+    column_table = {_ref(c["table"], c["name"]): c["table"] for c in project_map.get("columns", [])}
+    tables = {column_table[ref] for ref in columns_in_use if ref in column_table}
+    tables.update(m["table"] for m in project_map.get("measures", []) if m["name"] in measures_in_use)
+    return tables
+
+
+def used_in_report(places: list[str], columns_in_use: set[str], tables_in_use: set[str] = frozenset(),
+                   measure_refs_in_use: set[str] = frozenset()) -> bool:
+    for place in places:
+        label, _, rest = place.partition(": ")
+        if label in ("visual", "page"):
+            return True
+        if label == "measure" and rest in measure_refs_in_use:
+            return True
+        if label == "column" and rest in columns_in_use:
+            return True
+        if label == "table" and rest in tables_in_use:
+            return True
+    return False
+
+
+def select_candidates(project_map: dict, all_candidates: bool = False) -> tuple[list[dict], list[dict]]:
+    """(sent, not_sent): every candidate marked used_in_report; only the used ones are sent unless all_candidates."""
+    measures_in_use = report_measures(project_map)
+    columns_in_use = used_columns(project_map, measures_in_use)
+    tables_in_use = used_tables(project_map, columns_in_use, measures_in_use)
+    measure_refs = {_ref(m["table"], m["name"]) for m in project_map.get("measures", [])
+                    if m["name"] in measures_in_use}
+    sent, not_sent = [], []
+    for cand in candidates(project_map):
+        used = used_in_report(cand["places"], columns_in_use, tables_in_use, measure_refs)
+        cand = {**cand, "used_in_report": used}
+        (sent if all_candidates or cand["used_in_report"] else not_sent).append(cand)
+    return sent, not_sent
+
+
+# ------------------------------------------------------------------------------------------------ the view
 def _measure_entry(m: dict) -> dict:
     dax = m.get("dax") or ""
     entry = {"name": m["name"], "table": m["table"], "folder": m.get("folder") or "",
@@ -117,10 +230,10 @@ def _shared(project_map: dict) -> dict:
     }
 
 
-def glossary_view(project_map: dict, max_chars: int = 200_000) -> list[dict]:
+def glossary_view(project_map: dict, max_chars: int = 200_000, all_candidates: bool = False) -> list[dict]:
     """The glossary context as a list of batches (one when everything fits in max_chars characters of compact
-    JSON). A candidate is never split from its places, nor from the measures and columns its places name; a single
-    candidate that does not fit on its own gets a batch of its own anyway."""
+    JSON), for the candidates select_candidates sends. A candidate is never split from its places, nor from the
+    measures and columns its places name; a single candidate that does not fit on its own gets a batch anyway."""
     by_place: dict[str, tuple[str, dict]] = {}
     for m in project_map.get("measures", []):
         by_place[f"measure: {_ref(m['table'], m['name'])}"] = ("measures", _measure_entry(m))
@@ -128,10 +241,12 @@ def glossary_view(project_map: dict, max_chars: int = 200_000) -> list[dict]:
         by_place[f"column: {_ref(c['table'], c['name'])}"] = ("columns", _column_entry(c))
     shared = _shared(project_map)
     base = len(_dumps({"candidates": [], "measures": [], "columns": [], **shared}))
+    sent, _ = select_candidates(project_map, all_candidates)
 
     batches: list[dict] = []
     current: dict | None = None
-    for cand in candidates(project_map):
+    for selected in sent:
+        cand = {"term": selected["term"], "places": selected["places"]}
         needed = [(place, *by_place[place]) for place in cand["places"] if place in by_place]
 
         def cost(batch: dict) -> int:          # characters this candidate adds to `batch` (+1 per comma)
@@ -174,14 +289,28 @@ def known_names(project_map: dict) -> set[str]:
     return names
 
 
+def strip_place_label(name: str) -> str:
+    """'column: Stock[Qty]' -> 'Stock[Qty]'; 'source: Stock <- dbo.Stock' -> 'dbo.Stock' (the cited source)."""
+    text = str(name).strip()
+    label, sep, rest = text.partition(":")
+    if sep and label.strip().lower() in PLACE_LABELS:
+        text = rest.strip()
+        if label.strip().lower() == "source" and "<-" in text:
+            text = text.split("<-", 1)[1].strip()
+    return text
+
+
 def name_key(name: str) -> str:
-    """How cited evidence is matched to the map: case and spaces ignored."""
-    return re.sub(r"\s+", "", str(name)).casefold()
+    """How cited evidence is matched to the map: place label stripped, case and spaces ignored."""
+    return re.sub(r"\s+", "", strip_place_label(name)).casefold()
 
 
 def meaning_words(meaning: str) -> set[str]:
-    """The words of a meaning: lowercase, punctuation stripped, stop words dropped."""
-    return {w for w in re.sub(r"[^\w\s]|_", " ", str(meaning).lower()).split() if w not in STOP_WORDS}
+    """Normalised words of a meaning: lowercase, text in brackets removed, punctuation stripped, stop words dropped,
+    a trailing "s" stripped from words longer than 3 letters."""
+    text = re.sub(r"\([^)]*\)|\[[^\]]*\]", " ", str(meaning).lower())
+    words = re.sub(r"[^\w\s]|_", " ", text).split()
+    return {w[:-1] if len(w) > 3 and w.endswith("s") else w for w in words if w not in STOP_WORDS}
 
 
 def similarity(a: str, b: str) -> float:
@@ -198,27 +327,41 @@ def same_meaning(a: str, b: str) -> bool:
     return similarity(a, b) >= SIMILAR or wa <= wb or wb <= wa
 
 
-def judge(term: str, runs: list[dict], known: dict[str, str], places: list[str]) -> dict:
+def _level(value: Any) -> str | None:
+    return value if value in LEVELS else None
+
+
+def judge(term: str, runs: list[dict], known: dict[str, str], places: list[str] | None = None,
+          used: bool | None = None) -> dict:
     """One glossary entry from the answers of the runs that returned this term (one per run). `known` maps
     name_key(name) to the map's own spelling."""
     meanings = [str(a.get("meaning") or "").strip() for a in runs]
     cited = list(dict.fromkeys(str(e).strip() for a in runs for e in a.get("evidence") or [] if str(e).strip()))
     found = list(dict.fromkeys(known[name_key(e)] for e in cited if name_key(e) in known))
     missing = [e for e in cited if name_key(e) not in known]
-    agree = len(runs) == RUNS and all(same_meaning(meanings[0], m) for m in meanings[1:])
-    status = "ambiguous" if not agree else ("assumed" if missing else "confirmed")
-    entry = {"term": term, "status": status}
+    if len(runs) < RUNS:
+        status = "single_run"
+    elif not all(same_meaning(meanings[0], m) for m in meanings[1:]):
+        status = "ambiguous"
+    else:
+        status = "assumed" if not found else "confirmed"
+    entry: dict = {"term": term, "status": status, "kinds": [a.get("kind") for a in runs]}
     if status == "ambiguous":
         entry["meanings"] = meanings
     else:
         entry["meaning"] = meanings[0]                       # the first run's wording
+    model_levels = [lvl for lvl in (_level(a.get("confidence")) for a in runs) if lvl]
+    evidence_level = "high" if len(found) >= 2 else ("medium" if found else "low")
+    confidence = min([evidence_level, *model_levels], key=LEVELS.index)
+    if status == "single_run":
+        confidence = min(confidence, "medium", key=LEVELS.index)
     notes = [str(a.get("note") or "").strip() for a in runs]
     entry.update({
         "agreement": round(similarity(meanings[0], meanings[1]), 2) if len(meanings) == RUNS else None,
         "notes": [n for n in notes if n],
-        "confidence": "high" if len(found) >= 2 else ("medium" if found else "low"),
-        "evidence": found, "missing_evidence": missing,
-        "model_confidence": [a.get("confidence") for a in runs], "found_in_runs": len(runs), "places": places,
+        "confidence": confidence, "evidence": found, "missing_evidence": missing,
+        "model_confidence": [a.get("confidence") for a in runs], "found_in_runs": len(runs),
+        "places": places or [], "used_in_report": used,
     })
     return entry
 
@@ -231,14 +374,15 @@ def _order(terms: list[str], stem: str, batch: int, run: int) -> list[str]:
 
 
 def build_glossary(project_map: dict, stem: str, dry_run: bool = False, *, max_chars: int = 200_000,
-                   out_dir: Path | None = None, say: Callable[[str], None] = print) -> dict | None:
+                   all_candidates: bool = False, out_dir: Path | None = None,
+                   say: Callable[[str], None] = print) -> dict | None:
     """Ask for the glossary and write <out_dir>/<stem>_glossary.json. dry_run prints the size only, without the
     API. Returns the glossary, or None for a dry run or when the LLM is off."""
-    batches = glossary_view(project_map, max_chars)
+    sent, not_sent = select_candidates(project_map, all_candidates)
+    batches = glossary_view(project_map, max_chars, all_candidates)
     chars = sum(len(_dumps(b)) for b in batches)
-    n_cands = sum(len(b["candidates"]) for b in batches)
     say(f"glossary view: {chars:,} characters, about {chars // 4:,} tokens, {len(batches)} batch(es), "
-        f"{n_cands} candidates, {RUNS} runs per batch")
+        f"{len(sent)} candidates sent, {len(not_sent)} not sent (not used in the report), {RUNS} runs per batch")
     if dry_run:
         return None
     if not enabled():
@@ -247,7 +391,9 @@ def build_glossary(project_map: dict, stem: str, dry_run: bool = False, *, max_c
 
     instruction = PROMPT_FILE.read_text(encoding="utf-8").strip()
     known = {name_key(n): n for n in sorted(known_names(project_map))}
+    used = {c["term"].casefold(): c["used_in_report"] for c in sent}
     answers: dict[str, dict] = {}                   # term (casefold) -> {"term", "places", "runs": {run: answer}}
+    phrases: dict[str, dict] = {}                   # the same for kind "phrase" answers that are not candidates
     unexpected: set[str] = set()
     errors: list[dict] = []
     for b, view in enumerate(batches, 1):
@@ -266,25 +412,46 @@ def build_glossary(project_map: dict, stem: str, dry_run: bool = False, *, max_c
                 errors.append({"batch": b, "run": run, "error": "the LLM was turned off during the pass"})
                 continue
             for answer in result.get("terms") or []:
-                key = str(answer.get("term") or "").strip().casefold()
-                if key not in allowed:
-                    unexpected.add(str(answer.get("term") or "").strip())
+                name = str(answer.get("term") or "").strip()
+                key = name.casefold()
+                if key in allowed:
+                    slot = answers.setdefault(key, {"term": allowed[key]["term"], "places": allowed[key]["places"],
+                                                    "runs": {}})
+                elif answer.get("kind") == "phrase" and name:
+                    slot = phrases.setdefault(key, {"term": name, "places": [], "runs": {}})
+                else:
+                    unexpected.add(name)
                     continue
-                slot = answers.setdefault(key, {"term": allowed[key]["term"], "places": allowed[key]["places"],
-                                                "runs": {}})
                 slot["runs"].setdefault(run, answer)          # the first answer for a term in a run counts
 
-    order = {"confirmed": 0, "assumed": 1, "ambiguous": 2}
-    terms = sorted((judge(s["term"], [s["runs"][r] for r in sorted(s["runs"])], known, s["places"])
-                    for s in answers.values()), key=lambda e: (order[e["status"]], e["term"].casefold()))
-    answered = {t["term"].casefold() for t in terms}
+    def runs_of(slot: dict) -> list[dict]:
+        return [slot["runs"][r] for r in sorted(slot["runs"])]
+
+    terms, ordinary = [], []
+    for key, slot in answers.items():
+        runs = runs_of(slot)
+        if all(a.get("kind") == "ordinary_word" for a in runs):
+            ordinary.append(slot["term"])
+        else:
+            terms.append(judge(slot["term"], runs, known, slot["places"], used.get(key)))
+    kept_phrases, dropped_phrases = [], []
+    for slot in phrases.values():
+        entry = judge(slot["term"], runs_of(slot), known)
+        (kept_phrases if entry["evidence"] else dropped_phrases).append(entry if entry["evidence"] else slot["term"])
+    statuses = {"confirmed": 0, "assumed": 1, "ambiguous": 2, "single_run": 3}
+    terms = sorted(terms + kept_phrases, key=lambda e: (statuses[e["status"]], e["term"].casefold()))
+    answered = set(answers)
     glossary = {
         "file": stem, "generated_at": dt.datetime.now().strftime("%Y-%m-%d %H:%M"), "model": model_name(),
         "prompt_version": PROMPT_VERSION, "effort": EFFORT, "runs": RUNS, "batches": len(batches),
-        "counts": {s: sum(1 for t in terms if t["status"] == s) for s in order},
+        "counts": {**{s: sum(1 for t in terms if t["status"] == s) for s in statuses},
+                   "ordinary_words": len(ordinary), "phrases_kept": len(kept_phrases),
+                   "phrases_dropped": len(dropped_phrases), "sent": len(sent), "not_sent": len(not_sent)},
         "terms": terms,
-        "not_returned": sorted((c["term"] for b in batches for c in b["candidates"]
-                                if c["term"].casefold() not in answered), key=str.casefold),
+        "ordinary_words": sorted(ordinary, key=str.casefold),
+        "phrases_dropped": sorted(dropped_phrases, key=str.casefold),
+        "not_returned": sorted((c["term"] for c in sent if c["term"].casefold() not in answered), key=str.casefold),
+        "not_sent": sorted((c["term"] for c in not_sent), key=str.casefold),
         "unexpected_terms": sorted(unexpected, key=str.casefold),
         "errors": errors,
     }
@@ -294,5 +461,7 @@ def build_glossary(project_map: dict, stem: str, dry_run: bool = False, *, max_c
     dest.write_text(json.dumps(glossary, indent=2, ensure_ascii=False), encoding="utf-8")
     c = glossary["counts"]
     say(f"{dest}: {c['confirmed']} confirmed, {c['assumed']} assumed, {c['ambiguous']} ambiguous, "
-        f"{len(glossary['not_returned'])} not returned" + (f", {len(errors)} failed runs" if errors else ""))
+        f"{c['single_run']} single run, {c['ordinary_words']} ordinary words, {c['phrases_kept']} phrases, "
+        f"{len(glossary['not_returned'])} not returned, {c['not_sent']} not sent"
+        + (f", {len(errors)} failed runs" if errors else ""))
     return glossary

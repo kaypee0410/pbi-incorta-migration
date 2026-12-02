@@ -1,2 +1,3 @@
-For each candidate that is an abbreviation, code or domain term (skip ordinary English words), return {term, meaning, evidence: [exact names from the context], confidence}. Use only the context; when unsure, say so in meaning and give low confidence.
+For every candidate, return {term, kind, meaning, note, evidence: [exact names from the context], confidence}. kind is one of abbreviation, code, domain_term, technical, ordinary_word; an ordinary English word gets kind ordinary_word and needs no meaning (leave it empty). Use only the context; when unsure, say so in meaning and give low confidence.
 meaning: the shortest expansion or definition (at most 8 words), no explanation; put any explanation in a separate field note
+Answer each candidate on its own; do not merge two candidates into one answer. You may add phrases separately with kind 'phrase'.
