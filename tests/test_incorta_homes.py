@@ -1,7 +1,9 @@
 """Incorta homes (pbi_insights.analyze.incorta_homes): one small test per rule, on a model built here as a dict.
 
 Model: Sales -> Product -> PGroup, Sales -> Calendar, Budget -> Product, Tags <-> Segment (many-to-many),
-Contract (no relationship), CalcT (DAX calculated table), Param (field parameter).
+Contract (no relationship), CalcT (DAX calculated table), Param (field parameter). Scope pattern: Forecast (SKU,
+Region, Month) and Shipments (SKU, Region, Month), no relationship between them; Shipments -> Geo on Region; Period
+(Month) has no relationship.
 """
 from __future__ import annotations
 
@@ -23,6 +25,10 @@ TABLES = {
     "Tags": [("SegmentID", "int64"), ("Tag", "string")],
     "Segment": [("SegmentID", "int64"), ("Name", "string")],
     "Contract": [("ID", "int64"), ("Start", "dateTime"), ("End", "dateTime"), ("Value", "double")],
+    "Forecast": [("SKU", "string"), ("Region", "string"), ("Month", "string"), ("Qty", "double")],
+    "Shipments": [("SKU", "string"), ("Region", "string"), ("Month", "string"), ("Qty", "double"), ("Value", "double")],
+    "Geo": [("Region", "string")],
+    "Period": [("Month", "string")],
 }
 CALC_COLUMNS = {
     ("Sales", "Line"): "Sales[Qty] * Sales[Price]",
@@ -51,6 +57,7 @@ def tmsl(measures: dict, extra_tables=()) -> dict:
         rel("Sales", "ProductID", "Product", "ProductID"), rel("Sales", "DateKey", "Calendar", "DateKey"),
         rel("Sales", "ShipKey", "Calendar", "DateKey", isActive=False),
         rel("Product", "GroupID", "PGroup", "GroupID"), rel("Budget", "ProductID", "Product", "ProductID"),
+        rel("Shipments", "Region", "Geo", "Region"),
         rel("Tags", "SegmentID", "Segment", "SegmentID", fromCardinality="many", toCardinality="many")]}}
 
 
@@ -61,10 +68,27 @@ def engine(measures: dict, settings=None, sources=None) -> HomeEngine:
 
 BASE = {"Total": "SUM(Sales[Amount])"}
 
+
+def per_combo(it: str = "SUMX", col: str = "Qty", y_month: bool = True) -> str:
+    """The forecast-scope pattern: per (Region, Month) of Forecast, the Shipments of the SKUs forecast there."""
+    month = ", Shipments[Month] = mo" if y_month else ""
+    return (f"{it}(SUMMARIZE(Forecast, Forecast[Region], Forecast[Month]), "
+            f"VAR r = Forecast[Region] VAR mo = Forecast[Month] "
+            f"VAR skus = CALCULATETABLE(VALUES(Forecast[SKU]), Forecast[Region] = r, Forecast[Month] = mo) "
+            f"RETURN CALCULATE(SUM(Shipments[{col}]), TREATAS(skus, Shipments[SKU]), Shipments[Region] = r{month}))")
+
+
+WHOLE_CONTEXT = ("VAR r = VALUES(Geo[Region]) VAR mo = VALUES(Period[Month]) "
+                 "VAR skus = CALCULATETABLE(VALUES(Forecast[SKU]), TREATAS(r, Forecast[Region]), "
+                 "TREATAS(mo, Forecast[Month])) "
+                 "RETURN CALCULATE(SUM(Shipments[Qty]), TREATAS(skus, Shipments[SKU]), TREATAS(r, Shipments[Region]), "
+                 "TREATAS(mo, Shipments[Month]))")
+
 # (dax, expected deciding rule, expected home): one row per measure rule
 MEASURE_CASES = [
     ("SUM(Sales[Amount])", "aggregate", "insight_formula"),
     ("DISTINCTCOUNT(Sales[ProductID])", "distinct_count", "insight_formula"),
+    (per_combo(), "scope_flag", "insight_formula"),
     ("DIVIDE(SUM(Sales[Amount]), SUM(Sales[Qty]))", "ratio_logic", "insight_formula"),
     ('CALCULATE(SUM(Sales[Amount]), Product[Category] = "A")', "simple_filter", "insight_formula"),
     ("[Total] * 2", "arithmetic", "insight_formula"),
@@ -148,6 +172,77 @@ def test_treatas_over_a_var_table():
                                                  [["Budget", "ProductID"], ["Product", "ProductID"]])
     bad = e.measure_home("Bad")                               # two source columns, one target: not mapped
     assert (bad.home, bad.rule, bad.prereqs) == ("todo", "relationship_unmapped", [])
+
+
+def test_treatas_through_existing_relationships_adds_no_join():
+    e = engine({**BASE, "M": "CALCULATE([Total], TREATAS(VALUES(Product[ProductID]), Sales[ProductID]))",
+                "Twice": "CALCULATE([Total], TREATAS(VALUES(Budget[ProductID]), Product[ProductID])) + "
+                         "CALCULATE(SUM(Sales[Qty]), TREATAS(VALUES(Budget[ProductID]), Product[ProductID]))"})
+    h = e.measure_home("M")                                   # Product already filters Sales
+    assert (h.home, h.prereqs, h.needs_check) == ("insight_formula", [], False)
+    assert [p["type"] for p in e.measure_home("Twice").prereqs] == ["schema_join"]     # deduped per measure
+
+
+def scope(e, name):
+    h = e.measure_home(name)
+    flags = [p for p in h.prereqs if p["type"] == "scope_flag"]
+    assert len(flags) == 1, h.prereqs
+    return h, flags[0]
+
+
+def test_scope_flag_per_combo_sum():
+    e = engine({"M": per_combo()})
+    h, p = scope(e, "M")
+    assert (h.home, "per_entity" in [m.rule.id for m in h.matches]) == ("insight_formula", False)
+    assert p["column"] == "Shipments[in_forecast_scope]" and p["tables"] == ["Forecast", "Shipments"]
+    assert p["pairs"] == [[["Forecast", "SKU"], ["Shipments", "SKU"]], [["Forecast", "Region"], ["Shipments", "Region"]],
+                          [["Forecast", "Month"], ["Shipments", "Month"]]]
+    assert "EXISTS" in p["reason"] and [x["type"] for x in h.prereqs] == ["scope_flag"]
+    assert not any("one value of each" in c for c in h.checks)
+
+
+def test_scope_flag_ratio_and_average():
+    e = engine({"Ratio": f"DIVIDE({per_combo(col='Qty')}, {per_combo(col='Value')})",
+                "Avg": per_combo("AVERAGEX")})
+    h, _ = scope(e, "Ratio")                                  # the two sums share one flag
+    assert h.home == "insight_formula"
+    avg = e.measure_home("Avg")
+    assert (avg.home, avg.rule) == ("result_set", "per_entity")
+    assert "grouped by Forecast[Region], Forecast[Month]" in avg.reason
+    assert e.entity_keys("Avg") == [[("Forecast", "Region"), ("Forecast", "Month")]]
+
+
+def test_scope_flag_whole_context():
+    e = engine({"M": WHOLE_CONTEXT})
+    h = e.measure_home("M")
+    assert h.home == "insight_formula" and h.needs_check
+    assert any("one value of each of Geo[Region], Period[Month]" in c for c in h.checks)
+    types = {(p["type"], tuple(p["tables"])) for p in h.prereqs}
+    # Geo already filters Shipments (no join); Period does not (a join); the key set is a flag
+    assert types == {("scope_flag", ("Forecast", "Shipments")), ("schema_join", ("Period", "Shipments"))}
+
+
+def test_scope_needs_every_column_on_y():
+    h = engine({"M": per_combo(y_month=False)}).measure_home("M")
+    assert (h.home, h.rule, h.prereqs) == ("todo", "relationship_unmapped", [])
+
+
+def test_countrows_of_values_is_a_distinct_count():
+    e = engine({"V": "COUNTROWS(VALUES(Sales[ProductID]))", "D": "COUNTROWS(DISTINCT(Sales[ProductID]))",
+                "Rows": "COUNTROWS(Sales)"})
+    for n in ("V", "D"):
+        h = e.measure_home(n)
+        assert (h.rule, h.home) == ("distinct_count", "insight_formula") and "distinct(Sales[ProductID])" in h.reason
+    assert e.measure_home("Rows").rule == "aggregate"
+
+
+def test_per_entity_collapses_when_the_visual_holds_the_keys():
+    e = engine({**BASE, "Avg": "AVERAGEX(VALUES(Product[Category]), [Total])",
+                "Of Avg": "[Avg] * 2", "Tbl": "AVERAGEX(Product, [Total])"})
+    assert e.entity_keys("Avg") == [[("Product", "Category")]] and e.entity_keys("Tbl") is None
+    assert e.measure_home("Avg").home == "result_set"
+    assert e.measure_home("Of Avg", collapse=frozenset({"Avg"})).home == "insight_formula"
+    assert e.measure_home("Of Avg").home == "result_set"
 
 
 def test_crossfilter_both_is_a_base_table():

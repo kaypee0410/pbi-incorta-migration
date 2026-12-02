@@ -13,7 +13,11 @@ Homes, from earliest to latest (HOME_ORDER):
                    unclassified); wins over all
 
 Schema prerequisites are not homes: TREATAS (schema_join), CROSSFILTER(..., Both) (base_table) and USERELATIONSHIP
-(alias_table) add a prerequisite and a check, and the measure keeps the home of what they wrap (PREREQ_FNS). A table
+(alias_table) add a prerequisite and a check, and the measure keeps the home of what they wrap (PREREQ_FNS). A TREATAS
+whose source table already reaches the target through relationships adds nothing. TREATAS over a key set of table X
+filtered by columns c1..cn, inside a CALCULATE that filters Y on the same columns (the same variables), is a row-level
+semi-join: a scope_flag prerequisite (a 0/1 column in_<x>_scope on Y's source MV, EXISTS on key + c1..cn) replaces
+it, and the measure takes the home of what remains (HomeEngine.scope_flags). A table
 built with Power Query steps beyond select / rename / filter is a source_mv prerequisite of the tabs that use it
 (HomeEngine.source_mv), never a measure home.
 
@@ -96,6 +100,8 @@ REMOVAL_FNS = ("ALL", "ALLEXCEPT", "ALLSELECTED", "ALLNOBLANKROW", "REMOVEFILTER
 SELECTOR_FNS = ("SELECTEDVALUE", "ISFILTERED", "ISCROSSFILTERED", "HASONEVALUE", "HASONEFILTER", "ISINSCOPE")
 TABLE_BUILD_FNS = ("UNION", "NATURALINNERJOIN", "NATURALLEFTOUTERJOIN", "CROSSJOIN", "GENERATESERIES", "GENERATE",
                    "GENERATEALL", "DATATABLE", "EXCEPT", "INTERSECT")
+DISTINCT_FNS = ("DISTINCTCOUNT", "DISTINCTCOUNTNOBLANK", "APPROXIMATEDISTINCTCOUNT")
+TABLE_VALUED_FNS = ("VALUES", "DISTINCT", "FILTERS", "ALLSELECTED", "ALL", "SUMMARIZE", "CALCULATETABLE")
 PATH_FNS = ("PATH", "PATHCONTAINS", "PATHITEM", "PATHITEMREVERSE", "PATHLENGTH")
 
 RULES: tuple[Rule, ...] = (
@@ -111,8 +117,8 @@ RULES: tuple[Rule, ...] = (
          "insight_formula", "sum() / count() / average() / min() / max() / median()",
          "a plain aggregate in the insight's measure tray", False,
          _fn(*AGG, *ITER, "COUNTROWS", "COUNTBLANK")),
-    Rule("distinct_count", "DISTINCTCOUNT", "insight_formula", "distinct()", "Incorta's distinct() counts distinct values",
-         False, _fn("DISTINCTCOUNT", "DISTINCTCOUNTNOBLANK", "APPROXIMATEDISTINCTCOUNT")),
+    Rule("distinct_count", "DISTINCTCOUNT, COUNTROWS(VALUES(col)), COUNTROWS(DISTINCT(col))", "insight_formula",
+         "distinct(col)", "Incorta's distinct() counts distinct values", False, ("shape", "distinct_count")),
     Rule("ratio_logic", "DIVIDE, IF, SWITCH and arithmetic on measures", "insight_formula",
          "formula in the measure tray (x / y, if(), case())", "scalar logic over aggregates", False,
          _fn("DIVIDE", "IF", "SWITCH", "IFERROR", "AND", "OR", "NOT", "BLANK", "ISBLANK", "COALESCE")),
@@ -120,6 +126,9 @@ RULES: tuple[Rule, ...] = (
          "a conditional inside the aggregate, or an insight filter",
          "a filter on columns is a condition on the rows aggregated", False,
          _fn("CALCULATE", "CALCULATETABLE", "FILTER", "KEEPFILTERS", "VALUES", "DISTINCT", "RELATED")),
+    Rule("scope_flag", "TREATAS(key set of X filtered by c1..cn, Y[key]) with Y filtered by the same columns",
+         "insight_formula", "sum(if(in_<x>_scope = 1, col, 0))",
+         "a row-level semi-join: a flag column on Y's source MV replaces the TREATAS", False, ("shape", "scope_flag")),
     # level_based
     Rule("filter_removal", "ALL / ALLEXCEPT / REMOVEFILTERS / ALLSELECTED (totals, share of total)", "level_based",
          "sum(x, groupBy(...))",
@@ -190,6 +199,7 @@ PREREQ_FNS = {
                                       "relationship) and use the alias in this measure"),
 }
 KNOWN_FNS = ({f for r in RULES if r.match[0] == "fn" for f in r.match[1]} | set(SIMPLE_SCALAR) | set(PREREQ_FNS)
+             | set(DISTINCT_FNS)
              | {"ROUND", "ROUNDUP", "ROUNDDOWN", "MOD", "POWER", "TRUE", "FALSE", "FORMAT", "CONCATENATE", "LEFT",
                 "RIGHT", "MID", "CONTAINSSTRING", "SEARCH", "FIND", "SUBSTITUTE", "DATE", "TODAY", "NOW", "DATEDIFF",
                 "INT", "TRUNC", "CEILING", "FLOOR", "MAXA", "MINA", "SUMMARIZE", "SUMMARIZECOLUMNS", "ADDCOLUMNS",
@@ -263,6 +273,7 @@ class HomeEngine:
         self._homes: dict[str, Home] = {}
         self._col_homes: dict[tuple, Home] = {}
         self._ast: dict[str, object] = {}
+        self._scope: dict[int, tuple] = {}
 
     # ---- parsing -------------------------------------------------------------------------------------
     def ast(self, key: str, dax: str):
@@ -311,8 +322,18 @@ class HomeEngine:
         return n[0] == "ref" and str(n[1]).lower() not in created and bool(self.idx.measure(n[1]))
 
     def shape_per_entity(self, ast, ctx) -> str:
+        its = self.per_entity_iters(ast, ctx["home"])
+        return its[0][1] if its else ""
+
+    def per_entity_iters(self, ast, home: str) -> list[tuple]:
+        """(iterator node, detail) per SUMX / AVERAGEX ... evaluated per entity. A SUMX over scope combos is not one:
+        with the scope flag it is a plain sum."""
         from .planner import created_columns
+        if isinstance(ast, DaxSyntaxError):
+            return []
         created = created_columns(ast)
+        flags = self.scope_flags(ast, home)
+        out = []
         for n in ast_walk(ast):
             if n[0] != "func" or n[1] not in set(ITER) | {"COUNTROWS"} or not n[2]:
                 continue
@@ -328,9 +349,144 @@ class HomeEngine:
             if n[1] == "COUNTROWS" and not per_row and not computed:
                 continue                                  # COUNTROWS(VALUES(c)) is a distinct count
             if computed or var_table or (per_row and (entity or n[1] in ITER)):
-                what = f"{n[1]} over {_text(first)}" + (" with a measure per row" if per_row else "")
-                return what
-        return ""
+                scope = next((f for f in flags if f["iter_node"] is n), None)
+                if scope and n[1] == "SUMX":
+                    continue
+                if scope:
+                    keys = self._table_keys(first, home, _vars(ast))
+                    what = (f"{n[1]} over the {scope['x']} scope combos: a result set grouped by "
+                            f"{', '.join(f'{t}[{c}]' for t, c in keys) if keys else 'the scope columns'}")
+                else:
+                    what = f"{n[1]} over {_text(first)}" + (" with a measure per row" if per_row else "")
+                out.append((n, what))
+        return out
+
+    def entity_keys(self, name: str) -> list | None:
+        """The key columns of each per-entity iterator of the measure's own DAX ([[(t, c), ...], ...]); None when it
+        has none or a key cannot be read (VALUES(table), a computed table ...)."""
+        canon = self.idx.measure(name) or name
+        m = self.idx.measures.get(canon) or {}
+        home = m.get("table") or ""
+        ast = self.ast(canon, m.get("dax") or "")
+        its = self.per_entity_iters(ast, home)
+        if not its:
+            return None
+        variables, out = _vars(ast), []
+        for n, _ in its:
+            keys = self._table_keys(n[2][0], home, variables)
+            if not keys:
+                return None
+            out.append(keys)
+        return out
+
+    def _table_keys(self, x, home: str, variables: dict, depth: int = 0) -> list | None:
+        x = _resolve(x, variables)
+        if depth > 10 or not isinstance(x, tuple) or x[0] != "func" or not x[2]:
+            return None
+        fn, args = x[1], x[2]
+        if fn in ("FILTER", "KEEPFILTERS", "CALCULATETABLE", "ADDCOLUMNS"):
+            return self._table_keys(args[0], home, variables, depth + 1)
+        if fn in ("VALUES", "DISTINCT"):
+            c = self._col(args[0], home) if len(args) == 1 else None
+            return [c] if c else None
+        if fn in ("SUMMARIZE", "GROUPBY", "SUMMARIZECOLUMNS"):
+            cols = [a for a in (args[1:] if fn != "SUMMARIZECOLUMNS" else args) if a[0] == "col"]
+            keys = [self._col(a, home) for a in cols]
+            return keys if keys and all(keys) else None
+        return None
+
+    # ---- scope flags (the forecast-scope pattern) ------------------------------------------------------
+    def scope_flags(self, ast, home: str) -> list[dict]:
+        """TREATAS(<VALUES(X[key]) filtered by X[c1..cn] = v1..vn>, Y[key]) inside a CALCULATE that also filters
+        Y[c'1..c'n] = v1..vn (the same variables, `=` or TREATAS): a row-level semi-join on key + scope columns. Each
+        hit becomes a flag column in_<x>_scope on Y's source MV."""
+        if isinstance(ast, DaxSyntaxError) or not isinstance(ast, tuple):
+            return []
+        hit = self._scope.get(id(ast))
+        if hit is not None and hit[0] is ast:
+            return hit[1]
+        variables, out = _vars(ast), []
+        for n, up in _walk_up(ast):
+            if n[0] != "func" or n[1] != "TREATAS" or len(n[2]) != 2:
+                continue
+            y_key = self._col(n[2][1], home)
+            keyset, x_filters = _resolve(n[2][0], variables), []
+            if keyset[0] == "func" and keyset[1] == "CALCULATETABLE" and keyset[2]:
+                keyset, x_filters = keyset[2][0], keyset[2][1:]
+            if not (y_key and x_filters and keyset[0] == "func" and keyset[1] in ("VALUES", "DISTINCT")
+                    and len(keyset[2]) == 1):
+                continue
+            x_key, calc = self._col(keyset[2][0], home), up[-1] if up else None
+            if not x_key or not calc or calc[0] != "func" or calc[1] not in ("CALCULATE", "CALCULATETABLE"):
+                continue
+            x_bind = [self._binding(f, home, variables) for f in x_filters]
+            if not all(x_bind) or any(b[1][0] != x_key[0] for b in x_bind):
+                continue
+            y_bind = {}
+            for f in calc[2][1:]:
+                b = None if f is n else self._binding(f, home, variables)
+                if b and b[1][0] == y_key[0]:
+                    y_bind.setdefault(b[0], b[1])
+            if {b[0] for b in x_bind} - set(y_bind):
+                continue                                  # Y is not filtered on every scope column
+            x, y = x_key[0], y_key[0]
+            pairs = [[list(c), list(y_bind[v])] for v, c, _src in x_bind]
+            whole = [src for _v, _c, src in x_bind if src[0] == "func" and src[1] in TABLE_VALUED_FNS]
+            ctx_cols = [f"{c[0]}[{c[1]}]" for src in whole for c in [self._col(src[2][0], home) if src[2] else None]
+                        if c] or [f"{yc[0]}[{yc[1]}]" for _xc, yc in pairs]
+            it = next((a for a in reversed(up) if a[0] == "func" and a[1] in ITER), None)
+            flag = f"in_{_snake(x)}_scope"
+            cond = " and ".join(f"{x}[{xc[1]}] = {y}[{yc[1]}]" for xc, yc in [[x_key, y_key]] + pairs)
+            out.append({
+                "x": x, "y": y, "flag": flag, "key": [list(x_key), list(y_key)], "pairs": pairs,
+                "iterator": it[1] if it else "", "iter_node": it, "whole_context": bool(whole),
+                "context_columns": ctx_cols, "text": _text(n),
+                "consumed": {_text(n)} | {_text(f) for f in x_filters if f[0] == "func"},
+                "reason": f"add column {flag} to {y}'s source MV: 1 when a {x} row exists with {cond}, else 0 "
+                          f"(EXISTS); it replaces the TREATAS over the {x} key set",
+                "detail": f"TREATAS over the {x}[{x_key[1]}] set scoped by "
+                          f"{', '.join(f'{yc[0]}[{yc[1]}]' for _xc, yc in pairs)} -> {y}[{flag}]"
+                          + (f", {it[1]} over the scope combos" if it else "")})
+        self._scope[id(ast)] = (ast, out)
+        return out
+
+    def _binding(self, f, home: str, variables: dict):
+        """`T[c] = v` or `TREATAS(v, T[c])` with v a VAR -> (v, (T, c), the VAR's expression), else None."""
+        if f[0] == "bin" and f[1] in ("=", "=="):
+            for a, b in ((f[2], f[3]), (f[3], f[2])):
+                c = self._col(a, home) if a[0] == "col" else None
+                if c and b[0] == "name" and str(b[1]).lower() in variables:
+                    return str(b[1]).lower(), c, variables[str(b[1]).lower()]
+        if f[0] == "func" and f[1] == "TREATAS" and len(f[2]) == 2:
+            v, c = f[2][0], self._col(f[2][1], home)
+            if c and v[0] == "name" and str(v[1]).lower() in variables:
+                return str(v[1]).lower(), c, _resolve(v, variables)
+        return None
+
+    def shape_scope_flag(self, ast, ctx) -> str:
+        return "; ".join(dict.fromkeys(f["detail"] for f in self.scope_flags(ast, ctx["home"])))
+
+    def scope_check(self, ast, home: str) -> str:
+        whole = [f for f in self.scope_flags(ast, home) if f["whole_context"]]
+        cols = list(dict.fromkeys(c for f in whole for c in f["context_columns"]))
+        return (f"the key set is built from the whole filter context, not per combination: matches Power BI only "
+                f"when a cell is one value of each of {', '.join(cols)}") if whole else ""
+
+    def _distinct_counts(self, ast, home: str) -> list[tuple]:
+        out = []
+        for n in ast_walk(ast):
+            if n[0] != "func" or not n[2]:
+                continue
+            if n[1] in DISTINCT_FNS:
+                out.append((n, self._col(n[2][0], home)))
+            elif n[1] == "COUNTROWS" and n[2][0][0] == "func" and n[2][0][1] in ("VALUES", "DISTINCT") \
+                    and len(n[2][0][2]) == 1 and self._col(n[2][0][2][0], home):
+                out.append((n, self._col(n[2][0][2][0], home)))
+        return out
+
+    def shape_distinct_count(self, ast, ctx) -> str:
+        return ", ".join(dict.fromkeys(f"{_text(n)} -> distinct({c[0]}[{c[1]}])" if c else _text(n)
+                                       for n, c in self._distinct_counts(ast, ctx["home"])))
 
     def shape_running_total(self, ast, ctx) -> str:
         for f in self._filters(ast):
@@ -401,25 +557,30 @@ class HomeEngine:
         out, unmapped = [], []
         if isinstance(ast, DaxSyntaxError):
             return out, unmapped
-        variables = {str(v).lower(): e for n in ast_walk(ast) if n[0] == "var" for v, e in n[1]}
-
-        def resolve(x, depth=0):
-            """A VAR name -> the expression it holds (followed through VARs that name other VARs)."""
-            while x[0] == "name" and str(x[1]).lower() in variables and depth < 10:
-                x, depth = variables[str(x[1]).lower()], depth + 1
-            return x
+        variables = _vars(ast)
+        flags = self.scope_flags(ast, home)
+        consumed = set().union(*[f["consumed"] for f in flags]) if flags else set()
+        for f in flags:
+            out.append({"type": "scope_flag", "function": "TREATAS", "tables": sorted({f["x"], f["y"]}),
+                        "columns": [c for pr in [f["key"]] + f["pairs"] for c in pr],
+                        "pairs": [f["key"]] + f["pairs"], "column": f"{f['y']}[{f['flag']}]",
+                        "reason": f["reason"], "text": f["text"]})
         for n in ast_walk(ast):
             if n[0] != "func" or n[1] not in PREREQ_FNS:
                 continue
             fn, args = n[1], n[2]
             kind, template = PREREQ_FNS[fn]
             if fn == "TREATAS":
-                src = [c for x in ast_walk(resolve(args[0])) if x[0] == "col" for c in [self._col(x, home)] if c] \
-                    if args else []
+                if _text(n) in consumed:
+                    continue
+                src = [c for x in ast_walk(_resolve(args[0], variables)) if x[0] == "col"
+                       for c in [self._col(x, home)] if c] if args else []
                 tgt = [self._col(a, home) for a in args[1:]]
                 if not src or len(src) != len(tgt) or not all(tgt):
                     unmapped.append(f"{_text(n)}: source and target columns do not pair up")
                     continue
+                if all(sc[0] in self.graph.expanded(tc[0]) for sc, tc in zip(src, tgt)):
+                    continue                              # the relationships already carry this filter
                 cols = list(dict.fromkeys(src + tgt))
                 text = template.format(source=", ".join(f"{t}[{c}]" for t, c in src),
                                        target=", ".join(f"{t}[{c}]" for t, c in tgt))
@@ -441,7 +602,13 @@ class HomeEngine:
                                        one_col=f"{one[0]}[{one[1]}]")
             out.append({"type": kind, "function": fn, "tables": sorted({c[0] for c in cols}),
                         "columns": [list(c) for c in cols], "reason": text, "text": _text(n)})
-        return out, unmapped
+        seen, unique = set(), []
+        for pr in out:                                    # one prerequisite per (type, tables, columns)
+            key = (pr["type"], tuple(pr["tables"]), tuple(tuple(c) for c in pr["columns"]))
+            if key not in seen:
+                seen.add(key)
+                unique.append(pr)
+        return unique, list(dict.fromkeys(unmapped))
 
     def _relationship(self, a, b):
         """((many table, col), (one table, col)) of the model relationship joining columns a and b, or None."""
@@ -483,12 +650,12 @@ class HomeEngine:
     def shape_calc_row(self, ast, ctx) -> str:
         return "" if self.shape_calc_agg(ast, ctx) else "row-level expression"
 
-    SHAPES = {"per_entity": shape_per_entity, "running_total": shape_running_total, "snapshot": shape_snapshot,
+    SHAPES = {"distinct_count": shape_distinct_count, "scope_flag": shape_scope_flag, "per_entity": shape_per_entity, "running_total": shape_running_total, "snapshot": shape_snapshot,
               "related_far": shape_related_far, "many_to_many": shape_many_to_many,
               "calculated_table": shape_calculated_table, "relationship_unmapped": shape_relationship_unmapped,
               "parameter_table": shape_parameter_table, "unclassified": shape_unclassified,
               "calc_agg": shape_calc_agg, "calc_row": shape_calc_row}
-    MEASURE_SHAPES = {"per_entity", "running_total", "snapshot", "related_far", "many_to_many", "calculated_table",
+    MEASURE_SHAPES = {"distinct_count", "scope_flag", "per_entity", "running_total", "snapshot", "related_far", "many_to_many", "calculated_table",
                       "relationship_unmapped", "parameter_table", "unclassified"}
     COLUMN_SHAPES = {"calc_agg", "calc_row", "related_far", "parameter_table", "relationship_unmapped",
                      "unclassified"}
@@ -514,9 +681,17 @@ class HomeEngine:
             else:
                 detail = self.SHAPES[r.match[1]](self, ast, ctx)
                 if detail:
-                    out.append(Match(r, detail, check=r.reason if r.needs_check else ""))
+                    check = r.reason if r.needs_check else ""
+                    if r.id == "scope_flag":
+                        check = self.scope_check(ast, home_table)
+                    out.append(Match(r, detail, check=check))
         if not column:
             ids = {m.rule.id for m in out}
+            agg = next((m for m in out if m.rule.id == "aggregate"), None)
+            if agg and "distinct_count" in ids and agg.detail == "COUNTROWS" and \
+                    sum(1 for x in ast_walk(ast) if x[0] == "func" and x[1] == "COUNTROWS") == \
+                    sum(1 for x, _ in self._distinct_counts(ast, home_table) if x[1] == "COUNTROWS"):
+                out.remove(agg)                   # COUNTROWS(VALUES(col)) is distinct(col), not a row count
             if "running_total" in ids:      # the FILTER(ALL(d)) of a running total is not a level-based total
                 out = [m for m in out if m.rule.id != "filter_removal" or m.removal and m.removal["function"] not in
                        ("ALL", "ALLSELECTED", "REMOVEFILTERS")]
@@ -587,10 +762,13 @@ class HomeEngine:
         self._col_homes[key] = h
         return h
 
-    def measure_home(self, name: str, _stack=None) -> Home:
+    def measure_home(self, name: str, _stack=None, collapse: frozenset = frozenset()) -> Home:
+        """The measure's home. `collapse`: measures whose per-entity iterators run over one entity per cell (the
+        visual groups by every key), so per_entity does not apply to them."""
         canon = self.idx.measure(name) or name
-        if canon in self._homes:
-            return self._homes[canon]
+        key = (canon, collapse) if collapse else canon
+        if key in self._homes:
+            return self._homes[key]
         stack = _stack or set()
         m = self.idx.measures.get(canon)
         if m is None:
@@ -602,7 +780,9 @@ class HomeEngine:
         stack = stack | {canon}
         ast = self.ast(canon, m.get("dax") or "")
         ms = self.matches(ast, m.get("table") or "")
-        dep_homes = [self.measure_home(d, stack) for d in self.deps.get(canon, [])]
+        if canon in collapse:
+            ms = [x for x in ms if x.rule.id != "per_entity"]
+        dep_homes = [self.measure_home(d, stack, collapse) for d in self.deps.get(canon, [])]
         col_homes = []
         if not isinstance(ast, DaxSyntaxError):
             for n in ast_walk(ast):
@@ -615,7 +795,7 @@ class HomeEngine:
         for p in h.prereqs:
             h.checks.append(f"{p['text']}: {p['type']} prerequisite ({p['reason']}); check the measure after it")
         h.needs_check = bool(h.checks)
-        self._homes[canon] = h
+        self._homes[key] = h
         return h
 
     def _decide(self, name: str, ms: list[Match], dep_homes: list[Home], col_homes: list[Home]) -> Home:
@@ -652,6 +832,48 @@ class HomeEngine:
 
 def _ref(name: str) -> str:
     return name if name.endswith("]") else f"[{name}]"
+
+
+def _snake(name: str) -> str:
+    import re
+    return re.sub(r"[^a-z0-9]+", "_", str(name).lower()).strip("_") or "t"
+
+
+def _vars(ast) -> dict:
+    """VAR name (lower case) -> its expression, the first definition of a name winning."""
+    out: dict = {}
+    for n in ast_walk(ast):
+        if n[0] == "var":
+            for v, e in n[1]:
+                out.setdefault(str(v).lower(), e)
+    return out
+
+
+def _resolve(x, variables: dict):
+    """A VAR name -> the expression it holds (followed through VARs that name other VARs)."""
+    depth = 0
+    while isinstance(x, tuple) and x and x[0] == "name" and str(x[1]).lower() in variables and depth < 10:
+        x, depth = variables[str(x[1]).lower()], depth + 1
+    return x
+
+
+def _walk_up(node, up=()):
+    """Every node with its ancestors (nearest last), depth first, in the order of dax_parser.walk."""
+    if not isinstance(node, tuple) or not node:
+        return
+    yield node, up
+    up = up + (node,)
+    if node[0] == "var":
+        for _, e in node[1]:
+            yield from _walk_up(e, up)
+        yield from _walk_up(node[2], up)
+        return
+    for child in node[1:]:
+        if isinstance(child, tuple):
+            yield from _walk_up(child, up)
+        elif isinstance(child, list):
+            for c in child:
+                yield from _walk_up(c, up)
 
 
 def _is_literal(n) -> bool:

@@ -29,7 +29,8 @@ inputs. `todo` wins over everything.
 | Calculated column, row level (arithmetic, IF, text, dates, RELATED over one join) | schema_formula | physical schema formula column | |
 | Calculated column that aggregates (CALCULATE, SUM, COUNTROWS, RELATEDTABLE, EARLIER) | mv | MV column | |
 | SUM, COUNT, COUNTA, COUNTROWS, AVERAGE, MIN, MAX, MEDIAN, X-iterators over a table | insight_formula | `sum()` / `count()` / `average()` / `min()` / `max()` / `median()` | |
-| DISTINCTCOUNT | insight_formula | `distinct()` | |
+| DISTINCTCOUNT, COUNTROWS(VALUES(col)), COUNTROWS(DISTINCT(col)) | insight_formula | `distinct(col)` | |
+| TREATAS(key set of X filtered by c1..cn, Y[key]) with Y filtered by the same columns (scope pattern, see below) | insight_formula | `sum(if(in_<x>_scope = 1, col, 0))` | when the key set comes from the whole filter context |
 | DIVIDE, IF, SWITCH, arithmetic on measures | insight_formula | formula in the measure tray | |
 | CALCULATE with column filters (=, <>, IN, FILTER on one table) | insight_formula | a conditional inside the aggregate, or an insight filter | |
 | ALL, ALLEXCEPT, REMOVEFILTERS, ALLSELECTED (totals, share of total) | level_based | `sum(x, groupBy(...))` | when the visual's grouping order does not fit (below) |
@@ -41,7 +42,7 @@ inputs. `todo` wins over everything.
 | LOOKUPVALUE | lookup | `lookup()` | |
 | RELATED to a table with no direct join | lookup | `lookup()` | |
 | PATH, PATHCONTAINS (parent-child) | lookup | `descendantOf()` | always |
-| SUMX / AVERAGEX / MAXX over VALUES / SUMMARIZE with a measure inside (per entity) | result_set | insight over a result set | |
+| SUMX / AVERAGEX / MAXX over VALUES / SUMMARIZE with a measure inside (per entity) | result_set | insight over a result set (none on a visual grouped by every key: see the tab classes) | |
 | TOPN | result_set | insight over a result set | |
 | Running total: CALCULATE with FILTER(ALL(date), date <= MAX(date)) | result_set | insight over a result set | |
 | RELATEDTABLE in a measure | result_set | insight over a result set | always |
@@ -70,12 +71,26 @@ wraps.
 | Pattern | Prerequisite type | What to build |
 |---|---|---|
 | A table built with Power Query steps beyond select / rename / filter | `source_mv` | The table's own MV (`<query>_MV` in the source map), before the insights that use it |
-| TREATAS(values, target column) | `schema_join` | A join between the values' column and the target column (a virtual relationship in Power BI) |
+| TREATAS(values, target column) | `schema_join` | A join between the values' column and the target column (a virtual relationship in Power BI). None when the source table already reaches the target through relationships |
+| TREATAS(key set of X filtered by c1..cn, Y[key]), Y filtered by the same columns | `scope_flag` | A 0/1 column `in_<x>_scope` on Y's source MV: 1 when an X row exists with the same key and the same c1..cn (EXISTS); the column pairs are listed |
 | CROSSFILTER(..., Both) | `base_table` | A base table on the insight (the many side), so the filter reaches the other table |
 | USERELATIONSHIP(a, b) | `alias_table` | An alias of the one-side table joined on the inactive relationship's columns; the measure uses the alias |
 
 CROSSFILTER with None or OneWay, or a relationship function whose columns or relationship cannot be found, has no
-prerequisite and stays `todo`.
+prerequisite and stays `todo`. Prerequisites are deduplicated per measure and per tab.
+
+**Scope pattern.** A key set built as `CALCULATETABLE(VALUES(X[key]), X[c1] = v1, ..., X[cn] = vn)` (or
+`TREATAS(v, X[c])`), applied with `TREATAS(set, Y[key])` inside a CALCULATE that also filters `Y[c'1] = v1 ...` on
+the same variables, is a row-level semi-join, not a join. The flag replaces the TREATAS and the measure takes the
+home of what remains:
+
+- SUMX over the scope combinations of a flagged SUM: insight_formula, `sum(if(in_<x>_scope = 1, col, 0))`;
+- a ratio of such sums: insight_formula;
+- AVERAGEX over the combinations: result_set, grouped by c1..cn;
+- a key set built from VALUES(dimension) of the whole filter context, not per combination: the same home, plus the
+  check "matches Power BI only when a cell is one value of each of c1..cn".
+
+If Y is not filtered on every scope column, the pattern does not apply and the TREATAS stays `todo`.
 
 ## Facts and dimensions
 
@@ -91,6 +106,16 @@ counts its rows. An aggregated table with no relationship is listed as **unrelat
 | direct | Every home is schema_formula, insight_formula, lookup, level_based, rank or time_series; facts combined in one visual share a dimension used on the tab (`INCORTA_MULTI_FACT=stitch` adds "check: multi-fact"; `=mv` makes the tab tab-mv) |
 | result-set | Direct except measures that need a result set |
 | tab-mv | A measure with home mv, facts in one visual with no shared dimension, or one result-set measure used by `TAB_MV_REUSE_MIN` visuals or more. `why_mv` names the measures and the rule |
+
+The class comes from the visuals. A per-entity measure (SUMX / AVERAGEX over VALUES / SUMMARIZE) shown in a
+visual whose grouping holds every key of the iterator (the same column, or the other end of a relationship) runs
+over one entity per cell: that visual uses an insight formula, not a result set (`measure_homes` per visual,
+`collapsed_on` per measure). A measure's `tab_home` is the latest home over its visuals; the class, result-set reuse
+and TODOs use it, and the report's `measures_by_home` counts the latest `tab_home` over all tabs.
+
+A slicer's saved selection is a **default filter value** (users change it), not a filter on the data. When a slicer
+does not reach a fact that has a column of the same name, the tab gets the check "Power BI ignores this slicer for
+<fact>; joining on <fact>[col] would change the numbers: decide".
 
 A tab whose data visuals have no measures (a listing of columns) is **direct**, not static: it still needs an
 insight. A `todo` home does not change the class; it adds a "decide" check and a TODO.

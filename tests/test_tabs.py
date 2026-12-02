@@ -1,4 +1,4 @@
-"""Tab closure (pbi_insights.analyze.tabs, tools/build_tabs.py) on a synthetic six-tab report.
+"""Tab closure (pbi_insights.analyze.tabs, tools/build_tabs.py) on a synthetic seven-tab report.
 
 Model: Sales -> Product, Sales -> Region, Budget -> Product (Budget has no path to Region). Budget's Power Query
 adds a column (Table.AddColumn): a source_mv prerequisite of the tabs that use Budget, never a home or a tab MV.
@@ -8,6 +8,8 @@ Tabs:  Overview        one fact, plain aggregates                          -> di
                        Category, Region needs a check (groupBy order)
        Totals          Sales and Budget in one card, slicer on Region only  -> tab-mv (no shared dimension)
        Per Category    AVERAGEX(VALUES(Product[Category]), [Total Sales])   -> result-set
+       By Category     the same measure in a chart grouped by Product[Category]: one category per cell, so an
+                       insight formula                                      -> direct
        Cover           a text box                                           -> static (0 measures, 0 TODOs)
 """
 from __future__ import annotations
@@ -93,6 +95,8 @@ def layout() -> dict:
         ("Totals", [_visual(1, "multiRowCard", {"Values": [sales, budget]}),
                     _visual(2, "slicer", {"Values": [region]}, 220)], []),
         ("Per Category", [_visual(1, "card", {"Values": [("Sales", "Avg per Category", M)]})], []),
+        ("By Category", [_visual(1, "clusteredColumnChart", {"Category": [cat], "Y": [("Sales", "Avg per Category", M)]})],
+         []),
         ("Cover", [_visual(1, "textbox", {})], []),
     ]
     return {"sections": [{"name": f"s{i}", "displayName": name, "ordinal": i, "width": 1280, "height": 720,
@@ -103,7 +107,7 @@ def layout() -> dict:
 
 @pytest.fixture()
 def report_file(tmp_path):
-    path = tmp_path / "six_tabs.pbit"
+    path = tmp_path / "seven_tabs.pbit"
     with zipfile.ZipFile(path, "w") as z:
         z.writestr("DataModelSchema", json.dumps(tmsl()).encode("utf-16-le"))
         z.writestr("Report/Layout", json.dumps(layout()).encode("utf-16-le"))
@@ -185,6 +189,39 @@ def test_result_set_tab(data):
     assert off["why_mv"][0]["rule"] == "per_entity" and "INCORTA_RESULT_SETS=off" in off["why_mv"][0]["reason"]
 
 
+def test_per_entity_collapses_on_a_visual_grouped_by_its_key(data):
+    t = run(data)["By Category"]
+    (v,) = t["visuals"]
+    assert t["class"] == "direct" and v["collapsed"] == ["Avg per Category"]
+    assert v["measure_homes"] == {"Total Sales": "insight_formula", "Avg per Category": "insight_formula"}
+    avg = next(m for m in t["measures"] if m["name"] == "Avg per Category")
+    assert (avg["home"], avg["tab_home"], avg["collapsed_on"]) == ("result_set", "insight_formula", [v["id"]])
+    assert t["todos"] == []
+    assert run(data, reuse_min=1)["By Category"]["class"] == "direct"       # no visual needs the result set
+    from pbi_insights.analyze.tabs import TabAnalyzer
+    ta = TabAnalyzer(data, IncortaSettings())                               # a key fixed through a relationship
+    assert ta.covered(("Sales", "ProductID"), [("Product", "ProductID")])
+    assert not ta.covered(("Sales", "ProductID"), [("Product", "Category")])
+
+
+def test_slicer_saved_selection_is_a_default_filter_value(data):
+    from pbi_insights.analyze.tabs import brief_md
+    slicer = next(v for v in data["report"]["visuals"] if v.get("is_slicer") and v.get("page") == "Overview")
+    slicer["slicer_selection"] = {"condition": "In ('North')"}
+    text = brief_md(run(data)["Overview"])
+    assert "default filter value In ('North') (the selection saved in the file" in text
+    assert "no default filter value" in brief_md(run(data)["Totals"])
+
+
+def test_unreached_slicer_with_a_same_named_column(data):
+    col = next(c for c in data["model"]["columns"] if c["table"] == "Budget")
+    data["model"]["columns"].append({**col, "column": "Name"})
+    t = run(data)["Totals"]
+    assert ("slicer on Region[Name]: Power BI ignores this slicer for Budget; joining on Budget[Name] would change "
+            "the numbers: decide") in t["checks"]
+    assert not any("does not filter Budget" in c for c in t["checks"])
+
+
 def test_static_tab_and_todo_counts(data):
     tabs = run(data)
     cover = tabs["Cover"]
@@ -198,14 +235,18 @@ def test_files_and_summary(report_file, tmp_path):
     import tools.build_tabs as bt
 
     r = bt.build_tabs(report_file, tmp_path / "out", IncortaSettings())
-    root = tmp_path / "out" / "six_tabs_tabs"
+    root = tmp_path / "out" / "seven_tabs_tabs"
     doc = json.loads((root / "tab-closure.json").read_text(encoding="utf-8"))
     c = doc["counts"]
-    assert (c["static"], c["direct"], c["result-set"], c["tab-mv"]) == (1, 3, 1, 1)
+    assert (c["static"], c["direct"], c["result-set"], c["tab-mv"]) == (1, 4, 1, 1)
     assert c["measures_by_home"] == {"insight_formula": 3, "level_based": 1, "result_set": 1} and c["needs_check"] == 1
     assert c["prereqs_by_type"] == {"source_mv": 1}                          # Budget: two tabs, counted once
     assert "**source_mv** Budget" in (root / "plan-vs-actual" / "brief.md").read_text(encoding="utf-8")
-    assert [t["slug"] for t in doc["tabs"]] == ["overview", "plan-vs-actual", "mix", "totals", "per-category", "cover"]
+    assert [t["slug"] for t in doc["tabs"]] == ["overview", "plan-vs-actual", "mix", "totals", "per-category",
+                                                "by-category", "cover"]
+    assert "result_set on this tab" not in (root / "by-category" / "brief.md").read_text(encoding="utf-8")
+    assert "insight_formula on this tab (result_set from the DAX)" in \
+        (root / "by-category" / "brief.md").read_text(encoding="utf-8")
     m = doc["tabs"][2]["measures"][-1]
     assert {"home", "incorta_function", "rule", "reason", "needs_check"} <= set(m)
     assert {"class", "facts", "dims", "checks", "why_mv"} <= set(doc["tabs"][0])
@@ -213,7 +254,7 @@ def test_files_and_summary(report_file, tmp_path):
     assert "**Class: tab-mv**" in brief and "**Why this tab needs an MV:**" in brief and "## Incorta home" in brief
     assert "| [Total Budget] | insight_formula | sum() / count()" in brief
     lines = bt.summary_lines(doc)
-    assert lines[0] == "6 tabs: 1 static, 3 direct, 1 result-set, 1 tab-mv" and not r["warnings"]
+    assert lines[0] == "7 tabs: 1 static, 4 direct, 1 result-set, 1 tab-mv" and not r["warnings"]
     assert lines[3] == "schema prereqs (report-wide, deduplicated): source_mv 1"
 
 
