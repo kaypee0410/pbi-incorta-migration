@@ -9,7 +9,13 @@ Homes, from earliest to latest (HOME_ORDER):
   time_series      ago() / toDate()
   result_set       an insight over a result set (Incorta 2024.1+, INCORTA_RESULT_SETS=on), else mv
   mv               a materialized view
-  todo             a person decides (presentation variables, USERELATIONSHIP, anything unclassified); wins over all
+  todo             a person decides (presentation variables, relationship functions it cannot map, anything
+                   unclassified); wins over all
+
+Schema prerequisites are not homes: TREATAS (schema_join), CROSSFILTER(..., Both) (base_table) and USERELATIONSHIP
+(alias_table) add a prerequisite and a check, and the measure keeps the home of what they wrap (PREREQ_FNS). A table
+built with Power Query steps beyond select / rename / filter is a source_mv prerequisite of the tabs that use it
+(HomeEngine.source_mv), never a measure home.
 
 RULES is the rule table (data). A rule matches a DAX function set (("fn", {...})) or a named shape detector
 (("shape", name), see SHAPES). A measure's home is the latest home among its own matching rules, the measures it
@@ -160,26 +166,30 @@ RULES: tuple[Rule, ...] = (
          "builds a table inside the measure", False, _fn(*TABLE_BUILD_FNS)),
     Rule("snapshot", "As-of / snapshot logic: FILTER on start <= date <= end", "mv", "MV",
          "an as-of join on effective dates", False, ("shape", "snapshot")),
-    Rule("power_query", "Aggregated table built with Power Query steps beyond select / rename / filter", "mv",
-         "MV (the table's own <query>_MV)",
-         "the table is an MV in the source map; the measure is then an insight on that MV", False,
-         ("shape", "power_query")),
     # todo
     Rule("selector", "SELECTEDVALUE / ISFILTERED / HASONEVALUE / ISINSCOPE", TODO, "presentation variable (check)",
          "reads the user's selection: decide a presentation variable or a filter", True, _fn(*SELECTOR_FNS)),
     Rule("parameter_table", "Field parameter or what-if parameter table", TODO, "presentation variable (check)",
          "a field / what-if parameter has no direct Incorta equivalent", True, ("shape", "parameter_table")),
-    Rule("userelationship", "USERELATIONSHIP", TODO, "alias table + join",
-         "an inactive relationship needs an alias table in Incorta", True, _fn("USERELATIONSHIP")),
-    Rule("relationship_change", "CROSSFILTER / TREATAS", TODO, "(decide)", "changes the filter path", True,
-         _fn("CROSSFILTER", "TREATAS")),
+    Rule("relationship_unmapped", "CROSSFILTER(..., None / OneWay), or TREATAS / USERELATIONSHIP whose columns or "
+         "relationship cannot be found", TODO, "(decide)", "a filter-path change with no schema prerequisite", True,
+         ("shape", "relationship_unmapped")),
     Rule("unclassified", "A DAX function this table does not know, or DAX that does not parse", TODO, "(decide)",
          "not in the rule table", True, ("shape", "unclassified")),
 )
 RULE_BY_ID = {r.id: r for r in RULES}
 DEFAULT_RULE = Rule("arithmetic", "Arithmetic on measures and literals", "insight_formula", "formula in the measure tray",
                     "scalar logic over aggregates", False, ("default",))
-KNOWN_FNS = ({f for r in RULES if r.match[0] == "fn" for f in r.match[1]} | set(SIMPLE_SCALAR)
+# relationship functions -> schema prerequisite (type, what to build). The measure keeps the home of what they wrap.
+PREREQ_FNS = {
+    "TREATAS": ("schema_join", "add a join between {source} and {target} in the schema (a virtual relationship in "
+                               "Power BI)"),
+    "CROSSFILTER": ("base_table", "set {many} as the base table of the insight so the filter on {many} reaches {one} "
+                                  "(CROSSFILTER ... Both)"),
+    "USERELATIONSHIP": ("alias_table", "add an alias of {one} joined on {many_col} = {one_col} (the inactive "
+                                      "relationship) and use the alias in this measure"),
+}
+KNOWN_FNS = ({f for r in RULES if r.match[0] == "fn" for f in r.match[1]} | set(SIMPLE_SCALAR) | set(PREREQ_FNS)
              | {"ROUND", "ROUNDUP", "ROUNDDOWN", "MOD", "POWER", "TRUE", "FALSE", "FORMAT", "CONCATENATE", "LEFT",
                 "RIGHT", "MID", "CONTAINSSTRING", "SEARCH", "FIND", "SUBSTITUTE", "DATE", "TODAY", "NOW", "DATEDIFF",
                 "INT", "TRUNC", "CEILING", "FLOOR", "MAXA", "MINA", "SUMMARIZE", "SUMMARIZECOLUMNS", "ADDCOLUMNS",
@@ -216,12 +226,13 @@ class Home:
     matches: list = field(default_factory=list)       # every Match of its own DAX
     inherited_from: str = ""
     own_home: str = ""                # the home from its own DAX only (before inheritance)
+    prereqs: list = field(default_factory=list)       # schema prerequisites of its own DAX
 
     def as_dict(self) -> dict:
         return {"home": self.home, "incorta_function": self.incorta_function, "rule": self.rule,
                 "reason": self.reason, "needs_check": self.needs_check, "checks": list(self.checks),
                 "inherited_from": self.inherited_from, "own_home": self.own_home,
-                "rules_matched": [m.rule.id for m in self.matches]}
+                "rules_matched": [m.rule.id for m in self.matches], "prereqs": [dict(p) for p in self.prereqs]}
 
 
 def rank_of(home: str) -> int:
@@ -378,13 +389,74 @@ class HomeEngine:
         hit = [t for t in ctx.get("scanned") or [] if t in self.calc_tables]
         return f"aggregates calculated table {', '.join(hit)}" if hit else ""
 
-    def shape_power_query(self, ast, ctx) -> str:
-        for t in ctx.get("scanned") or []:
-            m = (self.sources.get(t) or {}).get("m") or {}
-            steps = [s for s in m.get("untranslated_steps") or [] if not any(s.endswith(f"({x})") for x in SIMPLE_PQ)]
-            if steps:
-                return f"{t} has Power Query steps: {', '.join(steps[:4])}{' ...' if len(steps) > 4 else ''}"
-        return ""
+    def source_mv(self, table: str) -> str:
+        """"" unless `table` is built with Power Query steps beyond select / rename / filter: then those steps (the
+        table becomes its own MV in the Incorta source map, to build before the insights)."""
+        m = (self.sources.get(table) or {}).get("m") or {}
+        steps = [s for s in m.get("untranslated_steps") or [] if not any(s.endswith(f"({x})") for x in SIMPLE_PQ)]
+        return f"Power Query steps {', '.join(steps[:4])}{' ...' if len(steps) > 4 else ''}" if steps else ""
+
+    def relationship_prereqs(self, ast, home: str) -> tuple[list, list]:
+        """TREATAS / CROSSFILTER / USERELATIONSHIP in the DAX -> (prerequisites, texts of the calls it cannot map)."""
+        out, unmapped = [], []
+        if isinstance(ast, DaxSyntaxError):
+            return out, unmapped
+        variables = {str(v).lower(): e for n in ast_walk(ast) if n[0] == "var" for v, e in n[1]}
+
+        def resolve(x, depth=0):
+            """A VAR name -> the expression it holds (followed through VARs that name other VARs)."""
+            while x[0] == "name" and str(x[1]).lower() in variables and depth < 10:
+                x, depth = variables[str(x[1]).lower()], depth + 1
+            return x
+        for n in ast_walk(ast):
+            if n[0] != "func" or n[1] not in PREREQ_FNS:
+                continue
+            fn, args = n[1], n[2]
+            kind, template = PREREQ_FNS[fn]
+            if fn == "TREATAS":
+                src = [c for x in ast_walk(resolve(args[0])) if x[0] == "col" for c in [self._col(x, home)] if c] \
+                    if args else []
+                tgt = [self._col(a, home) for a in args[1:]]
+                if not src or len(src) != len(tgt) or not all(tgt):
+                    unmapped.append(f"{_text(n)}: source and target columns do not pair up")
+                    continue
+                cols = list(dict.fromkeys(src + tgt))
+                text = template.format(source=", ".join(f"{t}[{c}]" for t, c in src),
+                                       target=", ".join(f"{t}[{c}]" for t, c in tgt))
+            else:
+                pair = [self._col(a, home) for a in args[:2]]
+                rel = self._relationship(*pair) if len(pair) == 2 and all(pair) else None
+                direction = ""
+                if fn == "CROSSFILTER" and len(args) > 2 and args[2][0] in ("name", "str"):
+                    direction = str(args[2][1]).upper()
+                if rel is None:
+                    unmapped.append(f"{_text(n)}: no relationship joins these columns")
+                    continue
+                if fn == "CROSSFILTER" and direction != "BOTH":
+                    unmapped.append(f"{_text(n)}: direction {direction or '?'} has no schema equivalent")
+                    continue
+                many, one = rel
+                cols = [many, one]
+                text = template.format(many=many[0], one=one[0], many_col=f"{many[0]}[{many[1]}]",
+                                       one_col=f"{one[0]}[{one[1]}]")
+            out.append({"type": kind, "function": fn, "tables": sorted({c[0] for c in cols}),
+                        "columns": [list(c) for c in cols], "reason": text, "text": _text(n)})
+        return out, unmapped
+
+    def _relationship(self, a, b):
+        """((many table, col), (one table, col)) of the model relationship joining columns a and b, or None."""
+        for r in self.model.get("relationships", []):
+            f, t = (r.get("from_table"), r.get("from_column")), (r.get("to_table"), r.get("to_column"))
+            if {f, t} == {tuple(a), tuple(b)}:
+                one_to_many = r.get("from_cardinality") == "one" and r.get("to_cardinality") == "many"
+                return (t, f) if one_to_many else (f, t)
+        return None
+
+    def shape_relationship_unmapped(self, ast, ctx) -> str:
+        if ctx.get("column"):
+            fns = sorted({n[1] for n in ast_walk(ast) if n[0] == "func" and n[1] in PREREQ_FNS})
+            return f"{', '.join(fns)} in a calculated column" if fns else ""
+        return "; ".join(self.relationship_prereqs(ast, ctx["home"])[1])
 
     def shape_parameter_table(self, ast, ctx) -> str:
         for n in ast_walk(ast):
@@ -413,20 +485,22 @@ class HomeEngine:
 
     SHAPES = {"per_entity": shape_per_entity, "running_total": shape_running_total, "snapshot": shape_snapshot,
               "related_far": shape_related_far, "many_to_many": shape_many_to_many,
-              "calculated_table": shape_calculated_table, "power_query": shape_power_query,
+              "calculated_table": shape_calculated_table, "relationship_unmapped": shape_relationship_unmapped,
               "parameter_table": shape_parameter_table, "unclassified": shape_unclassified,
               "calc_agg": shape_calc_agg, "calc_row": shape_calc_row}
     MEASURE_SHAPES = {"per_entity", "running_total", "snapshot", "related_far", "many_to_many", "calculated_table",
-                      "power_query", "parameter_table", "unclassified"}
-    COLUMN_SHAPES = {"calc_agg", "calc_row", "related_far", "parameter_table", "unclassified"}
-    COLUMN_FN_RULES = {"lookupvalue", "path", "selector", "userelationship", "relationship_change", "table_build"}
+                      "relationship_unmapped", "parameter_table", "unclassified"}
+    COLUMN_SHAPES = {"calc_agg", "calc_row", "related_far", "parameter_table", "relationship_unmapped",
+                     "unclassified"}
+    COLUMN_FN_RULES = {"lookupvalue", "path", "selector", "table_build"}
 
     # ---- matching ------------------------------------------------------------------------------------
     def matches(self, ast, home_table: str, column: bool = False) -> list[Match]:
         if isinstance(ast, DaxSyntaxError):
             return [Match(RULE_BY_ID["unclassified"], f"DAX does not parse: {ast}")]
         fns = {n[1] for n in ast_walk(ast) if n[0] == "func"}
-        ctx = {"home": home_table, "scanned": self.scanned_tables(ast, home_table) or ([home_table] if column else [])}
+        ctx = {"home": home_table, "column": column,
+               "scanned": self.scanned_tables(ast, home_table) or ([home_table] if column else [])}
         out = []
         for r in RULES:
             if column and not (r.match[0] == "shape" and r.match[1] in self.COLUMN_SHAPES or r.id in self.COLUMN_FN_RULES):
@@ -537,6 +611,10 @@ class HomeEngine:
                 if ch and ch not in col_homes:
                     col_homes.append(ch)
         h = self._decide(canon, ms, dep_homes, col_homes)
+        h.prereqs = self.relationship_prereqs(ast, m.get("table") or "")[0]
+        for p in h.prereqs:
+            h.checks.append(f"{p['text']}: {p['type']} prerequisite ({p['reason']}); check the measure after it")
+        h.needs_check = bool(h.checks)
         self._homes[canon] = h
         return h
 

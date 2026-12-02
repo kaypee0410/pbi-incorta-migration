@@ -13,7 +13,8 @@ from pbi_insights.analyze.incorta_homes import (HOME_ORDER, RULES, HomeEngine, I
 from pbi_insights.extract.model import from_tmsl
 
 TABLES = {
-    "Sales": [("ProductID", "int64"), ("DateKey", "int64"), ("Amount", "double"), ("Qty", "double"),
+    "Sales": [("ProductID", "int64"), ("DateKey", "int64"), ("ShipKey", "int64"), ("Amount", "double"),
+              ("Qty", "double"),
               ("Price", "double")],
     "Product": [("ProductID", "int64"), ("Category", "string"), ("GroupID", "int64"), ("Path", "string")],
     "PGroup": [("GroupID", "int64"), ("Name", "string")],
@@ -48,6 +49,7 @@ def tmsl(measures: dict, extra_tables=()) -> dict:
     rel = lambda f, fc, t, tc, **kw: {"fromTable": f, "fromColumn": fc, "toTable": t, "toColumn": tc, **kw}  # noqa: E731
     return {"model": {"tables": tables, "relationships": [
         rel("Sales", "ProductID", "Product", "ProductID"), rel("Sales", "DateKey", "Calendar", "DateKey"),
+        rel("Sales", "ShipKey", "Calendar", "DateKey", isActive=False),
         rel("Product", "GroupID", "PGroup", "GroupID"), rel("Budget", "ProductID", "Product", "ProductID"),
         rel("Tags", "SegmentID", "Segment", "SegmentID", fromCardinality="many", toCardinality="many")]}}
 
@@ -88,8 +90,8 @@ MEASURE_CASES = [
      "Contract[End] >= MAX(Calendar[Date])))", "snapshot", "mv"),
     ("SELECTEDVALUE(Product[Category])", "selector", "todo"),
     ('IF(SELECTEDVALUE(Param[Param]) = "Amount", [Total])', "selector", "todo"),
-    ("CALCULATE([Total], USERELATIONSHIP(Sales[DateKey], Calendar[DateKey]))", "userelationship", "todo"),
-    ("CALCULATE([Total], TREATAS(VALUES(Budget[ProductID]), Product[ProductID]))", "relationship_change", "todo"),
+    ("CALCULATE([Total], CROSSFILTER(Sales[ProductID], Product[ProductID], None))", "relationship_unmapped", "todo"),
+    ("CALCULATE([Total], USERELATIONSHIP(Sales[Amount], Calendar[DateKey]))", "relationship_unmapped", "todo"),
     ("WEIRDFUNCTION(Sales[Amount])", "unclassified", "todo"),
     ("SUM(Sales[Amount]", "unclassified", "todo"),
 ]
@@ -110,12 +112,63 @@ def test_parameter_table_rule():
     assert h.home == "todo" and "parameter_table" in [m.rule.id for m in h.matches]
 
 
-def test_power_query_rule():
+def test_power_query_is_a_source_mv_not_a_home():
     sources = {"Sales": {"m": {"untranslated_steps": ["Added (Table.AddColumn)", "Kept (Table.SelectRows)"]}}}
-    h = engine({"M": "SUM(Sales[Amount])"}, sources=sources).measure_home("M")
-    assert (h.rule, h.home) == ("power_query", "mv") and "Table.AddColumn" in h.reason
-    only_filter = {"Sales": {"m": {"untranslated_steps": ["Kept (Table.SelectRows)"]}}}
-    assert engine({"M": "SUM(Sales[Amount])"}, sources=only_filter).measure_home("M").home == "insight_formula"
+    e = engine({"M": "SUM(Sales[Amount])"}, sources=sources)
+    h = e.measure_home("M")
+    assert (h.rule, h.home, h.needs_check) == ("aggregate", "insight_formula", False)
+    assert "Table.AddColumn" in e.source_mv("Sales") and "SelectRows" not in e.source_mv("Sales")
+    only_filter = engine({"M": "SUM(Sales[Amount])"},
+                         sources={"Sales": {"m": {"untranslated_steps": ["Kept (Table.SelectRows)"]}}})
+    assert only_filter.source_mv("Sales") == ""
+
+
+def prereq(e, name):
+    h = e.measure_home(name)
+    (p,) = h.prereqs
+    return h, p
+
+
+def test_treatas_is_a_schema_join():
+    e = engine({**BASE, "M": "CALCULATE([Total], TREATAS(VALUES(Budget[ProductID]), Product[ProductID]))"})
+    h, p = prereq(e, "M")
+    assert (h.home, h.needs_check) == ("insight_formula", True)               # the home of what it wraps
+    assert (p["type"], p["tables"], p["columns"]) == ("schema_join", ["Budget", "Product"],
+                                                      [["Budget", "ProductID"], ["Product", "ProductID"]])
+    assert any("schema_join" in c for c in h.checks)
+
+
+def test_treatas_over_a_var_table():
+    e = engine({**BASE, "M": "VAR ids = VALUES(Budget[ProductID]) VAR t = ids "
+                             "RETURN CALCULATE([Total], TREATAS(t, Product[ProductID]))",
+                "Bad": "VAR t = SUMMARIZE(Budget, Budget[ProductID], Budget[Target]) "
+                       "RETURN CALCULATE([Total], TREATAS(t, Product[ProductID]))"})
+    h, p = prereq(e, "M")
+    assert (h.home, p["type"], p["columns"]) == ("insight_formula", "schema_join",
+                                                 [["Budget", "ProductID"], ["Product", "ProductID"]])
+    bad = e.measure_home("Bad")                               # two source columns, one target: not mapped
+    assert (bad.home, bad.rule, bad.prereqs) == ("todo", "relationship_unmapped", [])
+
+
+def test_crossfilter_both_is_a_base_table():
+    e = engine({**BASE, "M": "CALCULATE(COUNTROWS(Product), CROSSFILTER(Sales[ProductID], Product[ProductID], Both))"})
+    h, p = prereq(e, "M")
+    assert (h.home, h.needs_check, p["type"], p["tables"]) == ("insight_formula", True, "base_table", ["Product", "Sales"])
+    assert p["reason"].startswith("set Sales as the base table")
+
+
+def test_userelationship_is_an_alias_table():
+    e = engine({**BASE, "M": "CALCULATE([Total], USERELATIONSHIP(Sales[ShipKey], Calendar[DateKey]))"})
+    h, p = prereq(e, "M")
+    assert (h.home, h.needs_check, p["type"]) == ("insight_formula", True, "alias_table")
+    assert p["reason"].startswith("add an alias of Calendar joined on Sales[ShipKey] = Calendar[DateKey]")
+
+
+def test_crossfilter_none_stays_todo():
+    e = engine({**BASE, "M": "CALCULATE([Total], CROSSFILTER(Sales[ProductID], Product[ProductID], None))"})
+    h = e.measure_home("M")
+    assert (h.home, h.rule, h.prereqs) == ("todo", "relationship_unmapped", [])
+    assert "direction NONE" in h.reason
 
 
 def test_calculated_column_rules():
@@ -175,5 +228,5 @@ def test_settings_from_env():
 
 
 def test_every_rule_is_tested():
-    tested = {c[1] for c in MEASURE_CASES} | {"parameter_table", "power_query", "calc_column_row", "calc_column_agg"}
+    tested = {c[1] for c in MEASURE_CASES} | {"parameter_table", "calc_column_row", "calc_column_agg"}
     assert {r.id for r in RULES} == tested - {"arithmetic"}           # arithmetic is the default, not a table row

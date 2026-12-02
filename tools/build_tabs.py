@@ -45,6 +45,8 @@ def summary_lines(closure: dict) -> list[str]:
     return [f"{c['tabs']} tabs: " + ", ".join(f"{c[k]} {k}" for k in CLASSES),
             f"{c['measures']} measures by home: {homes or '-'}",
             f"{c['needs_check']} measures need a check",
+            "schema prereqs (report-wide, deduplicated): "
+            + (", ".join(f"{k} {n}" for k, n in sorted(c["prereqs_by_type"].items())) or "none"),
             "settings: " + ", ".join(f"{k}={v}" for k, v in s.items())]
 
 

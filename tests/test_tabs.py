@@ -1,6 +1,7 @@
 """Tab closure (pbi_insights.analyze.tabs, tools/build_tabs.py) on a synthetic six-tab report.
 
-Model: Sales -> Product, Sales -> Region, Budget -> Product (Budget has no path to Region).
+Model: Sales -> Product, Sales -> Region, Budget -> Product (Budget has no path to Region). Budget's Power Query
+adds a column (Table.AddColumn): a source_mv prerequisite of the tabs that use Budget, never a home or a tab MV.
 Tabs:  Overview        one fact, plain aggregates                          -> direct
        Plan vs Actual  Sales and Budget by Product[Category]                -> direct + check multi-fact (stitch)
        Mix             REMOVEFILTERS(Product) share (level-based)          -> direct; the matrix grouped
@@ -37,6 +38,8 @@ def tmsl() -> dict:
     tables = []
     for name, cols in TABLES.items():
         m = ["let", f'    Source = Sql.Database("srv", "db", [Query="select * from dbo.{name}"])', "in", "    Source"]
+        if name == "Budget":
+            m = m[:2] + ['    , Added = Table.AddColumn(Source, "Flag", each 1)'] + ["in", "    Added"]
         tables.append({"name": name, "columns": [{"name": c, "dataType": t, "sourceColumn": c} for c, t in cols],
                        "partitions": [{"name": "p", "source": {"type": "m", "expression": m}}],
                        "measures": [{"name": k, "expression": v} for k, v in MEASURES.get(name, {}).items()]})
@@ -132,6 +135,17 @@ def test_direct_tab(data):
     assert p["status"] == "reaches" and p["hops"] == ["Sales[RegionID] -> Region[RegionID]"]
 
 
+def test_power_query_table_is_a_prereq_not_a_tab_mv(data):
+    tabs = run(data)
+    pva = tabs["Plan vs Actual"]
+    assert pva["class"] == "direct" and pva["why_mv"] == []
+    (p,) = pva["schema_prereqs"]
+    assert (p["type"], p["tables"], p["columns"]) == ("source_mv", ["Budget"], [])
+    assert "Table.AddColumn" in p["reason"] and set(p["measures"]) == {"Total Budget", "Attainment"}
+    assert {m["name"]: m["home"] for m in pva["measures"]}["Total Budget"] == "insight_formula"
+    assert tabs["Overview"]["schema_prereqs"] == []                          # Overview does not use Budget
+
+
 def test_two_facts_sharing_a_dimension(data):
     t = run(data)["Plan vs Actual"]
     assert t["class"] == "direct" and sorted(t["facts"]) == ["Budget", "Sales"]
@@ -189,6 +203,8 @@ def test_files_and_summary(report_file, tmp_path):
     c = doc["counts"]
     assert (c["static"], c["direct"], c["result-set"], c["tab-mv"]) == (1, 3, 1, 1)
     assert c["measures_by_home"] == {"insight_formula": 3, "level_based": 1, "result_set": 1} and c["needs_check"] == 1
+    assert c["prereqs_by_type"] == {"source_mv": 1}                          # Budget: two tabs, counted once
+    assert "**source_mv** Budget" in (root / "plan-vs-actual" / "brief.md").read_text(encoding="utf-8")
     assert [t["slug"] for t in doc["tabs"]] == ["overview", "plan-vs-actual", "mix", "totals", "per-category", "cover"]
     m = doc["tabs"][2]["measures"][-1]
     assert {"home", "incorta_function", "rule", "reason", "needs_check"} <= set(m)
@@ -198,6 +214,7 @@ def test_files_and_summary(report_file, tmp_path):
     assert "| [Total Budget] | insight_formula | sum() / count()" in brief
     lines = bt.summary_lines(doc)
     assert lines[0] == "6 tabs: 1 static, 3 direct, 1 result-set, 1 tab-mv" and not r["warnings"]
+    assert lines[3] == "schema prereqs (report-wide, deduplicated): source_mv 1"
 
 
 def test_ordered_closure_and_slug():

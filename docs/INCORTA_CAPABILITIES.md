@@ -49,11 +49,9 @@ inputs. `todo` wins over everything.
 | Aggregates a DAX calculated table | mv | MV | |
 | UNION, NATURALINNERJOIN, CROSSJOIN, GENERATESERIES, DATATABLE in a measure | mv | MV | |
 | As-of / snapshot: FILTER on start <= date <= end | mv | MV | |
-| Aggregated table built with Power Query steps beyond select / rename / filter | mv | the table's own `<query>_MV` | |
 | SELECTEDVALUE, ISFILTERED, HASONEVALUE, ISINSCOPE | todo | presentation variable (to check) | always |
 | Field parameter or what-if parameter table | todo | presentation variable (to check) | always |
-| USERELATIONSHIP | todo | alias table + join | always |
-| CROSSFILTER, TREATAS | todo | (decide) | always |
+| CROSSFILTER(..., None / OneWay), or TREATAS / USERELATIONSHIP whose columns or relationship are not found | todo | (decide) | always |
 | A function not in this table, or DAX that does not parse | todo | (decide) | always |
 
 When `INCORTA_RESULT_SETS=off`, every `result_set` home becomes `mv`.
@@ -62,8 +60,22 @@ When `INCORTA_RESULT_SETS=off`, every `result_set` home becomes `mv`.
 For each visual that shows the measure, the columns the removal keeps must be the visual's first grouping columns.
 A removal that clears a slicer or filter column is also checked: `groupBy()` changes the grouping, not the filters.
 
-**Power Query rule.** The table becomes an MV in the Incorta source map. Measures on it are then ordinary
-insights on that MV, so read this rule as "build the table's MV first".
+## Build first: schema prerequisites
+
+Some patterns do not need a different home: they need something built in the schema first. They are listed per
+tab in `schema_prereqs` (and in each brief under "Build first"); they never change a measure's home or the tab's
+class. A relationship function also sets `needs_check` on its measure, which keeps the home of the expression it
+wraps.
+
+| Pattern | Prerequisite type | What to build |
+|---|---|---|
+| A table built with Power Query steps beyond select / rename / filter | `source_mv` | The table's own MV (`<query>_MV` in the source map), before the insights that use it |
+| TREATAS(values, target column) | `schema_join` | A join between the values' column and the target column (a virtual relationship in Power BI) |
+| CROSSFILTER(..., Both) | `base_table` | A base table on the insight (the many side), so the filter reaches the other table |
+| USERELATIONSHIP(a, b) | `alias_table` | An alias of the one-side table joined on the inactive relationship's columns; the measure uses the alias |
+
+CROSSFILTER with None or OneWay, or a relationship function whose columns or relationship cannot be found, has no
+prerequisite and stays `todo`.
 
 ## Facts and dimensions
 
@@ -96,6 +108,13 @@ measures. Tab-level points (multi-fact, a slicer that misses a fact, unrelated t
 
 ## Sources and what they confirm
 
+- [Physical schema table formula column](https://docs.incorta.com/latest/concepts-physical-schema-table-formula-column),
+  "Additional considerations → Aggregations": "To aggregate data in a physical schema, consider creating an Incorta
+  Analyzer Table with an Aggregated Table insight … You can also aggregate data in a physical schema using a
+  Materialized View." This is the source of "no aggregation in a physical schema formula column" (also in the
+  project's `pbi_insights/incorta/spec.md`). The sentence "Aggregation functions are not available in physical schema
+  table formula columns" was not on the aggregation page below when it was read (December 2026, latest, cloud, 6.0
+  and 2024 versions).
 - [Aggregation functions](https://docs.incorta.com/latest/references-built-in-functions-aggregation):
   `average`, `median`, `min`, `max`, `sum`, `count`, `distinct`. The page documents `sum(exp, groupBy)` and says
   "the sequence of the groupBy dimensions in the formula is important and should match the sequence of grouping
@@ -110,18 +129,18 @@ measures. Tab-level points (multi-fact, a slicer that misses a fact, unrelated t
 - [Insights over result sets](https://docs.incorta.com/latest/references-visualizations-insights-over-result-sets):
   a two-step query for Top N, level of detail, running totals, moving averages and rank analysis; all
   visualizations accept a result set "as of the 2024.1.x releases"; a result set is built from a Listing or
-  Aggregated table, and the final insight can use only the result set's columns.
+  Aggregated table, and the final insight can use only the result set's columns. Feature Limitations: "A result set
+  is limited to its insight. You cannot use the same result set for multiple insights." This is the source of the
+  `TAB_MV_REUSE_MIN` rule: a result-set measure shown by several visuals needs one result set per visual, so past
+  the setting the tab gets an MV instead.
 - [Date functions](https://docs.incorta.com/cloud/references-built-in-functions-date): row-level date functions
   (`addMonths`, `dateTrunc`, `year`, `month` ...), usable in formula columns.
 - [Base table](https://docs.incorta.com/6.0/concepts-base-table): a base table (usually the fact) fixes the join
   path of a query, allows queries across dimensions with no direct join, and handles many-to-many joins.
 
-What these pages do **not** state, and comes from elsewhere:
+What these pages do **not** state:
 
-- "No aggregation in a physical schema formula column" is the project's Incorta build rule (`pbi_insights/incorta/spec.md`
-  and CLAUDE.md).
-- "One result set feeds one insight" (the `TAB_MV_REUSE_MIN` rule) is a team assumption: the page shows result sets
-  saved with an insight ("Insight Datasets") but does not state the limit. Lower or raise the setting as you learn.
-- The pages do not cover fiscal years or custom calendars for `ago()` / `toDate()`: hence the time-series check.
+- Fiscal years and custom calendars for `ago()` / `toDate()` are not covered by the docs: hence the time-series
+  check. Verify each such measure in Incorta.
 - The base-table page names many-to-many joins as something a base table can handle. The rule table still sends
   many-to-many to an MV (safer); a reviewer may move such a measure to an insight with a base table.

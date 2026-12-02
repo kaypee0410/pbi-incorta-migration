@@ -14,6 +14,9 @@ Each measure's home comes from incorta_homes.HomeEngine (the rule table). Per ta
     one-side tables a measure counts) and unrelated aggregated tables;
   * slicers and page / report filters, the tab grain (grouping, slicer and filter columns) and the path a slicer or
     filter takes to each fact;
+  * schema_prereqs: what to build in the schema before the insights (source_mv: a table built with Power Query
+    steps; schema_join: TREATAS; base_table: CROSSFILTER(..., Both); alias_table: USERELATIONSHIP). They never
+    change a measure's home or the tab class;
   * checks (tab-level points to verify) and one TODO at most per measure, so TODOs never outnumber measures.
 
 Metadata only: names, DAX, filter conditions as Power BI saved them. No data rows. The input is the dictionary
@@ -272,6 +275,8 @@ class TabAnalyzer:
         dims = list(dict.fromkeys([t for (t, _c) in grain if t not in facts]
                                   + [t for t in agg if self.role(t) == "dimension"]))
 
+        prereqs = self.schema_prereqs(order, facts + dims + unrelated + [t for t in agg if t not in facts + dims],
+                                      measures)
         checks, why_mv = [], []
         # several facts in one visual
         for v in data_visuals:
@@ -356,10 +361,32 @@ class TabAnalyzer:
         tab = {"name": name, "slug": slug, "prefix": page.get("prefix"), "hidden": bool(page.get("hidden")),
                "class": klass, "visuals": data_visuals, "measures": measures, "closure_order": order,
                "facts": facts, "dims": dims, "unrelated": unrelated, "slicers": slicers, "filters": filters,
-               "grain": grain_list, "paths": paths, "checks": list(dict.fromkeys(checks)), "why_mv": why_mv}
+               "grain": grain_list, "paths": paths, "schema_prereqs": prereqs,
+               "checks": list(dict.fromkeys(checks)), "why_mv": why_mv}
         tab["reasons"] = reasons(tab)
         tab["todos"] = todos(tab)
         return tab
+
+    def schema_prereqs(self, order: list[str], tables: list[str], measures: list[dict]) -> list[dict]:
+        """Relationship-function prerequisites of the closure's measures, then a source_mv per table of the tab built
+        with Power Query steps. One entry per (type, tables, columns), with the measures that need it."""
+        out: dict[tuple, dict] = {}
+
+        def add(p, names):
+            key = (p["type"], tuple(p["tables"]), tuple(tuple(c) for c in p["columns"]))
+            e = out.setdefault(key, {"type": p["type"], "tables": list(p["tables"]), "columns": list(p["columns"]),
+                                     "reason": p["reason"], "measures": []})
+            e["measures"] += [n for n in names if n not in e["measures"]]
+        for name in order:
+            for p in self.engine.measure_home(name).prereqs:
+                add(p, [name])
+        for t in dict.fromkeys(tables):
+            why = self.engine.source_mv(t)
+            if why:
+                users = [m["name"] for m in measures if t in m["agg_tables"]]
+                add({"type": "source_mv", "tables": [t], "columns": [],
+                     "reason": f"build the {t} MV first ({why}); its measures keep their homes"}, users)
+        return list(out.values())
 
     def _origin(self, m: dict) -> str:
         """The measure or column a home was inherited from, followed to the end of the chain."""
@@ -385,17 +412,20 @@ class TabAnalyzer:
                 log.exception("tab %s could not be analysed", page.get("name"))
                 tabs.append({"name": page.get("name"), "slug": slug, "prefix": page.get("prefix"), "class": "tab-mv",
                              "visuals": [], "measures": [], "closure_order": [], "facts": [], "dims": [],
+                             "schema_prereqs": [],
                              "unrelated": [], "slicers": [], "filters": [], "grain": [], "paths": [],
                              "checks": [f"not analysed ({type(ex).__name__}: {ex}): analyse this tab by hand"],
                              "why_mv": [{"rule": "not_analysed", "measures": [],
                                          "reason": f"the tab closure failed ({type(ex).__name__}: {ex})"}],
                              "reasons": [f"not analysed ({type(ex).__name__}: {ex})"], "todos": []})
-        homes, checks = {}, set()
+        homes, checks, prereqs = {}, set(), set()
         for t in tabs:
             for m in t["measures"]:
                 homes.setdefault(m["name"], m["home"])
                 if m["needs_check"]:
                     checks.add(m["name"])
+            for p in t["schema_prereqs"]:
+                prereqs.add((p["type"], tuple(p["tables"]), tuple(tuple(c) for c in p["columns"])))
         s = self.settings
         return {"file": (self.data.get("summary") or {}).get("file"),
                 "version": (self.data.get("summary") or {}).get("version"),
@@ -404,7 +434,8 @@ class TabAnalyzer:
                 "warnings": list(s.warnings),
                 "counts": {"tabs": len(tabs), **{c: sum(t["class"] == c for t in tabs) for c in CLASSES},
                            "measures": len(homes), "measures_by_home": dict(Counter(homes.values())),
-                           "needs_check": len(checks)},
+                           "needs_check": len(checks),
+                           "prereqs_by_type": dict(Counter(k[0] for k in sorted(prereqs)))},
                 "tabs": tabs}
 
 
@@ -464,6 +495,15 @@ def brief_md(tab: dict, file: str = "") -> str:
     L += [f"- {r}" for r in tab["reasons"]] + [""]
     if tab["checks"]:
         L += ["Checks:"] + [f"- {c}" for c in tab["checks"]] + [""]
+
+    L += ["## Build first", ""]
+    if not tab["schema_prereqs"]:
+        L.append("Nothing: the insights can be built on the schema as it is.")
+    for p in tab["schema_prereqs"]:
+        what = _cols(p["columns"]) if p["columns"] else ", ".join(p["tables"])
+        users = ", ".join(_ref(n) for n in p["measures"]) or "-"
+        L.append(f"- **{p['type']}** {what}: {p['reason']} (for {users})")
+    L.append("")
 
     L += ["## Visuals", ""]
     if not tab["visuals"]:
