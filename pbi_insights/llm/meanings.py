@@ -18,10 +18,16 @@ per measure: name, table, folder, format string, DAX (comments kept), measures_u
 columns_used and base_columns, the visuals and pages that show it, the filters on those visuals and pages (field and
 condition text) and the slicer fields on those pages.
 
-Checks in code: a term in terms_used must be a glossary term, an ordinary word of the glossary, or a name in the
-map (table, column, measure, page, visual...), else it is listed in unknown_terms and added to assumptions;
-confidence = the lower of the model's confidence and the lowest confidence of the glossary terms used; using an
-uncertain glossary term caps it at medium.
+The model separates calculation_terms (what the calculation depends on) from context_terms (known only from
+slicers, filters, visuals or table names), and reports the filters on the visuals and pages that show the measure in
+shown_with, not in assumptions. It does not say a measure follows slicers or filters, only when it ignores, removes
+or overrides them, or adds its own.
+
+Checks in code: a term in calculation_terms or context_terms must be a glossary term, an ordinary word of the
+glossary, or a name in the map (table, column, measure, page, visual...), else it is listed in unknown_terms and
+added to assumptions; confidence = the lower of the model's confidence and the lowest confidence of the glossary
+terms in calculation_terms; an uncertain glossary term in calculation_terms caps it at medium. Context terms never
+change the confidence (a term in both lists counts as a calculation term).
 """
 from __future__ import annotations
 
@@ -35,7 +41,7 @@ from .client import ROOT, LLMError, complete_json, enabled, model_name
 from .glossary import EFFORT, LEVELS, _dumps, _filters, known_names, name_key, report_measures
 
 PROMPT_FILE = Path(__file__).parent / "prompts" / "meanings.md"
-PROMPT_VERSION = "meanings-1"
+PROMPT_VERSION = "meanings-2"
 BATCH_SIZE = 15
 SCHEMA = {
     "type": "object",
@@ -45,11 +51,14 @@ SCHEMA = {
             "measure": {"type": "string"},
             "business_meaning": {"type": "string"},
             "calculation": {"type": "string"},
-            "terms_used": {"type": "array", "items": {"type": "string"}},
+            "calculation_terms": {"type": "array", "items": {"type": "string"}},
+            "context_terms": {"type": "array", "items": {"type": "string"}},
+            "shown_with": {"type": "array", "items": {"type": "string"}},
             "assumptions": {"type": "array", "items": {"type": "string"}},
             "confidence": {"type": "string", "enum": ["high", "medium", "low"]},
         },
-        "required": ["measure", "business_meaning", "calculation", "terms_used", "assumptions", "confidence"],
+        "required": ["measure", "business_meaning", "calculation", "calculation_terms", "context_terms",
+                     "shown_with", "assumptions", "confidence"],
         "additionalProperties": False,
     }}},
     "required": ["measures"],
@@ -152,32 +161,44 @@ def user_prompt(project_map: dict, batch: dict, meanings: dict[str, str | None])
 
 
 # ------------------------------------------------------------------------------------------------ checks
+def _strings(values: Any) -> list[str]:
+    return list(dict.fromkeys(str(v).strip() for v in values or [] if str(v).strip()))
+
+
 def judge(answer: dict, glossary: dict, map_keys: set[str]) -> dict:
-    """Terms check and confidence rule for one answer."""
+    """Terms check and confidence rule for one answer. Only calculation_terms bear on the confidence."""
     gloss = {t["term"].casefold(): t for t in glossary.get("terms", [])}
     ordinary = {str(w).casefold() for w in glossary.get("ordinary_words", [])}
-    terms = list(dict.fromkeys(str(t).strip() for t in answer.get("terms_used") or [] if str(t).strip()))
-    used, unknown = [], []
-    for term in terms:
-        entry = gloss.get(term.casefold())
-        if entry:
-            used.append(entry)
-        elif term.casefold() not in ordinary and name_key(term) not in map_keys:
-            unknown.append(term)
+    calc_terms = _strings(answer.get("calculation_terms"))
+    calc_keys = {t.casefold() for t in calc_terms}
+    context_terms = [t for t in _strings(answer.get("context_terms")) if t.casefold() not in calc_keys]
+    used: list[tuple[dict, str]] = []                        # (glossary entry, "calculation" | "context")
+    unknown = []
+    for role, terms in (("calculation", calc_terms), ("context", context_terms)):
+        for term in terms:
+            entry = gloss.get(term.casefold())
+            if entry:
+                used.append((entry, role))
+            elif term.casefold() not in ordinary and name_key(term) not in map_keys:
+                unknown.append(term)
+    in_calc = [t for t, role in used if role == "calculation"]
     model = _level(answer.get("confidence")) or "low"
-    confidence = min([model, *(c for c in (_level(t.get("confidence")) for t in used) if c)], key=LEVELS.index)
-    uncertain = [t["term"] for t in used if t.get("status") != "confirmed"]
+    confidence = min([model, *(c for c in (_level(t.get("confidence")) for t in in_calc) if c)], key=LEVELS.index)
+    uncertain = [t["term"] for t in in_calc if t.get("status") != "confirmed"]
     if uncertain:
         confidence = min(confidence, "medium", key=LEVELS.index)
-    assumptions = [str(a) for a in answer.get("assumptions") or [] if str(a).strip()]
+    assumptions = _strings(answer.get("assumptions"))
     assumptions += [f"'{t}' is not in the glossary or the report" for t in unknown]
     return {
         "business_meaning": str(answer.get("business_meaning") or "").strip(),
         "calculation": str(answer.get("calculation") or "").strip(),
-        "terms_used": terms, "unknown_terms": unknown, "uncertain_terms": uncertain,
+        "calculation_terms": calc_terms, "context_terms": context_terms,
+        "shown_with": _strings(answer.get("shown_with")),
+        "unknown_terms": unknown, "uncertain_terms": uncertain,
+        "uncertain_context_terms": [t["term"] for t, role in used if role == "context" and t.get("status") != "confirmed"],
         "assumptions": assumptions, "confidence": confidence, "model_confidence": answer.get("confidence"),
-        "glossary_terms": [{"term": t["term"], "status": t.get("status"), "confidence": t.get("confidence")}
-                           for t in used],
+        "glossary_terms": [{"term": t["term"], "role": role, "status": t.get("status"), "confidence": t.get("confidence")}
+                           for t, role in used],
     }
 
 

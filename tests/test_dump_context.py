@@ -180,6 +180,20 @@ def test_candidates(dumped):
     assert all(c["count"] >= 2 for c in cands["word_parts"])
 
 
+def test_letters_joined_by_slash_or_ampersand_stay_whole():
+    assert dump_context.WORD_PART.findall("NET O/S QTY(EUR)") == ["NET", "O/S", "QTY", "EUR"]
+    assert dump_context.WORD_PART.findall("P&L Summary") == ["P&L", "Summary"]
+    assert dump_context.WORD_PART.findall("Region&Area_Total") == ["Region", "Area", "Total"]   # words split as before
+    out = {"tables": [{"name": "Ledger", "power_query": None}], "pages": [], "rls_roles": [],
+           "columns": [{"table": "Ledger", "name": "NET O/S QTY", "folder": ""}],
+           "measures": [{"table": "Ledger", "name": "P&L Margin", "folder": ""},
+                        {"table": "Ledger", "name": "O/S Days", "folder": ""}]}
+    upper = {c["token"]: c["places"] for c in dump_context.candidates(out)["uppercase_tokens"]}
+    assert upper["O/S"] == ["column: Ledger[NET O/S QTY]", "measure: Ledger[O/S Days]"]
+    assert upper["P&L"] == ["measure: Ledger[P&L Margin]"]
+    assert "O" not in upper and "S" not in upper and "L" not in upper
+
+
 def test_no_data_rows_m_text_rls_filters_or_connections(dumped):
     out, text = dumped
     assert out["rls_roles"] == ["Branch Managers"]

@@ -28,8 +28,8 @@ explanation in `note`; it may add multi-word phrases with kind "phrase". Then, i
   - ordinary words: a candidate every answering run calls ordinary_word goes to "ordinary_words", not "terms".
   - phrases: kept as terms when at least one cited name exists in the map, else listed in "phrases_dropped".
   - evidence: a leading place label ("table: ", "column: ", ...) is stripped from each cited name, then the name is
-    matched to the map ignoring case and spaces (the map's own spelling is kept). Names that match are the
-    evidence, the others are listed in missing_evidence.
+    matched to the map ignoring case, spaces, underscores and symbols such as emoji (name_key; the map's own
+    spelling is kept). Names that match are the evidence, the others are listed in missing_evidence.
   - status, in this order: "single_run" when only one run answered the term; "ambiguous" when the two meanings
     differ; "assumed" when none of the cited names exists in the map (or nothing was cited); else "confirmed".
     Two meanings agree when their normalised word sets (lowercase, text in brackets removed, punctuation stripped,
@@ -45,6 +45,7 @@ import json
 import os
 import random
 import re
+import unicodedata
 from pathlib import Path
 from typing import Any, Callable
 
@@ -301,8 +302,13 @@ def strip_place_label(name: str) -> str:
 
 
 def name_key(name: str) -> str:
-    """How cited evidence is matched to the map: place label stripped, case and spaces ignored."""
-    return re.sub(r"\s+", "", strip_place_label(name)).casefold()
+    """How cited names are matched to the map: place label stripped; case, spaces and underscores ignored; symbols
+    ignored (emoji, currency and math signs: Unicode categories S*, with emoji joiners and variation selectors).
+    Punctuation such as % & / ( ) [ ] - . is kept, so "Var" and "Var %" stay different names."""
+    text = strip_place_label(name)
+    kept = "".join(c for c in text if not (unicodedata.category(c)[0] == "S" or unicodedata.category(c) == "Cf"
+                                           or "︀" <= c <= "️"))
+    return re.sub(r"[\s_]+", "", kept).casefold()
 
 
 def meaning_words(meaning: str) -> set[str]:

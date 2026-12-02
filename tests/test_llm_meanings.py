@@ -70,9 +70,10 @@ GLOSSARY = {
 }
 
 
-def answer(name, meaning=None, terms=(), confidence="high", assumptions=()):
+def answer(name, meaning=None, terms=(), confidence="high", assumptions=(), context=(), shown_with=()):
     return {"measure": name, "business_meaning": meaning or f"meaning of {name}", "calculation": f"calc of {name}",
-            "terms_used": list(terms), "assumptions": list(assumptions), "confidence": confidence}
+            "calculation_terms": list(terms), "context_terms": list(context), "shown_with": list(shown_with),
+            "assumptions": list(assumptions), "confidence": confidence}
 
 
 class FakeLLM:
@@ -136,7 +137,7 @@ def test_calls_follow_levels_and_pass_dependency_meanings(monkeypatch, tmp_path)
     kpi = contexts(fake.calls[2]["prompt"])[0]
     assert kpi["measures_used"] == [{"name": "Combined Stock", "business_meaning": "meaning of Combined Stock"}]
     assert len({c["system"] for c in fake.calls}) == 1                  # one cached system prompt
-    assert all(c["effort"] == "medium" and c["prompt_version"] == "meanings-1" for c in fake.calls)
+    assert all(c["effort"] == "medium" and c["prompt_version"] == "meanings-2" for c in fake.calls)
     assert [e["measure"] for e in result["measures"]] == ["GIT Value", "Stock Value", "Combined Stock",
                                                           "Inventory KPI"]
     assert result["out_of_scope"] == ["Orphan"] and result["counts"]["written"] == 4
@@ -154,8 +155,15 @@ def test_all_measures_sends_the_unused_ones_too(monkeypatch, tmp_path):
 def test_system_prompt_has_the_instructions_and_the_glossary():
     system = mn.system_prompt(GLOSSARY)
     assert system.startswith(mn.PROMPT_FILE.read_text(encoding="utf-8").strip())
-    for line in ("business_meaning: 1-2 sentences", "no DAX function names", "say what is unknown instead of guessing"):
+    for line in ("business_meaning: 1-2 sentences", "no DAX function names", "say what is unknown instead of guessing",
+                 "Do not say the measure follows slicers or filters; only mention filters when the measure ignores, "
+                 "removes or overrides them, or adds its own.",
+                 "calculation_terms:", "context_terms:", "shown_with:", "never put these in assumptions"):
         assert line in system
+    assert "terms_used" not in system
+    item = mn.SCHEMA["properties"]["measures"]["items"]
+    assert {"calculation_terms", "context_terms", "shown_with"} <= set(item["required"])
+    assert "terms_used" not in item["properties"]
     assert mn.glossary_context(GLOSSARY) == {
         "confirmed": [{"term": "SOH", "meaning": "Stock on hand"}, {"term": "GIT", "meaning": "Goods in transit"}],
         "uncertain": [{"term": "AMB", "meanings": ["Ambient goods", "Ambassador sales"]},
@@ -180,27 +188,56 @@ def test_measure_context_carries_visuals_filters_and_slicers():
 MAP_KEYS = {mn.name_key(n) for n in mn.known_names(project_map())}
 
 
-@pytest.mark.parametrize("model, terms, expected", [
-    ("high", ["SOH"], "high"),
-    ("high", ["GIT"], "medium"),                     # a medium-confidence glossary term pulls it down
-    ("high", ["SOH", "GIT"], "medium"),              # the lowest glossary term counts
-    ("high", ["AMB"], "medium"),                     # an uncertain term caps at medium
-    ("high", ["ONE"], "medium"),
-    ("low", ["SOH"], "low"),                         # the model's own rating can be lower
-    ("medium", [], "medium"),
+@pytest.mark.parametrize("model, terms, context, expected", [
+    ("high", ["SOH"], [], "high"),
+    ("high", ["GIT"], [], "medium"),                 # a medium-confidence calculation term pulls it down
+    ("high", ["SOH", "GIT"], [], "medium"),          # the lowest calculation term counts
+    ("high", ["AMB"], [], "medium"),                 # an uncertain calculation term caps at medium
+    ("high", ["ONE"], [], "medium"),
+    ("low", ["SOH"], [], "low"),                     # the model's own rating can be lower
+    ("medium", [], [], "medium"),
+    ("high", ["SOH"], ["AMB", "ONE"], "high"),       # uncertain context terms do not cap
+    ("high", ["SOH"], ["GIT"], "high"),              # nor do medium context terms
+    ("high", ["SOH", "AMB"], ["AMB"], "medium"),     # a term in both lists counts as a calculation term
 ])
-def test_confidence_is_the_lowest_of_model_and_glossary_terms(model, terms, expected):
-    checked = mn.judge(answer("X", terms=terms, confidence=model), GLOSSARY, MAP_KEYS)
+def test_confidence_comes_from_the_model_and_calculation_terms_only(model, terms, context, expected):
+    checked = mn.judge(answer("X", terms=terms, confidence=model, context=context), GLOSSARY, MAP_KEYS)
     assert checked["confidence"] == expected
     assert checked["uncertain_terms"] == [t for t in terms if t in ("AMB", "ONE")]
+    assert checked["context_terms"] == [t for t in context if t not in terms]
+
+
+def test_context_terms_are_kept_apart():
+    checked = mn.judge(answer("X", terms=["SOH"], context=["AMB", "Region[Area]"]), GLOSSARY, MAP_KEYS)
+    assert checked["calculation_terms"] == ["SOH"] and checked["context_terms"] == ["AMB", "Region[Area]"]
+    assert checked["uncertain_context_terms"] == ["AMB"] and checked["uncertain_terms"] == []
+    assert [(t["term"], t["role"]) for t in checked["glossary_terms"]] == [("SOH", "calculation"), ("AMB", "context")]
 
 
 def test_unknown_terms_go_to_assumptions():
-    checked = mn.judge(answer("X", terms=["soh", "Inv[Value]", "region", "Total", "EBITDA"],
+    checked = mn.judge(answer("X", terms=["soh", "Inv[Value]", "EBITDA"], context=["region", "Total", "O/S"],
                               assumptions=["values are in CAD"]), GLOSSARY, MAP_KEYS)
-    assert checked["unknown_terms"] == ["EBITDA"]        # glossary, map names and ordinary words are known
-    assert checked["assumptions"] == ["values are in CAD", "'EBITDA' is not in the glossary or the report"]
+    assert checked["unknown_terms"] == ["EBITDA", "O/S"]   # glossary, map names and ordinary words are known
+    assert checked["assumptions"] == ["values are in CAD", "'EBITDA' is not in the glossary or the report",
+                                      "'O/S' is not in the glossary or the report"]
     assert [t["term"] for t in checked["glossary_terms"]] == ["SOH"]
+
+
+def test_table_names_with_underscores_or_emoji_are_not_unknown():
+    pm = project_map()
+    pm["tables"] += [{"name": "Prior_Year", "power_query": None}, {"name": "📊 KPI_Measures", "power_query": None}]
+    keys = {mn.name_key(n) for n in mn.known_names(pm)}
+    checked = mn.judge(answer("X", terms=["KPI Measures"], context=["Prior Year", "Prior Yr"]), GLOSSARY, keys)
+    assert checked["unknown_terms"] == ["Prior Yr"]                 # only the name that really is not in the map
+
+
+def test_visual_filters_go_to_shown_with_not_assumptions(monkeypatch, tmp_path):
+    def respond(n, names):
+        return {"measures": [answer(x, shown_with=["one visual shows only month 9"] if x == "Inventory KPI" else [])
+                             for x in names]}
+    result, _, _ = run(monkeypatch, tmp_path, respond)
+    kpi = next(m for m in result["measures"] if m["measure"] == "Inventory KPI")
+    assert kpi["shown_with"] == ["one visual shows only month 9"] and kpi["assumptions"] == []
 
 
 def test_a_failed_batch_leaves_the_parents_without_that_meaning(monkeypatch, tmp_path):

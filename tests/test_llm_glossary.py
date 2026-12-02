@@ -396,6 +396,38 @@ def test_evidence_matches_ignoring_case_and_spaces(monkeypatch, tmp_path):
     assert soh["evidence"] == ["Total SOH", "Stock[SOH Qty]", "KPIs"]          # the map's spelling, once each
 
 
+@pytest.mark.parametrize("cited, in_map", [
+    ("Prior Year", "Prior_Year"),                     # underscore = space
+    ("prior_year", "Prior Year"),
+    ("KPI_Measures", "📊 KPI_Measures"),              # emoji ignored
+    ("KPI Measures[Unit Count]", "📊 KPI_Measures[Unit Count]"),
+    ("Avg /Unit", "Avg $/Unit"),                      # currency sign ignored
+    ("Expired EOP Stock", "Expired+EOP_Stock"),       # math sign ignored
+    ("table: KPI Measures", "📊 KPI_Measures"),       # with a place label
+    ("✅ Done Flag", "Done Flag"),                    # a symbol on the cited side
+])
+def test_name_key_ignores_underscores_and_symbols(cited, in_map):
+    assert g.name_key(cited) == g.name_key(in_map)
+
+
+@pytest.mark.parametrize("a, b", [
+    ("Sales Var", "Sales Var %"),                     # punctuation is kept
+    ("Stock[Qty]", "Stock Qty"),                      # brackets are kept
+    ("Unit-Count", "Unit Count"),
+])
+def test_name_key_keeps_punctuation(a, b):
+    assert g.name_key(a) != g.name_key(b)
+
+
+def test_evidence_matches_underscores_and_emoji_names(monkeypatch, tmp_path):
+    pm = project_map()
+    pm["tables"] += [{"name": "Prior_Year", "power_query": None}, {"name": "📊 KPI_Measures", "power_query": None}]
+    result, _, _ = ask(monkeypatch, tmp_path, same_each_run(
+        term("SOH", "Stock on hand", ["Prior Year", "KPI Measures", "Total SOH"])), pm=pm)
+    soh = by_term(result)["SOH"]
+    assert soh["evidence"] == ["Prior_Year", "📊 KPI_Measures", "Total SOH"] and soh["missing_evidence"] == []
+
+
 def test_assumed_only_when_no_cited_name_exists(monkeypatch, tmp_path):
     result, _, _ = ask(monkeypatch, tmp_path, same_each_run(
         term("GIT", "Goods in transit", ["GIT Value", "Transit Table"], "medium"),   # one valid, one invalid

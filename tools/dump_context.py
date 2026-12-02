@@ -39,8 +39,9 @@ from pbi_insights.analyze.planner import created_columns, measure_dependencies  
 from pbi_insights.pipeline import Options, analyze  # noqa: E402
 
 # A name split into word parts: "NetAmountPY" -> Net, Amount, PY; "YTD_Amount %" -> YTD, Amount
-WORD_PART = re.compile(r"[A-Z]+(?=[A-Z][a-z])|[A-Z]?[a-z]+|[A-Z]+")
-UPPER_TOKEN = re.compile(r"[A-Z]{2,6}")
+# Uppercase letters joined by "/" or "&" stay whole: "NET O/S QTY" -> NET, O/S, QTY; "P&L" -> P&L
+WORD_PART = re.compile(r"[A-Z]{1,6}(?:[/&][A-Z]{1,6})+(?![A-Za-z])|[A-Z]+(?=[A-Z][a-z])|[A-Z]?[a-z]+|[A-Z]+")
+UPPER_TOKEN = re.compile(r"[A-Z]{2,6}|[A-Z]{1,6}(?:[/&][A-Z]{1,6})+")
 
 
 def ref(table: str | None, name: str | None) -> str:
