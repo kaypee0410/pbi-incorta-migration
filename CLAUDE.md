@@ -34,6 +34,12 @@ This file is a starter: grow it as the project grows (decisions, conventions, go
    SQL (Rel = the table so far, one CTE per group of steps) and `PowerQueryGraph` orders the queries by their
    references (one physical table per external source, one `<query>_MV` per query with steps); `verify.py`
    runs each MV in DuckDB on the rows saved in the .pbix (`check_graph`, `run_query`, `run_chain`).
+9. Tabs (with `--incorta`, step "Classify tabs"): `analyze/incorta_homes.py` is the one rule engine for measure
+   homes (plan.py keeps tables, joins, MVs and the formula `placement`); `analyze/tabs.py` classifies each tab
+   (static / direct / result-set / tab-mv) with checks and schema prerequisites. `plan.classify_tabs` fills the
+   "Incorta Tabs" and "Schema Prereqs" sheets; key / scope flags (TREATAS over a key set) become 0/1 columns on Y's
+   source MV (`_flag_columns`, `flag_sql`, checked on saved rows by `check_flags`); the package gets `tabs/`
+   (tab-closure.json, one brief.md per tab). Rules: docs/INCORTA_CAPABILITIES.md.
 
 ## Conventions
 - Robustness (any legal .pbix must produce a workbook): every model leaves the readers through

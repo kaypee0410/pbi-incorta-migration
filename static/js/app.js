@@ -6,7 +6,7 @@
   const CONFIG = JSON.parse($("#app-config").textContent);
   const STEPS = CONFIG.steps;
   const STEP_DATA = STEPS.indexOf("Check data"), STEP_INCORTA = STEPS.indexOf("Plan the Incorta build");
-  const STEP_LLM = STEPS.indexOf("Business meaning");
+  const STEP_LLM = STEPS.indexOf("Business meaning"), STEP_TABS = STEPS.indexOf("Classify tabs");
   const reduceMotion = matchMedia("(prefers-reduced-motion: reduce)").matches;
   const ERROR_HINT = "Check that the file opens in Power BI Desktop, then try again. A report on a live connection " +
                      "has no model inside: export it as a .pbit, or upload the model's own .pbix.";
@@ -99,7 +99,7 @@
 
   function skipped(i, options) {
     const o = options || {};
-    return (i === STEP_DATA && o.read_data === false) || (i === STEP_INCORTA && o.incorta === false)
+    return (i === STEP_DATA && o.read_data === false) || ((i === STEP_INCORTA || i === STEP_TABS) && o.incorta === false)
       || (i === STEP_LLM && !o.explain_llm);
   }
 

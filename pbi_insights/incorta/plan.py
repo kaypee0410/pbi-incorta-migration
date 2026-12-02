@@ -4,13 +4,21 @@ Every object of the Power BI model gets one Incorta home: a physical schema tabl
 a physical formula column, a materialized view, a join, a business view column or formula, or an insight
 formula. Each row carries a status (Proposed / Needs design / Not needed) and its reason, so a developer can
 approve the plan row by row.
+
+Measures have one rule engine: their home, Incorta function, checks and schema prerequisites come from
+analyze/incorta_homes.py, and the tab classes from analyze/tabs.py (classify_tabs). This module keeps the tables,
+joins and MVs, and `placement` (where the formula is written: an insight, a business view, an insight-grain MV).
+Key and scope flags (TREATAS over a key set) become 0/1 columns on Y's source MV (_flag_columns).
 """
 from __future__ import annotations
 
 import datetime as dt
 import hashlib
+import logging
 import re
+from collections import Counter
 
+from ..analyze.dax_parser import walk as dax_walk
 from ..analyze.dax_translate import SQL_GAP_PREFIXES, ModelIndex, Translator
 from ..analyze.formulas import ToolFormula, _Unsupported
 from ..analyze.graph import RelGraph
@@ -18,6 +26,7 @@ from ..analyze.ir import Agg, Col, CorrAgg, Fn, Lit, Lookup, Rank, Review, TimeS
 from ..extract.mquery import split_top_level
 from . import sparksql
 
+log = logging.getLogger(__name__)
 MANUAL = "[MANUAL CHECK REQUIRED]"
 PROPOSED, NEEDS_DESIGN, NOT_NEEDED = "Proposed", "Needs design", "Not needed"
 FILE_CONNECTORS = {"Csv.Document": "CSV file", "Excel.Workbook": "Excel workbook", "Json.Document": "JSON file",
@@ -190,6 +199,7 @@ class IncortaPlanner:
 
     # ------------------------------------------------------------------------------------------ build
     def build(self) -> dict:
+        self._tab_engine()
         self._used_by_report()
         self._calc_closure()
         self.joins = self._joins()
@@ -198,6 +208,7 @@ class IncortaPlanner:
         self.table_rows = self._tables()
         self.formula_cols, self.mvs = self._calc_columns()
         self.mvs = self._pq_mvs() + self.mvs
+        self._flag_columns()
         self._link_joins()
         self.measure_rows = self._measures()
         self._insight_mvs()
@@ -232,6 +243,11 @@ class IncortaPlanner:
                 ref = parse_ref(bc)
                 if ref:
                     self.add_used(ref[0], ref[1], f"measure {m['name']}")
+        for t in self.tab_closure.get("tabs", []):     # a flag reads X and writes on Y: both are built
+            for pr in t.get("schema_prereqs", []):
+                if pr["type"] in ("key_flag", "scope_flag"):
+                    for tc in pr["columns"]:
+                        self.add_used(tc[0], tc[1], f"flag {pr.get('column') or ''}")
 
     def _calc_closure(self):
         changed = True
@@ -826,6 +842,157 @@ class IncortaPlanner:
         for j in self.joins:
             j.setdefault("id", "-")
 
+    # ---- the one rule engine for measures, and the tab classes ------------------------------------------
+    def _tab_engine(self):
+        """Measure homes from analyze/incorta_homes.py; tab classes, checks and schema prerequisites from
+        analyze/tabs.py. A failure keeps the homes (engine alone) and leaves the tabs empty, with a warning."""
+        from ..analyze.incorta_homes import HomeEngine
+        from ..analyze.tabs import TabAnalyzer
+        self.tab_closure = {"tabs": [], "counts": {}, "settings": {}, "warnings": []}
+        self.home_engine = None
+        try:
+            ta = TabAnalyzer(self.data)
+            self.home_engine = ta.engine
+            self.tab_closure = ta.run()
+        except Exception as ex:  # noqa: BLE001 - the plan is still built
+            log.exception("tab classification failed")
+            self.tab_closure["warnings"].append(f"Tab classification failed ({type(ex).__name__}: {ex})")
+        if self.home_engine is None:
+            graph = self.data.get("graph") or RelGraph(self.model.get("relationships", []))
+            self.home_engine = HomeEngine(self.model, graph, sources=self.sources)
+
+    def _flag_columns(self):
+        """key_flag / scope_flag prerequisites (TREATAS over a key set) -> a 0/1 column on Y's source MV:
+        CASE WHEN EXISTS (SELECT 1 FROM <X> x WHERE key and scope columns match) THEN 1 ELSE 0 END. Y without an MV
+        gets <Y>_FLAGS_MV, which its insights then read. Y's MV runs after X's MV."""
+        self.flags: list[dict] = []
+        reg: dict[tuple, dict] = {}
+        for t in self.tab_closure.get("tabs", []):
+            for pr in t.get("schema_prereqs", []):
+                if pr["type"] not in ("key_flag", "scope_flag") or pr.get("y") not in self.tables \
+                        or pr.get("x") not in self.tables:
+                    continue
+                y, x = pr["y"], pr["x"]
+                key = (y, x, tuple(tuple(tuple(c) for c in pair) for pair in pr["pairs"]))
+                f = reg.get(key)
+                if f is None:
+                    base = ident(pr["column"].split("[", 1)[-1].rstrip("]")).lower()
+                    name, n = base, 2
+                    while any(g["y"] == y and g["column"] == name for g in self.flags):
+                        name, n = f"{base}_{n}", n + 1
+                    f = {"y": y, "x": x, "type": pr["type"], "column": name, "pairs": pr["pairs"], "tabs": [],
+                         "measures": [], "reason": pr["reason"], "mv": "", "reads": ""}
+                    reg[key] = f
+                    self.flags.append(f)
+                pr["column"] = f"{y}[{f['column']}]"          # the final name, in the tab files and sheets too
+                f["tabs"] += [t["name"]] if t["name"] not in f["tabs"] else []
+                f["measures"] += [m for m in pr.get("measures", []) if m not in f["measures"]]
+        mv_names = {m["name"] for m in self.mvs}
+        for y in dict.fromkeys(f["y"] for f in self.flags):
+            fl = [f for f in self.flags if f["y"] == y]
+            mv = next((m for m in self.mvs if m["pbi_table"] == y and m["name"] == self.names.objects.get(y)), None)
+            if mv is None:
+                self.names.raw.setdefault(y, self.names.objects.get(y, ident(y)))
+                raw = self.names.object_raw(y)
+                name = ident(y) + "_FLAGS_MV"
+                mv = {"name": name, "pbi_table": y, "kind": "Source MV (flag columns)", "grain": f"one row per {y} row",
+                      "language": "Spark SQL", "sql": f"SELECT y.*\nFROM {raw} y", "reads": [raw], "columns": [],
+                      "key": (self.table_rows.get(y) or {}).get("key", ""), "serves": self._insights_using(y),
+                      "reason": f"adds the flag column(s) that replace TREATAS over a key set on {y}",
+                      "rule": "TREATAS over a key set: a flag column on the source MV", "notes": [], "reviews": [],
+                      "decision": "", "status": PROPOSED}
+                self.names.objects[y] = name
+                row = self.table_rows.get(y)
+                if row is not None:
+                    row["mv"] = name
+                    row["notes"].append(f"insights and joins read {name}, which adds the flag column(s)")
+                self.mvs.append(mv)
+                mv_names.add(name)
+            cases, after = [], []
+            for f in fl:
+                xo = self.names.object(f["x"])
+                cond = " AND ".join(f"x.{self.names.column(f['x'], xc[1])} = b.{self.names.column(y, yc[1])}"
+                                    for xc, yc in f["pairs"])
+                cases.append(f"CASE WHEN EXISTS (SELECT 1 FROM {xo} x WHERE {cond}) THEN 1 ELSE 0 END AS {f['column']}")
+                self.names.colmap[(y, f["column"])] = f["column"]
+                self.names.mv_only.setdefault(y, set()).add(f["column"])
+                f["mv"], f["reads"] = mv["name"], xo
+                if xo not in mv["reads"]:
+                    mv["reads"].append(xo)
+                x_mv = self.names.objects.get(f["x"])
+                if x_mv in mv_names and x_mv != mv["name"] and x_mv not in after:
+                    after.append(x_mv)
+                mv["notes"].append(f"flag {f['column']} ({f['type']}): 1 when a {f['x']} row matches on "
+                                   + ", ".join(f"{xc[1]} = {yc[1]}" for xc, yc in f["pairs"]) + "; used by "
+                                   + ", ".join(f["measures"]))
+            mv["sql"] = flag_sql(mv["sql"], cases)
+            mv["flag_cases"] = cases
+            mv["columns"] = list(mv.get("columns") or []) + [f["column"] for f in fl]
+            mv["flags"] = [f["column"] for f in fl]
+            mv["after"] = after
+        self.mvs = run_order(self.mvs)
+
+    def _flag_formulas(self, rows):
+        """Measures whose TREATAS became a flag: sum(if(<Y object>.<flag> = 1, <Y object>.<col>, 0)), per tab (a
+        measure can have a key flag on one tab and a scope flag on another)."""
+        by_measure: dict[str, list] = {}
+        for f in self.flags:
+            for mn in f["measures"]:
+                by_measure.setdefault(mn, []).append(f)
+        for r in rows:
+            fl = by_measure.get(r["measure"])
+            if not fl:
+                continue
+            by_tab, every = {}, []
+            for f in fl:
+                obj = self.names.object(f["y"])
+                aggs = [f"sum(if({obj}.{f['column']} = 1, {obj}.{self.names.column(f['y'], c)}, 0))"
+                        for c in self._flagged_columns(r["measure"], f["y"])]
+                every += [a for a in aggs if a not in every]
+                if len(aggs) == 1:
+                    for tab in f["tabs"]:
+                        by_tab.setdefault(tab, aggs[0])
+            r["flag_by_tab"], r["flag_formulas"] = by_tab, every
+            r["notes"] = [n for n in r["notes"] if "TREATAS changes how tables relate" not in n]   # the flag does
+            if len(every) == 1 or by_tab:
+                r["formula"] = r["formula_expanded"] = every[0] if len(every) == 1 else "; ".join(
+                    f"{tab}: {fx}" for tab, fx in by_tab.items())
+                if r["placement"] == "Decision needed":
+                    r["placement"] = "Insight formula (flag column" + (")" if len(every) == 1 else ", per tab)")
+                if r["home"] != "todo":
+                    r["status"] = PROPOSED
+            elif every:
+                r["notes"].append("write the formula with the flagged aggregates: " + "; ".join(every))
+            r["notes"].append("uses flag column(s) " + ", ".join(f"{f['y']}.{f['column']}" for f in fl)
+                              + " (Schema Prereqs sheet)")
+
+    def _flagged_columns(self, name: str, y: str, depth: int = 0) -> list[str]:
+        """Columns of Y that the measure sums inside a CALCULATE whose TREATAS targets Y (following [measure])."""
+        canon = self.idx.measure(name) or name
+        m = self.idx.measures.get(canon) or {}
+        ast = self.home_engine.ast(canon, m.get("dax") or "")
+        if not isinstance(ast, tuple) or depth > 3:
+            return []
+        out = []
+        for n in dax_walk(ast):
+            if n[0] != "func" or n[1] != "CALCULATE" or not n[2]:
+                continue
+            hits = [a for a in n[2][1:] if a[0] == "func" and a[1] == "TREATAS" and len(a[2]) >= 2
+                    and a[2][-1][0] == "col" and (self.idx.column(a[2][-1][1], a[2][-1][2]) or ("",))[0] == y]
+            if hits:
+                out += self._sum_columns(n[2][0], y, depth)
+        return list(dict.fromkeys(out))
+
+    def _sum_columns(self, x, y: str, depth: int) -> list[str]:
+        if x[0] == "func" and x[1] == "SUM" and x[2] and x[2][0][0] == "col":
+            c = self.idx.column(x[2][0][1], x[2][0][2])
+            return [c[1]] if c and c[0] == y else []
+        if x[0] == "ref" and self.idx.measure(x[1]) and depth < 3:
+            canon = self.idx.measure(x[1])
+            ast = self.home_engine.ast(canon, (self.idx.measures.get(canon) or {}).get("dax") or "")
+            return self._sum_columns(ast, y, depth + 1) if isinstance(ast, tuple) else []
+        return []
+
     # ---- step 4: measures -----------------------------------------------------------------------------------
     def _measures(self) -> list[dict]:
         rows = []
@@ -845,14 +1012,19 @@ class IncortaPlanner:
                    "dax": m.get("dax") or "", "pattern": m.get("pattern"), "used_by": direct, "used_via": via,
                    "format": m.get("format_string") or "", "notes": [], "status": PROPOSED, "formula": "",
                    "formula_expanded": "", "features": [], "decision": ""}
+            h = self.home_engine.measure_home(m["name"])
+            row.update(home=h.home, incorta_function=h.incorta_function, rule=h.rule, checks=list(h.checks),
+                       needs_check=h.needs_check, placement="",
+                       prereqs=[{k: v for k, v in x.items() if k in ("type", "tables", "columns", "column", "reason")}
+                                for x in h.prereqs])
             if hard or ir is None:
-                row.update(home="Decision needed", status=NEEDS_DESIGN)
+                row.update(placement="Decision needed", status=NEEDS_DESIGN)
                 row["notes"] += hard or ["no translation"]
                 rows.append(row)
                 continue
             text, used = self.formula(ir, level_dims=[], rank_dims=[])
             if text is None:
-                row.update(home="Decision needed", status=NEEDS_DESIGN)
+                row.update(placement="Decision needed", status=NEEDS_DESIGN)
                 row["notes"].append("no Incorta formula equivalent for this logic")
                 rows.append(row)
                 continue
@@ -860,7 +1032,7 @@ class IncortaPlanner:
             per_insight = bool({"groupBy", "rank"} & used)
             pattern = m.get("pattern") or ""
             if pattern.startswith("Mixed grain"):
-                row["home"] = "MV at the insight grain"
+                row["placement"] = "MV at the insight grain"
                 row["notes"].append("mixes a fact aggregate with a dimension aggregate: a formula over the fact join "
                                     "would repeat the dimension values per fact row, so each insight that shows it gets "
                                     "an MV at its grain (spec: mixed grain)")
@@ -868,18 +1040,19 @@ class IncortaPlanner:
                 continue
             if pattern.startswith("Dimension-grain"):
                 tables = sorted({a.table for a in aggs_in(ir)})
-                row["home"] = f"Insight formula (base table {', '.join(self.names.object(t) for t in tables)})"
+                row["placement"] = f"Insight formula (base table {', '.join(self.names.object(t) for t in tables)})"
                 row["base_tables"] = tables
                 row["notes"].append(f"aggregates {', '.join(tables)}: set it as the insight's base table so Incorta "
                                     f"counts {', '.join(tables)} rows, not fact rows")
                 rows.append(row)
                 continue
             if per_insight:
-                row["home"] = "Insight formula (groupBy uses the insight's columns)"
+                row["placement"] = "Insight formula (groupBy uses the insight's columns)"
             elif len(direct) >= 2 or via:
-                row["home"] = f"Business view formula ({self.names.bs}.{view})"
+                row["placement"] = f"Business view formula ({self.names.bs}.{view})"
             else:
-                row["home"] = f"Insight formula ({direct[0]})" if direct else f"Business view formula ({self.names.bs}.{view})"
+                row["placement"] = (f"Insight formula ({direct[0]})" if direct
+                                    else f"Business view formula ({self.names.bs}.{view})")
             if "ago" in used or "toDate" in used:
                 row["notes"].append("time series: add it to the Measure tray of an insight grouped by "
                                     "Date.Date (Date Part = Month)")
@@ -898,8 +1071,13 @@ class IncortaPlanner:
             if any(isinstance(n, Agg) and n.distinct and n.pred is not None for n in walk(ir)):
                 row["notes"].append(f"{MANUAL} distinct(if(..., x, null)): check that distinct() does not count null")
             rows.append(row)
+        for r in rows:
+            if r["home"] == "todo" and r["status"] != NEEDS_DESIGN:
+                r["status"] = NEEDS_DESIGN
+                r["notes"].append(f"home todo ({r['rule']}): decide it in the Decision Log")
+        self._flag_formulas(rows)
         self._bv_measures = sorted([r for r in rows if r.get("formula_expanded")
-                                    and r.get("home", "").startswith("Business view")],
+                                    and r.get("placement", "").startswith("Business view")],
                                    key=lambda r: -len(r["formula_expanded"]))
         for r in rows:
             r["formula"] = self.compose(r["formula_expanded"], r)
@@ -908,7 +1086,7 @@ class IncortaPlanner:
     def _insight_mvs(self):
         """Insights that show a mixed-grain measure get an MV at their grain (one per grain), built from the
         insight's two-step reference SQL re-generated in Spark SQL with the Incorta names."""
-        mixed = {m["measure"] for m in self.measure_rows if m.get("home") == "MV at the insight grain"}
+        mixed = {m["measure"] for m in self.measure_rows if m.get("placement") == "MV at the insight grain"}
         if not mixed:
             return
         from ..analyze.planner import Planner
@@ -1031,7 +1209,10 @@ class IncortaPlanner:
                     status = NEEDS_DESIGN
                     notes.append(f"{mn}: waits for decision {mrow.get('decision') or '(see Decision Log)'}")
                     continue
-                if mrow["home"].startswith("Insight formula (groupBy"):
+                flagged = (mrow.get("flag_by_tab") or {}).get(p.get("page"))
+                if flagged:
+                    formulas.append({"measure": mn, "formula": flagged})
+                elif mrow["placement"].startswith("Insight formula (groupBy"):
                     text = self.insight_formula(self.mindex[mn]["translation"].ir, p)
                     formulas.append({"measure": mn, "formula": text})
             ts = [mn for mn in mnames if {"ago", "toDate"} & set(
@@ -1112,9 +1293,9 @@ class IncortaPlanner:
 
     def _measure_ref(self, mn: str) -> str:
         r = next((x for x in self.measure_rows if x["measure"] == mn), None)
-        if r and r.get("home", "").startswith("Business view"):
+        if r and r.get("placement", "").startswith("Business view"):
             return f"{self.names.bs}.{r['view']}.{r['incorta_name']}"
-        if r and r.get("home") == "MV at the insight grain":
+        if r and r.get("placement") == "MV at the insight grain":
             return f"{mn} (MV column)"
         return f"{mn} (insight formula)" if r and r["status"] != NEEDS_DESIGN else f"{mn} (decision needed)"
 
@@ -1141,7 +1322,7 @@ class IncortaPlanner:
                              "hidden": "Yes" if hidden else "No", "sort_by": ident(col["sort_by"]) if col.get("sort_by") else "",
                              "status": PROPOSED})
         for m in self.measure_rows:
-            if m["status"] == NEEDS_DESIGN or not m.get("home", "").startswith("Business view"):
+            if m["status"] == NEEDS_DESIGN or not m.get("placement", "").startswith("Business view"):
                 continue
             rows.append({"business_schema": self.names.bs, "view": m["view"], "column": m["incorta_name"],
                          "label": m["measure"], "kind": "Formula (measure)", "source": f"DAX measure {m['measure']}",
@@ -1295,7 +1476,58 @@ class IncortaPlanner:
                 m["check"] = c["status"]
                 m["check_detail"] = c.get("detail", "")
         plan["pq_checks"] = rows
+        try:
+            plan["flag_checks"] = self.check_flags(plan)
+        except Exception as ex:  # noqa: BLE001 - a bonus check
+            log.exception("flag checks failed")
+            plan["flag_checks_note"] = f"not run: {type(ex).__name__}: {ex}"
         return rows
+
+    def check_flags(self, plan: dict) -> list[dict]:
+        """Run the flag columns of every flagged MV in DuckDB over the rows saved in the .pbix (Y's rows as the MV's
+        rows, X's rows under X's Incorta object): the SQL runs, keeps Y's row count and gives 0 / 1."""
+        import duckdb
+
+        from ..analyze.profile import load_frames
+        out = []
+        for m in [m for m in plan["mvs"] if m.get("flag_cases")]:
+            y = m["pbi_table"]
+            fl = [f for f in self.flags if f["mv"] == m["name"]]
+            frames, _ = load_frames(self.model, {y} | {f["x"] for f in fl})
+            row = {"mv": m["name"], "flags": ", ".join(m["flags"])}
+            if any(frames.get(t) is None for t in {y} | {f["x"] for f in fl}):
+                out.append(dict(row, status="No data", detail="no rows saved in the .pbix for Y or X"))
+                continue
+            con = duckdb.connect()
+            try:
+                def load(t, name):
+                    df = frames[t].rename(columns={c: self.names.column(t, c) for c in frames[t].columns})
+                    con.register("_df", df)
+                    con.execute(f"CREATE TABLE {name} AS SELECT * FROM _df")
+                    con.unregister("_df")
+                for f in fl:
+                    sch, obj = f["reads"].rsplit(".", 1)
+                    con.execute(f'CREATE SCHEMA IF NOT EXISTS "{sch}"')
+                    if not con.execute("SELECT 1 FROM information_schema.tables WHERE table_schema = ? AND "
+                                       "table_name = ?", [sch, obj]).fetchone():
+                        load(f["x"], f'"{sch}"."{obj}"')
+                load(y, "_y")
+                sql = flag_sql("SELECT * FROM _y", m["flag_cases"])
+                res = con.execute(f"SELECT count(*), " + ", ".join(
+                    f"sum({c}), count(*) FILTER (WHERE {c} NOT IN (0, 1))" for c in m["flags"]) + f" FROM ({sql})"
+                ).fetchone()
+                n, rest = res[0], res[1:]
+                bad = sum(rest[1::2])
+                counts = ", ".join(f"{c}: {rest[2 * i]:,} of {n:,} rows" for i, c in enumerate(m["flags"]))
+                ok = n == len(frames[y]) and not bad
+                out.append(dict(row, status="Runs" if ok else "Differs", rows=n, detail=counts))
+            except Exception as ex:  # noqa: BLE001
+                out.append(dict(row, status="SQL error", detail=str(ex).splitlines()[0][:300]))
+            finally:
+                con.close()
+            m["notes"].append(f"flag check on the rows saved in the .pbix: {out[-1]['status']} "
+                              f"({out[-1].get('detail', '')})")
+        return out
 
     def _result(self) -> dict:
         included = [t for t in self.table_rows.values() if t["include"]]
@@ -1340,7 +1572,10 @@ class IncortaPlanner:
             "mvs": len(self.mvs), "joins": len([j for j in self.joins if j["status"] != NOT_NEEDED]),
             "formula_columns": len([f for f in self.formula_cols if f["home"] == "Physical formula column"]),
             "business_view_formulas": len([b for b in self.bs_rows if b["kind"].startswith("Formula")]),
-            "insight_formulas": len([m for m in self.measure_rows if m.get("home", "").startswith("Insight formula")]),
+            "insight_formulas": len([m for m in self.measure_rows
+                                     if m.get("placement", "").startswith("Insight formula")]),
+            "measures_by_home": dict(Counter(m["home"] for m in self.measure_rows)),
+            "flag_columns": len(self.flags),
             "measures": len(self.measure_rows), "measures_needing_design": len(needs),
             "insights": len(self.plans), "dashboard_filters": len(self.filters), "decisions": len(self.decisions),
             "manual_checks": len(self.checks),
@@ -1354,7 +1589,7 @@ class IncortaPlanner:
                 "source_map": source_map, "joins": self.joins, "formula_columns": self.formula_cols, "mvs": self.mvs,
                 "business_schema": self.bs_rows, "measures": self.measure_rows, "insights": self.insight_rows,
                 "dashboard_filters": self.filters, "decisions": self.decisions, "manual_checks": self.checks,
-                "pq_lineage": self._lineage(),
+                "pq_lineage": self._lineage(), "tab_closure": self.tab_closure, "flags": self.flags,
                 "names": {"schema": self.names.schema, "business_schema": self.names.bs,
                           "objects": self.names.objects, "raw": self.names.raw}}
 
@@ -1519,10 +1754,86 @@ def _design_options(m: dict) -> str:
     return "(a) hand-written formula reviewed by a developer; (b) MV at the insight grain; (c) leave out"
 
 
+def flag_sql(inner: str, cases: list[str]) -> str:
+    """An MV's SQL with flag columns added: SELECT b.*, <cases> FROM (<the MV's SQL>) b."""
+    body = "\n".join("    " + ln for ln in inner.rstrip().rstrip(";").splitlines())
+    return "SELECT b.*,\n       " + ",\n       ".join(cases) + "\nFROM (\n" + body + "\n) b"
+
+
+def run_order(mvs: list[dict]) -> list[dict]:
+    """MVs in build order: each MV with `after` (the MVs its flag columns read) moves just after the last of them."""
+    out = list(mvs)
+    for m in [m for m in mvs if m.get("after")]:
+        i = out.index(m)
+        deps = [k for k, x in enumerate(out) if x["name"] in m["after"]]
+        if deps and max(deps) > i:
+            out.pop(i)
+            j = max(k for k, x in enumerate(out) if x["name"] in m["after"])
+            out.insert(j + 1, m)
+    return out
+
+
+def classify_tabs(plan: dict) -> dict:
+    """The tab step of the build: Incorta Tabs and Schema Prereqs rows, the tab class / result set / checks of
+    each insight, and the counts by tab class and by measure home."""
+    from ..analyze.tabs import CLASSES
+    closure = plan.get("tab_closure") or {"tabs": [], "counts": {}}
+    tabs = closure.get("tabs", [])
+    plan["tabs"] = [{"tab": t["name"], "class": t["class"], "facts": t.get("facts", []), "dims": t.get("dims", []),
+                     "grain": [f"{g['table']}[{g['column']}]" for g in t.get("grain", [])],
+                     "why_mv": [f"{w['reason']} [{w['rule']}]" for w in t.get("why_mv", [])],
+                     "checks": t.get("checks", []), "todos": t.get("todos", [])} for t in tabs]
+    flags = {(f["y"], f["column"]): f for f in plan.get("flags") or []}
+    mvs = {m["name"]: m for m in plan.get("mvs") or []}
+    pre: dict[tuple, dict] = {}
+    for t in tabs:
+        for p in t.get("schema_prereqs", []):
+            key = (p["type"], tuple(p["tables"]), tuple(tuple(c) for c in p["columns"]))
+            e = pre.setdefault(key, {"type": p["type"], "tables": list(p["tables"]), "columns": list(p["columns"]),
+                                     "column": p.get("column", ""), "reason": p["reason"], "measures": [],
+                                     "tabs": [], "run_order": list(p.get("run_order") or [])})
+            e["measures"] += [m for m in p.get("measures", []) if m not in e["measures"]]
+            e["tabs"] += [t["name"]] if t["name"] not in e["tabs"] else []
+            col = e["column"].split("[", 1)[-1].rstrip("]") if e["column"] else ""
+            f = flags.get((p.get("y"), col))
+            if f and f["mv"]:
+                after = (mvs.get(f["mv"]) or {}).get("after") or []
+                e["run_order"] = list(dict.fromkeys(after + [f["mv"]]))
+                e["column"] = f"{f['mv']}.{f['column']}"
+    plan["schema_prereqs"] = list(pre.values())
+    by_tab = {t["name"]: t for t in tabs}
+    vis = {v["id"]: (t, v) for t in tabs for v in t.get("visuals", [])}
+    for i in plan.get("insights") or []:
+        t = by_tab.get(i.get("tab"))
+        i["tab_class"] = t["class"] if t else ""
+        i["result_set"] = ""
+        tv = vis.get(i["id"])
+        if not tv:
+            continue
+        t, v = tv
+        homes = v.get("measure_homes") or {}
+        rs = [n for n, h in homes.items() if h == "result_set"]
+        if rs:
+            i["result_set"] = (f"group by {', '.join(f'{a}[{b}]' for a, b in v['grouping']) or '(none)'}; measures "
+                               + ", ".join(f"[{n}]" for n in rs))
+        checks = [c for m in t.get("measures", []) if m["name"] in homes for c in m.get("checks", [])]
+        checks += [c for c in t.get("checks", []) if v["id"] in c]
+        i["notes"] = list(i.get("notes") or []) + [f"Check: {c}" for c in dict.fromkeys(checks)]
+    s = plan.setdefault("summary", {})
+    s["tab_classes"] = {c: sum(t["class"] == c for t in tabs) for c in CLASSES}
+    s["measures_by_home"] = dict(Counter(m["home"] for m in plan.get("measures") or []))
+    s["schema_prereqs"] = dict(Counter(p["type"] for p in plan["schema_prereqs"]))
+    return plan
+
+
 def build_plan(data: dict, schema: str | None = None, business_schema: str | None = None,
-               report_name: str | None = None, check_data: bool = False) -> dict:
+               report_name: str | None = None, check_data: bool = False, classify: bool = True) -> dict:
+    """The Incorta build plan. classify=False leaves classify_tabs() to the caller (the pipeline shows it as its
+    own step)."""
     planner = IncortaPlanner(data, schema, business_schema, report_name)
     plan = planner.build()
+    if classify:
+        classify_tabs(plan)
     if check_data:
         try:
             planner.check_power_query(plan)

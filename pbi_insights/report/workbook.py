@@ -380,6 +380,7 @@ def _plan_sheet(wb, x: _Ctx):
 
 def _tabs_sheet(wb, x: _Ctx):
     rows = []
+    incorta = {t["tab"]: t for t in ((x.d.get("incorta") or {}).get("tabs") or [])}
     for p in x.report.get("pages", []):
         vis = [v for v in x.report.get("visuals", []) if v["page"] == p["name"]]
         data_v = [v for v in vis if not v.get("decorative")]
@@ -390,10 +391,13 @@ def _tabs_sheet(wb, x: _Ctx):
         slic = [next((f"{f['table']}[{f['field']}]" for f in v["fields"]), "?") for v in data_v if v.get("is_slicer")]
         rows.append([p["ordinal"] + 1, p["name"], p.get("prefix"), purpose, len(data_v), len(vis) - len(data_v),
                      ", ".join(slic) or "-", ", ".join(pane) or "-", "; ".join(applied) or "-",
-                     "Yes" if p.get("hidden") else "", f"{p.get('width')} × {p.get('height')}"])
+                     "Yes" if p.get("hidden") else "", f"{p.get('width')} × {p.get('height')}",
+                     (incorta.get(p["name"]) or {}).get("class", ""),
+                     "\n".join((incorta.get(p["name"]) or {}).get("why_mv", []))])
     _sheet(wb, "Tabs", ["Tab #", "Tab", "ID prefix", "Purpose", "Data insights", "Static items", "Slicers",
-                        "Filter pane fields (no default selection)", "Applied page filters", "Hidden", "Canvas (px)"],
-           rows, [60, 170, 70, 420, 95, 90, 200, 330, 260, 60, 95], wrap={4, 7, 8, 9})
+                        "Filter pane fields (no default selection)", "Applied page filters", "Hidden", "Canvas (px)",
+                        "Incorta class", "Why MV"],
+           rows, [60, 170, 70, 420, 95, 90, 200, 330, 260, 60, 95, 95, 360], wrap={4, 7, 8, 9, 13})
 
 
 def _insights_sheet(wb, x: _Ctx):

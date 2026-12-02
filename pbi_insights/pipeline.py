@@ -26,8 +26,8 @@ log = logging.getLogger(__name__)
 
 SQL_DIALECT = "spark"               # Incorta only: every generated query is Spark SQL
 STEPS = ["Open file", "Read report layout", "Decode semantic model", "Decode Power Query sources",
-         "Translate DAX to SQL", "Plan insights", "Check data","Plan the Incorta build", "Business meaning",
-         "Write workbook"]
+         "Translate DAX to SQL", "Plan insights", "Check data", "Plan the Incorta build", "Classify tabs",
+         "Business meaning", "Write workbook"]
 
 PATTERN_NOTES = {
     "Mixed grain (fact + dimension)": "Mixes a fact-table aggregate with a dimension-table aggregate. On one flat "
@@ -197,12 +197,15 @@ def run(path: str | Path, out_dir: str | Path, options: Options | None = None, p
     if options.incorta:
         try:
             from .incorta.package import write_package
-            from .incorta.plan import build_plan
+            from .incorta.plan import build_plan, classify_tabs
 
             say(7, "Planning the Incorta build (rules from the build spec)")
             plan = build_plan(data, schema=options.incorta_schema or None, report_name=stem,
-                              check_data=options.incorta_check)
-            say(7, "Writing the Incorta build package")
+                              check_data=options.incorta_check, classify=False)
+            say(8, "Classifying tabs for Incorta")
+            classify_tabs(plan)
+            data["summary"].setdefault("warnings", []).extend((plan.get("tab_closure") or {}).get("warnings") or [])
+            say(8, "Writing the Incorta build package")
             pkg = write_package(plan, data, out, stem=stem)
             plan["files"], plan["build_steps"] = pkg["sql_files"], pkg["build_steps"]
             data["incorta"] = plan
@@ -211,6 +214,9 @@ def run(path: str | Path, out_dir: str | Path, options: Options | None = None, p
                                           "joins": s["joins"], "formula_columns": s["formula_columns"],
                                           "measures_needing_design": s["measures_needing_design"],
                                           "power_query_mvs": s.get("power_query_mvs", 0),
+                                          "tab_classes": s.get("tab_classes", {}),
+                                          "measures_by_home": s.get("measures_by_home", {}),
+                                          "schema_prereqs": s.get("schema_prereqs", {}),
                                           "checks": dict(collections.Counter(c["status"] for c in plan.get("pq_checks") or []))}
             data["summary"].setdefault("warnings", []).extend(pkg["warnings"])
         except Exception as ex:  # noqa: BLE001 - the workbook is still written
@@ -222,11 +228,11 @@ def run(path: str | Path, out_dir: str | Path, options: Options | None = None, p
                 f"Incorta package not built ({type(ex).__name__}: {ex}). The workbook is complete; "
                 f"send this message to the tool's maintainer.")
     if options.explain_llm:
-        say(8, "Writing business meanings (AI)")
+        say(9, "Writing business meanings (AI)")
         try:
             from .llm.explain import explain
 
-            llm = explain(data, path, out, say=lambda msg: say(8, msg))
+            llm = explain(data, path, out, say=lambda msg: say(9, msg))
             data["llm"] = llm
             m = llm["meanings"]["counts"]
             data["summary"]["llm"] = {"glossary_terms": len(llm["glossary"].get("terms", [])),
@@ -241,7 +247,7 @@ def run(path: str | Path, out_dir: str | Path, options: Options | None = None, p
             data["summary"].setdefault("warnings", []).append(
                 f"Business meanings not added ({type(ex).__name__}: {ex}). The workbook is the same as without "
                 f"--explain-llm.")
-    say(9, "Writing the Excel workbook")
+    say(10, "Writing the Excel workbook")
     wb_path = out / f"{stem}_migration_inventory.xlsx"
     write_workbook(data, wb_path)
     json_path = out / f"{stem}_inventory.json"

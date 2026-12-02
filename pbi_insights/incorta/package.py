@@ -196,17 +196,33 @@ def build_steps(plan: dict, files: dict) -> list[str]:
     if fc:
         steps.append("Formula columns: add " + ", ".join(f"{f['incorta_table']}.{f['incorta_column']}" for f in fc)
                      + " (Incorta Formula Columns sheet).")
-    pq = [m for m in plan["mvs"] if m["kind"] == "Power Query MV"]
+    pq_names = {m["name"] for m in plan["mvs"] if m["kind"] == "Power Query MV"}
+
+    def flags(m):
+        return (f" (adds flag column(s) {', '.join(m['flags'])}" + (f"; runs after {', '.join(m['after'])}"
+                                                                     if m.get("after") else "") + ")"
+                if m.get("flags") else "")
+    # a Power Query MV whose flags read a non-Power Query MV (a calculated table) waits for that MV
+    deferred = {m["name"] for m in plan["mvs"] if m["name"] in pq_names and set(m.get("after") or []) - pq_names}
+    pq = [m for m in plan["mvs"] if m["name"] in pq_names and m["name"] not in deferred]
     if pq:
         by_depth: dict[int, list[str]] = {}
         for m in pq:
-            by_depth.setdefault(m.get("depth", 0), []).append(m["name"])
+            by_depth.setdefault(m.get("depth", 0), []).append(m["name"] + flags(m))
         for d in sorted(by_depth):
             steps.append(f"Power Query MVs, level {d} ({'read the physical tables' if d == 0 else 'read the level-' + str(d - 1) + ' objects and below'}): "
                          + ", ".join(by_depth[d]) + " (paste each .sql file; same schema, so one load runs them in order).")
-    for m in plan["mvs"]:
-        if m["kind"] != "Power Query MV":
-            steps.append(f"Materialized view {schema}.{m['name']}: new MV ({m['language']}), paste {files.get(m['name'], '')}.")
+    tab_mvs = [m for m in plan["mvs"] if m["kind"].startswith("Insight-grain")]
+    for m in plan["mvs"]:                 # source MVs (with their flag columns), in run order
+        if (m["name"] not in pq_names or m["name"] in deferred) and m not in tab_mvs:
+            steps.append(f"Source MV {schema}.{m['name']}: new MV ({m['language']}), paste "
+                         f"{files.get(m['name'], '')}{flags(m)}.")
+    for m in tab_mvs:                     # then the tab / insight MVs that read them
+        steps.append(f"Tab MV {schema}.{m['name']} (after the source MVs): new MV ({m['language']}), paste "
+                     f"{files.get(m['name'], '')}.")
+    for t in plan.get("tabs") or []:
+        if t["class"] == "tab-mv":
+            steps.append(f"Tab {t['tab']} is tab-mv: design its MV after the source MVs ({'; '.join(t['why_mv'])}).")
     js = [j for j in plan["joins"] if j["status"] != NOT_NEEDED]
     if js:
         steps.append("Joins: " + "; ".join(f"{j['id']} {j['child']}({', '.join(j['child_columns'])}) -> "
@@ -1045,7 +1061,16 @@ def write_package(plan: dict, data: dict, out_dir, stem: str | None = None) -> d
         written.append(f"{slug}_pq_lineage.png")
     if attempt("build plan workbook", write_build_plan, plan, folder / f"{slug}_incorta_build_plan.xlsx", files, steps):
         written.append(f"{slug}_incorta_build_plan.xlsx")
-    plan_out = dict(plan, files=files, build_steps=steps)
+    if plan.get("tab_closure"):
+        import shutil
+
+        from ..analyze.tabs import write_tabs
+        shutil.rmtree(folder / "tabs", ignore_errors=True)
+        res = attempt("tab classification files", write_tabs, plan["tab_closure"], folder / "tabs")
+        if res:
+            warnings += [w for w in res["warnings"] if w not in warnings]
+            written += [p.relative_to(folder).as_posix() for p in [res["json"], *res["briefs"]]]
+    plan_out = {k: v for k, v in dict(plan, files=files, build_steps=steps).items() if k != "tab_closure"}
     (folder / f"{slug}_incorta_plan.json").write_text(json.dumps(plan_out, indent=2, default=str), encoding="utf-8")
     written.append(f"{slug}_incorta_plan.json")
     written = list(dict.fromkeys(written))
