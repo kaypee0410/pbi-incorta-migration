@@ -1,0 +1,127 @@
+# Incorta capabilities: where each DAX pattern lives in Incorta
+
+`tools/build_tabs.py` gives every measure an **Incorta home**: the earliest Incorta layer that can compute it. A tab
+needs its own MV only when one of its measures truly cannot be done in an insight. The rules are data in
+`pbi_insights/analyze/incorta_homes.py` (`RULES`); this page says the same in plain English and names the
+sources.
+
+## Homes, earliest to latest
+
+| Home | Incorta layer |
+|---|---|
+| schema_formula | A physical schema formula column: row-level logic only |
+| insight_formula | A formula in the insight's measure tray: `sum()`, `count()`, `distinct()`, `average()`, `min()`, `max()`, `median()`, ratios, conditions |
+| lookup | `lookup(result, key, value)`; `descendantOf(field, value[, depth])` for parent-child paths |
+| level_based | `sum(x, groupBy(...))`: a level-based measure (a total at a coarser grain) |
+| rank | `rank(groupBy, orderBy)` / `denseRank(groupBy, orderBy)` |
+| time_series | `ago(date, n, datePart)` / `toDate(date, datePart)` |
+| result_set | An insight over a result set (a two-step query) |
+| mv | A materialized view |
+| todo | A person decides; wins over every other home |
+
+A measure that uses other measures (or calculated columns) takes the **latest** home among its own rules and its
+inputs. `todo` wins over everything.
+
+## The rules
+
+| DAX pattern | Home | Incorta function | Check? |
+|---|---|---|---|
+| Calculated column, row level (arithmetic, IF, text, dates, RELATED over one join) | schema_formula | physical schema formula column | |
+| Calculated column that aggregates (CALCULATE, SUM, COUNTROWS, RELATEDTABLE, EARLIER) | mv | MV column | |
+| SUM, COUNT, COUNTA, COUNTROWS, AVERAGE, MIN, MAX, MEDIAN, X-iterators over a table | insight_formula | `sum()` / `count()` / `average()` / `min()` / `max()` / `median()` | |
+| DISTINCTCOUNT | insight_formula | `distinct()` | |
+| DIVIDE, IF, SWITCH, arithmetic on measures | insight_formula | formula in the measure tray | |
+| CALCULATE with column filters (=, <>, IN, FILTER on one table) | insight_formula | a conditional inside the aggregate, or an insight filter | |
+| ALL, ALLEXCEPT, REMOVEFILTERS, ALLSELECTED (totals, share of total) | level_based | `sum(x, groupBy(...))` | when the visual's grouping order does not fit (below) |
+| RANKX | rank | `rank()` / `denseRank()` | |
+| DATEADD, SAMEPERIODLASTYEAR, PARALLELPERIOD, PREVIOUSMONTH / QUARTER / YEAR | time_series | `ago()` | with a fiscal year end or a calendar table |
+| TOTALYTD / QTD / MTD, DATESYTD / QTD / MTD | time_series | `toDate()` | with a fiscal year end or a calendar table |
+| DATESINPERIOD, DATESBETWEEN (moving windows) | time_series | `ago()` / `toDate()` | always |
+| STARTOF*, ENDOF*, FIRSTDATE, LASTDATE, OPENINGBALANCE*, CLOSINGBALANCE* | time_series | `ago()` / `toDate()` or a date filter | always |
+| LOOKUPVALUE | lookup | `lookup()` | |
+| RELATED to a table with no direct join | lookup | `lookup()` | |
+| PATH, PATHCONTAINS (parent-child) | lookup | `descendantOf()` | always |
+| SUMX / AVERAGEX / MAXX over VALUES / SUMMARIZE with a measure inside (per entity) | result_set | insight over a result set | |
+| TOPN | result_set | insight over a result set | |
+| Running total: CALCULATE with FILTER(ALL(date), date <= MAX(date)) | result_set | insight over a result set | |
+| RELATEDTABLE in a measure | result_set | insight over a result set | always |
+| Many-to-many relationship on the aggregated table | mv | MV | |
+| Aggregates a DAX calculated table | mv | MV | |
+| UNION, NATURALINNERJOIN, CROSSJOIN, GENERATESERIES, DATATABLE in a measure | mv | MV | |
+| As-of / snapshot: FILTER on start <= date <= end | mv | MV | |
+| Aggregated table built with Power Query steps beyond select / rename / filter | mv | the table's own `<query>_MV` | |
+| SELECTEDVALUE, ISFILTERED, HASONEVALUE, ISINSCOPE | todo | presentation variable (to check) | always |
+| Field parameter or what-if parameter table | todo | presentation variable (to check) | always |
+| USERELATIONSHIP | todo | alias table + join | always |
+| CROSSFILTER, TREATAS | todo | (decide) | always |
+| A function not in this table, or DAX that does not parse | todo | (decide) | always |
+
+When `INCORTA_RESULT_SETS=off`, every `result_set` home becomes `mv`.
+
+**Level-based check.** `groupBy` columns must be the insight's grouping columns, the leading ones, in the same order.
+For each visual that shows the measure, the columns the removal keeps must be the visual's first grouping columns.
+A removal that clears a slicer or filter column is also checked: `groupBy()` changes the grouping, not the filters.
+
+**Power Query rule.** The table becomes an MV in the Incorta source map. Measures on it are then ordinary
+insights on that MV, so read this rule as "build the table's MV first".
+
+## Facts and dimensions
+
+A table is a **fact** when it is on the many side of its relationships (never the one side) and a measure
+aggregates it. A table on the one side (dates, products, entities, calendars) is a **dimension**, even when a measure
+counts its rows. An aggregated table with no relationship is listed as **unrelated** and gets a check.
+
+## Tab classes
+
+| Class | When |
+|---|---|
+| static | No measures (text, images, slicers only): 0 measures, 0 TODOs |
+| direct | Every home is schema_formula, insight_formula, lookup, level_based, rank or time_series; facts combined in one visual share a dimension used on the tab (`INCORTA_MULTI_FACT=stitch` adds "check: multi-fact"; `=mv` makes the tab tab-mv) |
+| result-set | Direct except measures that need a result set |
+| tab-mv | A measure with home mv, facts in one visual with no shared dimension, or one result-set measure used by `TAB_MV_REUSE_MIN` visuals or more. `why_mv` names the measures and the rule |
+
+A tab whose data visuals have no measures (a listing of columns) is **direct**, not static: it still needs an
+insight. A `todo` home does not change the class; it adds a "decide" check and a TODO.
+
+TODOs are counted per measure, never per visual: at most one TODO per measure, so a tab never has more TODOs than
+measures. Tab-level points (multi-fact, a slicer that misses a fact, unrelated tables) are **checks**.
+
+## Settings (`.env`, read only by `IncortaSettings.from_env`)
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `INCORTA_RESULT_SETS` | on | Insights over result sets exist (Incorta 2024.1+); off turns result_set homes into mv |
+| `INCORTA_MULTI_FACT` | stitch | stitch: an insight may combine facts that share a dimension (checked); mv: such a tab gets an MV |
+| `TAB_MV_REUSE_MIN` | 3 | A result-set measure used by this many visuals on one tab makes the tab an MV |
+
+## Sources and what they confirm
+
+- [Aggregation functions](https://docs.incorta.com/latest/references-built-in-functions-aggregation):
+  `average`, `median`, `min`, `max`, `sum`, `count`, `distinct`. The page documents `sum(exp, groupBy)` and says
+  "the sequence of the groupBy dimensions in the formula is important and should match the sequence of grouping
+  dimensions in the insight". The signature is shown for `sum` only. The page also says aggregation functions "can
+  take, as a second argument, the groupBy parameter".
+- [Analytic functions](https://docs.incorta.com/latest/references-built-in-functions-analytic): `ago(date exp, int
+  rollBack, string datePart)`, `toDate(date exp, string datePart)`, `rank(groupBy, orderBy)`,
+  `denseRank(groupBy, orderBy)`, `index(groupBy, orderBy)`.
+- [Miscellaneous functions](https://docs.incorta.com/latest/references-built-in-functions-miscellaneous):
+  `lookup(result, key, value)` ("returns a value from a table using primary key values"),
+  `descendantOf(field, value[, depth])`, `rowNumber()`.
+- [Insights over result sets](https://docs.incorta.com/latest/references-visualizations-insights-over-result-sets):
+  a two-step query for Top N, level of detail, running totals, moving averages and rank analysis; all
+  visualizations accept a result set "as of the 2024.1.x releases"; a result set is built from a Listing or
+  Aggregated table, and the final insight can use only the result set's columns.
+- [Date functions](https://docs.incorta.com/cloud/references-built-in-functions-date): row-level date functions
+  (`addMonths`, `dateTrunc`, `year`, `month` ...), usable in formula columns.
+- [Base table](https://docs.incorta.com/6.0/concepts-base-table): a base table (usually the fact) fixes the join
+  path of a query, allows queries across dimensions with no direct join, and handles many-to-many joins.
+
+What these pages do **not** state, and comes from elsewhere:
+
+- "No aggregation in a physical schema formula column" is the project's Incorta build rule (`pbi_insights/incorta/spec.md`
+  and CLAUDE.md).
+- "One result set feeds one insight" (the `TAB_MV_REUSE_MIN` rule) is a team assumption: the page shows result sets
+  saved with an insight ("Insight Datasets") but does not state the limit. Lower or raise the setting as you learn.
+- The pages do not cover fiscal years or custom calendars for `ago()` / `toDate()`: hence the time-series check.
+- The base-table page names many-to-many joins as something a base table can handle. The rule table still sends
+  many-to-many to an MV (safer); a reviewer may move such a measure to an insight with a base table.

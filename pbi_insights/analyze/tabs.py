@@ -1,0 +1,556 @@
+"""Tab closure: for each report page (tab), what an Incorta build of that tab needs, and its class:
+
+  static      no measures (text, images, slicers only)
+  direct      every measure has a direct Incorta home (schema / insight formula, lookup, level-based, rank, time
+              series); facts combined in one visual share a dimension used on the tab
+  result-set  direct, except measures that need an insight over a result set
+  tab-mv      a measure whose home is an MV, facts in one visual with no shared dimension (or INCORTA_MULTI_FACT=mv),
+              or one result-set measure used by TAB_MV_REUSE_MIN visuals or more. why_mv names the measures and rule.
+
+Each measure's home comes from incorta_homes.HomeEngine (the rule table). Per tab:
+  * the data visuals, their grouping columns and the measures they bind (fields and visual-level filters, implicit
+    aggregates included), with the dependency closure in evaluation order (dependencies first);
+  * facts (many-side tables that measures aggregate), dimensions (one-side tables: grouping, slicers, filters, and
+    one-side tables a measure counts) and unrelated aggregated tables;
+  * slicers and page / report filters, the tab grain (grouping, slicer and filter columns) and the path a slicer or
+    filter takes to each fact;
+  * checks (tab-level points to verify) and one TODO at most per measure, so TODOs never outnumber measures.
+
+Metadata only: names, DAX, filter conditions as Power BI saved them. No data rows. The input is the dictionary
+pipeline.analyze() returns; nothing here reads the file again.
+"""
+from __future__ import annotations
+
+import logging
+import re
+from collections import Counter
+
+from .dax_parser import DaxSyntaxError
+from .dax_translate import ModelIndex
+from .incorta_homes import (DIRECT_HOMES, TODO, Home, HomeEngine, IncortaSettings, level_based_check, rank_of)
+from .ir import CorrAgg, aggs_in, walk as ir_walk
+from .planner import measure_dependencies
+
+log = logging.getLogger(__name__)
+
+IMPLICIT_FN = {"Sum": ("SUM", "sum()"), "Average": ("AVERAGE", "average()"), "Min": ("MIN", "min()"),
+               "Max": ("MAX", "max()"), "Count": ("COUNT", "count()"), "CountDistinct": ("DISTINCTCOUNT", "distinct()"),
+               "Median": ("MEDIAN", "median()")}
+CLASSES = ("static", "direct", "result-set", "tab-mv")
+
+
+# ------------------------------------------------------------------------------------------ small helpers
+def slugify(name: str, used: set | None = None) -> str:
+    base = re.sub(r"[^a-z0-9]+", "-", str(name or "").lower()).strip("-") or "tab"
+    slug, n = base, 2
+    while used is not None and slug in used:
+        slug, n = f"{base}-{n}", n + 1
+    if used is not None:
+        used.add(slug)
+    return slug
+
+
+def col_text(table, column) -> str:
+    return f"{table}[{column}]"
+
+
+def ordered_closure(roots: list[str], deps: dict) -> list[str]:
+    """roots and every measure they reference, each after its dependencies (a cycle is cut where it closes)."""
+    out, done = [], set()
+
+    def visit(name, stack):
+        if name in done or name in stack:
+            return
+        stack.add(name)
+        for d in deps.get(name, []):
+            visit(d, stack)
+        stack.discard(name)
+        done.add(name)
+        out.append(name)
+
+    for r in roots:
+        visit(r, set())
+    return out
+
+
+def filter_entry(f: dict, idx: ModelIndex) -> dict:
+    kind = f.get("field_kind") or ""
+    if kind == "Measure":
+        name = idx.measure(f.get("field"))
+        field, resolved = [f.get("table"), name or f.get("field")], bool(name)
+    else:
+        res = idx.column(f.get("table"), f.get("field"))
+        field, resolved = (list(res) if res else [f.get("table"), f.get("field")]), bool(res)
+    return {"level": f.get("level") or "", "field": field, "field_kind": kind, "resolved": resolved,
+            "filter_type": f.get("filter_type") or "", "applied": bool(f.get("applied")),
+            "condition": f.get("condition") or "(no condition set)"}
+
+
+def _ref(name: str) -> str:
+    return name if name.endswith("]") else f"[{name}]"
+
+
+# ------------------------------------------------------------------------------------------ the tabs
+class TabAnalyzer:
+    def __init__(self, data: dict, settings: IncortaSettings | None = None):
+        self.data = data
+        self.report, self.model, self.graph = data["report"], data["model"], data["graph"]
+        self.settings = settings or IncortaSettings.from_env()
+        self.idx = ModelIndex(self.model)
+        self.deps = measure_dependencies(self.model, self.idx)
+        self.engine = HomeEngine(self.model, self.graph, self.deps, data.get("sources"), self.settings)
+        self.rows = {m["name"]: m for m in data.get("measures", [])}
+        self.plans = {p["id"]: p for p in data.get("plans", []) if p.get("id")}
+
+    # ---- measures --------------------------------------------------------------------------------------
+    def agg_tables(self, name: str) -> list[str]:
+        """Tables the measure aggregates, its dependencies included: the IR's aggregates (the translator inlines
+        referenced measures) and, for what it could not translate, the tables its DAX closure scans."""
+        out = []
+        tr = (self.rows.get(name) or {}).get("translation")
+        if tr is not None and tr.ir is not None:
+            out += [a.table for a in aggs_in(tr.ir, into_scalar=True)]
+            out += [n.table for n in ir_walk(tr.ir) if isinstance(n, CorrAgg)]
+        for d in ordered_closure([name], self.deps):
+            m = self.idx.measures.get(d) or {}
+            ast = self.engine.ast(d, m.get("dax") or "")
+            if not isinstance(ast, DaxSyntaxError):
+                out += self.engine.scanned_tables(ast, m.get("table") or "")
+        return [t for t in dict.fromkeys(out) if t]
+
+    def measure_entry(self, name: str, bound: bool) -> dict:
+        m = self.idx.measures.get(name) or {}
+        tr = (self.rows.get(name) or {}).get("translation")
+        h = self.engine.measure_home(name)
+        return {"name": name, "kind": "measure", "table": m.get("table"), "bound": bound, "dax": m.get("dax") or "",
+                "depends_on": list(self.deps.get(name, [])), "agg_tables": self.agg_tables(name),
+                "translation": getattr(tr, "status", "") or "", **h.as_dict(), "_home": h}
+
+    def implicit_entry(self, im: dict) -> dict:
+        """Implicit aggregate (a column in Values): sum() / distinct() ..., or later when the column is calculated."""
+        fn, inc = IMPLICIT_FN.get(im["agg"], (str(im["agg"]).upper(), "(decide)"))
+        known = im["agg"] in IMPLICIT_FN and im["resolved"]
+        h = Home(im["name"], "insight_formula" if known else TODO, "distinct_count" if fn == "DISTINCTCOUNT" else
+                 ("aggregate" if known else "unclassified"), inc,
+                 "implicit aggregate of a column" if known else "implicit aggregate not recognised",
+                 not known, [] if known else ["implicit aggregate not recognised"], own_home="insight_formula")
+        ch = self.engine.column_home(*im["column"]) if im["resolved"] else None
+        if ch and rank_of(ch.home) > rank_of(h.home):
+            h.home, h.rule, h.inherited_from = ch.home, "inherits", ch.name
+            h.incorta_function, h.reason = f"(see {ch.name})", f"aggregates {ch.name}, whose home is {ch.home}"
+        return {"name": im["name"], "kind": "implicit", "table": im["column"][0], "bound": True,
+                "dax": f"{fn}({col_text(*im['column'])})", "depends_on": [], "agg_tables": im["agg_tables"],
+                "translation": "", **h.as_dict(), "_home": h}
+
+    # ---- one visual ------------------------------------------------------------------------------------
+    def visual_entry(self, v: dict) -> dict:
+        plan = self.plans.get(v.get("id"), {})
+        measures, implicit, notes = [], [], []
+        for ln in plan.get("lineage", []):
+            if ln.get("kind") == "Measure" and ln.get("measure") and ln["measure"] not in measures:
+                measures.append(ln["measure"])
+        for f in v.get("fields") or []:
+            if f.get("kind") == "Column" and f.get("agg"):
+                res = self.idx.column(f.get("table"), f.get("field"))
+                implicit.append({"name": f.get("display_name") or f"{f['agg']} of {f.get('field')}", "agg": f["agg"],
+                                 "column": list(res) if res else [f.get("table"), f.get("field")],
+                                 "agg_tables": [res[0]] if res else [], "resolved": bool(res)})
+            elif f.get("kind") == "Measure" and not self.idx.measure(f.get("field")):
+                notes.append(f"measure {f.get('field')} is not in the model")
+        vfilters = []
+        for f in v.get("visual_filters") or []:
+            if f.get("field_kind") == "Measure":
+                name = self.idx.measure(f.get("field"))
+                if name and name not in measures:
+                    measures.append(name)
+            vfilters.append(filter_entry(f, self.idx))
+        groups = [[d.table, d.column] for d in plan.get("dims", []) if getattr(d, "table", None)]
+        tables = [t for name in measures for t in self.agg_tables(name)] + [t for im in implicit for t in im["agg_tables"]]
+        return {"id": v.get("id"), "title": v.get("title") or "", "visual_type": v.get("visual_type"),
+                "grouping": groups, "measures": measures, "implicit_measures": implicit, "filters": vfilters,
+                "agg_tables": [t for t in dict.fromkeys(tables) if t], "notes": notes}
+
+    # ---- paths -------------------------------------------------------------------------------------------
+    def path(self, table: str, fact: str) -> dict:
+        """How a filter on `table` reaches the rows of `fact`: the many -> one chain from the fact, or why not."""
+        if table == fact:
+            return {"status": "same table", "hops": []}
+        if table in self.graph.expanded(fact):
+            hops = [f"{c}[{cc}] -> {p}[{pc}]" for c, cc, p, pc in self.graph.join_edges(fact, {table})]
+            return {"status": "reaches", "hops": hops}
+        out = {"status": "does not reach", "hops": []}
+        rev = self.graph.reverse_entry(self.graph.expanded(fact))
+        if rev:
+            out["note"] = f"no many -> one path; filters may still flow in through the {rev}"
+        return out
+
+    def role(self, t: str) -> str:
+        if self.graph.is_fact(t):
+            return "fact"
+        if self.graph.is_dimension(t):
+            return "dimension"
+        return "unrelated"
+
+    # ---- one tab -----------------------------------------------------------------------------------------
+    def tab(self, page: dict, slug: str) -> dict:
+        name = page["name"]
+        visuals = [v for v in self.report.get("visuals", []) if v.get("page") == name]
+        data_visuals = [self.visual_entry(v) for v in visuals if not v.get("decorative") and not v.get("is_slicer")]
+        slicers = []
+        for v in visuals:
+            if not v.get("is_slicer"):
+                continue
+            cols = [f for f in v.get("fields") or [] if f.get("kind") == "Column"]
+            for f in cols[:1] or [{}]:
+                res = self.idx.column(f.get("table"), f.get("field"))
+                sel = v.get("slicer_selection") or {}
+                slicers.append({"visual": v.get("id"), "title": v.get("title") or "",
+                                "field": list(res) if res else [f.get("table"), f.get("field")],
+                                "resolved": bool(res), "condition": sel.get("condition") or "(no saved selection)"})
+        filters = [filter_entry(f, self.idx) for f in page.get("filters") or []]
+        filters += [filter_entry(f, self.idx) for f in self.report.get("report_filters") or []]
+
+        # grain
+        grain: dict[tuple, list] = {}
+
+        def add_grain(col, source):
+            if col and col[0] and col[1]:
+                src = grain.setdefault(tuple(col), [])
+                if source not in src:
+                    src.append(source)
+        for v in data_visuals:
+            for g in v["grouping"]:
+                add_grain(g, "grouping")
+            for f in v["filters"]:
+                if f["field_kind"] != "Measure" and f["resolved"]:
+                    add_grain(f["field"], "visual filter")
+        for s in slicers:
+            if s["resolved"]:
+                add_grain(s["field"], "slicer")
+        for f in filters:
+            if f["field_kind"] != "Measure" and f["resolved"]:
+                add_grain(f["field"], f"{f['level'].lower()} filter")
+        grain_list = [{"table": t, "column": c, "sources": src} for (t, c), src in grain.items()]
+        filter_cols = [k for k, src in grain.items() if any(s != "grouping" for s in src)]
+
+        # measures: closure (dependencies first) + implicit aggregates
+        bound = list(dict.fromkeys(m for v in data_visuals for m in v["measures"]))
+        order = ordered_closure(bound, self.deps)
+        measures = [self.measure_entry(n, n in bound) for n in order]
+        seen_implicit = set()
+        for v in data_visuals:
+            for im in v["implicit_measures"]:
+                if im["name"] not in seen_implicit:
+                    seen_implicit.add(im["name"])
+                    measures.append(self.implicit_entry(im))
+        by_name = {m["name"]: m for m in measures}
+        closure_of = {v["id"]: set(ordered_closure(v["measures"], self.deps)) | {im["name"] for im in
+                                                                               v["implicit_measures"]}
+                      for v in data_visuals}
+
+        # level-based checks per visual (groupBy order, filters it would have to clear)
+        for m in measures:
+            if m["kind"] != "measure" or "filter_removal" not in m["rules_matched"]:
+                continue
+            dax = (self.idx.measures.get(m["name"]) or {}).get("dax") or ""
+            removals = self.engine.removals(self.engine.ast(m["name"], dax), m["table"] or "")
+            for v in data_visuals:
+                if m["name"] not in closure_of[v["id"]]:
+                    continue
+                grouping = [tuple(g) for g in v["grouping"]]
+                for r in removals:
+                    why = level_based_check(r, grouping, filter_cols, self.graph)
+                    if why:
+                        m["checks"].append(f"{v['id']}: {why}")
+            m["checks"] = list(dict.fromkeys(m["checks"]))
+            m["needs_check"] = bool(m["checks"])
+
+        # facts, dimensions
+        agg = list(dict.fromkeys(t for v in data_visuals for t in v["agg_tables"]))
+        facts = [t for t in agg if self.role(t) == "fact"]
+        unrelated = [t for t in agg if self.role(t) == "unrelated"]
+        dims = list(dict.fromkeys([t for (t, _c) in grain if t not in facts]
+                                  + [t for t in agg if self.role(t) == "dimension"]))
+
+        checks, why_mv = [], []
+        # several facts in one visual
+        for v in data_visuals:
+            vf = [t for t in v["agg_tables"] if t in facts]
+            vd = [t for t in v["agg_tables"] if self.role(t) == "dimension"]
+            if vf and vd:
+                checks.append(f"mixed grain: {v['id']} aggregates dimension {', '.join(vd)} next to {', '.join(vf)}; "
+                              f"set the base table of those measures")
+            if len(vf) < 2:
+                continue
+            common = set.intersection(*[self.graph.expanded(f) - {f} for f in vf])
+            used = {t for (t, _c) in grain}
+            shared = sorted(common & used) if used else sorted(common)
+            vm = sorted(closure_of[v["id"]] & {m["name"] for m in measures if set(m["agg_tables"]) & set(vf)})
+            if not shared:
+                why_mv.append({"rule": "no_shared_dimension", "measures": vm,
+                               "reason": f"{v['id']} combines facts {', '.join(vf)} that share no dimension used on "
+                                         f"the tab"})
+            elif self.settings.multi_fact == "mv":
+                why_mv.append({"rule": "multi_fact", "measures": vm,
+                               "reason": f"{v['id']} combines facts {', '.join(vf)} (INCORTA_MULTI_FACT=mv)"})
+            else:
+                checks.append(f"check: multi-fact: {v['id']} combines {', '.join(vf)} on shared dimension(s) "
+                              f"{', '.join(shared)}; check the insight joins each fact through them")
+        for t in unrelated:
+            checks.append(f"{t} is aggregated but has no relationship: its measures ignore every slicer and grouping")
+        paths = []
+        for kind, items in (("slicer", slicers), ("filter", filters)):
+            for it in items:
+                if not it["resolved"] or it.get("field_kind") == "Measure":
+                    continue
+                t, c = it["field"]
+                for fact in facts:
+                    p = {"from": kind, "field": [t, c], "fact": fact, **self.path(t, fact)}
+                    paths.append(p)
+                    if p["status"] == "does not reach":
+                        checks.append(f"{kind} on {col_text(t, c)} does not filter {fact}: in Power BI {fact} values "
+                                      f"ignore it" + (f" ({p['note']})" if p.get("note") else ""))
+        for f in filters:
+            if not f["resolved"]:
+                checks.append(f"{f['level']} filter field {col_text(*f['field'])} is not in the model")
+        for s in slicers:
+            if not s["resolved"]:
+                checks.append(f"slicer {s['visual']} field {col_text(*s['field'])} is not in the model")
+        todo_names = [m["name"] for m in measures if m["home"] == TODO]
+        if todo_names:
+            checks.append("decide: " + ", ".join(_ref(n) for n in todo_names) + " (home todo, see TODO)")
+
+        # MV homes -> why_mv, by origin
+        for m in measures:
+            if m["home"] == "mv" and m["rule"] != "inherits":
+                users = [x["name"] for x in measures if x["home"] == "mv" and x["rule"] == "inherits"
+                         and self._origin(x) == m["name"]]
+                why_mv.append({"rule": m["rule"], "measures": [m["name"]] + users, "reason": m["reason"]})
+        col_origins = {}
+        for m in measures:
+            if m["home"] == "mv" and m["rule"] == "inherits" and self._origin(m).endswith("]"):
+                col_origins.setdefault(self._origin(m), []).append(m["name"])
+        for col, users in col_origins.items():
+            ch = self.engine.column_home(*col[:-1].split("[", 1))
+            why_mv.append({"rule": ch.rule if ch else "calc_column_agg", "measures": users,
+                           "reason": f"{col}: {ch.reason if ch else 'calculated column needs an MV'}"})
+        # result-set reuse
+        rs_origins = [m["name"] for m in measures if m["own_home"] == "result_set" and m["rule"] != "inherits"]
+        for o in rs_origins:
+            n = sum(1 for v in data_visuals if o in closure_of[v["id"]])
+            if self.settings.result_sets and n >= self.settings.reuse_min:
+                why_mv.append({"rule": "result_set_reuse", "measures": [o],
+                               "reason": f"{_ref(o)} needs a result set and {n} visuals use it (TAB_MV_REUSE_MIN="
+                                         f"{self.settings.reuse_min}); one result set feeds one insight"})
+
+        if not measures:
+            klass = "static" if not data_visuals else "direct"
+        elif why_mv:
+            klass = "tab-mv"
+        elif any(m["home"] == "result_set" for m in measures):
+            klass = "result-set"
+        else:
+            klass = "direct"
+        for m in measures:
+            m.pop("_home", None)
+        tab = {"name": name, "slug": slug, "prefix": page.get("prefix"), "hidden": bool(page.get("hidden")),
+               "class": klass, "visuals": data_visuals, "measures": measures, "closure_order": order,
+               "facts": facts, "dims": dims, "unrelated": unrelated, "slicers": slicers, "filters": filters,
+               "grain": grain_list, "paths": paths, "checks": list(dict.fromkeys(checks)), "why_mv": why_mv}
+        tab["reasons"] = reasons(tab)
+        tab["todos"] = todos(tab)
+        return tab
+
+    def _origin(self, m: dict) -> str:
+        """The measure or column a home was inherited from, followed to the end of the chain."""
+        name, seen = m["name"], set()
+        while name not in seen:
+            seen.add(name)
+            if name.endswith("]") and self.idx.column(*name[:-1].split("[", 1)):
+                return name
+            h = self.engine.measure_home(name) if not name.endswith("]") else None
+            if not h or h.rule != "inherits" or not h.inherited_from:
+                return name
+            name = h.inherited_from
+        return name
+
+    def run(self) -> dict:
+        used: set = set()
+        tabs = []
+        for page in self.report.get("pages", []):
+            slug = slugify(page.get("name"), used)
+            try:
+                tabs.append(self.tab(page, slug))
+            except Exception as ex:  # noqa: BLE001 - one tab must not stop the others
+                log.exception("tab %s could not be analysed", page.get("name"))
+                tabs.append({"name": page.get("name"), "slug": slug, "prefix": page.get("prefix"), "class": "tab-mv",
+                             "visuals": [], "measures": [], "closure_order": [], "facts": [], "dims": [],
+                             "unrelated": [], "slicers": [], "filters": [], "grain": [], "paths": [],
+                             "checks": [f"not analysed ({type(ex).__name__}: {ex}): analyse this tab by hand"],
+                             "why_mv": [{"rule": "not_analysed", "measures": [],
+                                         "reason": f"the tab closure failed ({type(ex).__name__}: {ex})"}],
+                             "reasons": [f"not analysed ({type(ex).__name__}: {ex})"], "todos": []})
+        homes, checks = {}, set()
+        for t in tabs:
+            for m in t["measures"]:
+                homes.setdefault(m["name"], m["home"])
+                if m["needs_check"]:
+                    checks.add(m["name"])
+        s = self.settings
+        return {"file": (self.data.get("summary") or {}).get("file"),
+                "version": (self.data.get("summary") or {}).get("version"),
+                "settings": {"INCORTA_RESULT_SETS": "on" if s.result_sets else "off",
+                             "INCORTA_MULTI_FACT": s.multi_fact, "TAB_MV_REUSE_MIN": s.reuse_min},
+                "warnings": list(s.warnings),
+                "counts": {"tabs": len(tabs), **{c: sum(t["class"] == c for t in tabs) for c in CLASSES},
+                           "measures": len(homes), "measures_by_home": dict(Counter(homes.values())),
+                           "needs_check": len(checks)},
+                "tabs": tabs}
+
+
+def reasons(tab: dict) -> list[str]:
+    k = tab["class"]
+    if k == "static":
+        return ["no measures: text, images or slicers only"]
+    if k == "tab-mv":
+        return [f"{w['reason']} [{w['rule']}]" for w in tab["why_mv"]]
+    homes = Counter(m["home"] for m in tab["measures"])
+    text = ", ".join(f"{n} {h}" for h, n in sorted(homes.items(), key=lambda x: rank_of(x[0])))
+    if k == "result-set":
+        rs = [_ref(m["name"]) for m in tab["measures"] if m["home"] == "result_set" and m["rule"] != "inherits"]
+        return [f"needs an insight over a result set for {', '.join(rs)}", f"homes: {text}"]
+    if not tab["measures"]:
+        return ["data visuals without measures (listing): build them on the base tables"]
+    return [f"every measure has a direct Incorta home ({text})"]
+
+
+def todos(tab: dict) -> list[str]:
+    """One line at most per measure: its home needs work (todo, mv, result_set from its own DAX) or a check."""
+    out = []
+    for m in tab["measures"]:
+        own = m["rule"] != "inherits" and m["home"] in (TODO, "mv", "result_set")
+        if not own and not m["needs_check"]:
+            continue
+        parts = []
+        if own:
+            parts.append(f"{m['home']} via {m['rule']}: {m['reason']}")
+        parts += m["checks"]
+        out.append(f"{_ref(m['name'])} " + "; ".join(dict.fromkeys(parts)))
+    return out
+
+
+def tab_closure(data: dict, settings: IncortaSettings | None = None) -> dict:
+    """pipeline.analyze() output -> {file, version, settings, counts, tabs: [...]}, JSON-ready."""
+    return TabAnalyzer(data, settings).run()
+
+
+# ------------------------------------------------------------------------------------------ the brief
+def _cols(items) -> str:
+    return ", ".join(col_text(*c) for c in items) or "-"
+
+
+def _md(s) -> str:
+    return str(s or "").replace("|", "\\|").replace("\n", " ")
+
+
+def brief_md(tab: dict, file: str = "") -> str:
+    L = [f"# Tab brief: {tab['name']}", ""]
+    if file:
+        L += [f"Source: `{file}` · metadata only (no data rows).", ""]
+    L += [f"**Class: {tab['class']}**", ""]
+    if tab["class"] == "tab-mv":
+        L += ["**Why this tab needs an MV:** " + "; ".join(f"{w['reason']} ({', '.join(_ref(x) for x in w['measures'])})"
+                                                            if w["measures"] else w["reason"] for w in tab["why_mv"]), ""]
+    L += [f"- {r}" for r in tab["reasons"]] + [""]
+    if tab["checks"]:
+        L += ["Checks:"] + [f"- {c}" for c in tab["checks"]] + [""]
+
+    L += ["## Visuals", ""]
+    if not tab["visuals"]:
+        L.append("No data visuals.")
+    else:
+        L += ["| ID | Title | Type | Grouping | Measures | Tables aggregated |", "|---|---|---|---|---|---|"]
+        for v in tab["visuals"]:
+            ms = [f"[{m}]" for m in v["measures"]] + [im["name"] for im in v["implicit_measures"]]
+            L.append(f"| {v['id']} | {_md(v['title'])} | {v['visual_type']} | {_cols(v['grouping'])} | "
+                     f"{_md(', '.join(ms)) or '-'} | {', '.join(v['agg_tables']) or '-'} |")
+        vf = [(v["id"], f) for v in tab["visuals"] for f in v["filters"]]
+        if vf:
+            L += ["", "Visual-level filters:"] + [f"- {vid}: {col_text(*f['field'])} {f['condition']}" for vid, f in vf]
+    L.append("")
+
+    L += ["## Incorta home", ""]
+    if not tab["measures"]:
+        L.append("No measures.")
+    else:
+        L += ["| Measure | Home | Incorta function | Rule | Check? |", "|---|---|---|---|---|"]
+        for m in tab["measures"]:
+            rule = m["rule"] + (f" ({_ref(m['inherited_from'])})" if m["inherited_from"] else "")
+            L.append(f"| {_md(_ref(m['name']))} | {m['home']} | {_md(m['incorta_function'])} | {_md(rule)} | "
+                     f"{'yes' if m['needs_check'] else '-'} |")
+    L.append("")
+
+    L += ["## Measures (dependencies first)", ""]
+    if not tab["measures"]:
+        L.append("No measures.")
+    for m in tab["measures"]:
+        role = "implicit aggregate" if m["kind"] == "implicit" else ("bound by a visual" if m["bound"] else "dependency")
+        L += [f"### {_ref(m['name'])} ({role})", "",
+              f"Home {m['home']} · {m['reason']} · aggregates {', '.join(m['agg_tables']) or '-'} · "
+              f"uses {', '.join(f'[{d}]' for d in m['depends_on']) or 'no other measure'}", "",
+              "```dax", m["dax"].strip() or "(empty)", "```", ""]
+
+    L += ["## Facts and dimensions", ""]
+    L.append(f"- Facts: {', '.join(tab['facts']) or '(none)'}")
+    L.append(f"- Dimensions: {', '.join(tab['dims']) or '(none)'}")
+    if tab["unrelated"]:
+        L.append(f"- Unrelated (no relationship): {', '.join(tab['unrelated'])}")
+    L += ["", "## Grain", "", "The grouping, slicer and filter columns used on the tab.", ""]
+    L += [f"- {col_text(g['table'], g['column'])} ({', '.join(g['sources'])})" for g in tab["grain"]] or ["- (none)"]
+
+    L += ["", "## Slicers and filters", ""]
+    for s in tab["slicers"]:
+        L.append(f"- Slicer {s['visual']} on {col_text(*s['field'])}: {s['condition']}")
+    for f in tab["filters"]:
+        L.append(f"- {f['level']} filter on {col_text(*f['field'])}: {f['condition']}" + ("" if f["applied"] else " (not set)"))
+    if not tab["slicers"] and not tab["filters"]:
+        L.append("- (none)")
+
+    L += ["", "## Slicer and filter paths to each fact", ""]
+    if not tab["paths"]:
+        L.append("- (none)")
+    for p in tab["paths"]:
+        line = f"- {p['from']} {col_text(*p['field'])} -> {p['fact']}: {p['status']}"
+        if p["hops"]:
+            line += " via " + " ; ".join(p["hops"])
+        if p.get("note"):
+            line += f" ({p['note']})"
+        L.append(line)
+
+    L += ["", "## TODO", ""] + ([f"- [ ] {t}" for t in tab["todos"]] or ["- (none)"]) + [""]
+    return "\n".join(L)
+
+
+def write_tabs(closure: dict, out_dir) -> dict:
+    """Write <out_dir>/tab-closure.json and <out_dir>/<tab-slug>/brief.md. Returns {"json": path, "briefs": [...],
+    "warnings": [...]}; a brief that cannot be written becomes a warning (and a brief saying so), never a stop."""
+    import json
+    from pathlib import Path
+
+    out = Path(out_dir)
+    out.mkdir(parents=True, exist_ok=True)
+    jpath = out / "tab-closure.json"
+    jpath.write_text(json.dumps(closure, indent=1, ensure_ascii=False, default=str), encoding="utf-8")
+    briefs, warnings = [], list(closure.get("warnings") or [])
+    for tab in closure.get("tabs", []):
+        d = out / tab["slug"]
+        d.mkdir(exist_ok=True)
+        try:
+            text = brief_md(tab, closure.get("file") or "")
+        except Exception as ex:  # noqa: BLE001
+            log.exception("brief for %s failed", tab.get("name"))
+            warnings.append(f"Brief for tab {tab.get('name')!r} not written ({type(ex).__name__}: {ex})")
+            text = f"# Tab brief: {tab.get('name')}\n\nNot written ({type(ex).__name__}: {ex}). See tab-closure.json.\n"
+        (d / "brief.md").write_text(text, encoding="utf-8")
+        briefs.append(d / "brief.md")
+    return {"json": jpath, "briefs": briefs, "warnings": warnings}

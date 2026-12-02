@@ -1,0 +1,624 @@
+"""Incorta home of each measure and calculated column: the earliest Incorta layer that can compute it.
+
+Homes, from earliest to latest (HOME_ORDER):
+  schema_formula   physical schema formula column (row level only: Incorta allows no aggregation there)
+  insight_formula  a formula in the insight's measure tray (sum, count, distinct, average, ratios, conditions)
+  lookup           lookup() / descendantOf()
+  level_based      sum(x, groupBy(...)): a total at a coarser grain
+  rank             rank() / denseRank(groupBy, orderBy)
+  time_series      ago() / toDate()
+  result_set       an insight over a result set (Incorta 2024.1+, INCORTA_RESULT_SETS=on), else mv
+  mv               a materialized view
+  todo             a person decides (presentation variables, USERELATIONSHIP, anything unclassified); wins over all
+
+RULES is the rule table (data). A rule matches a DAX function set (("fn", {...})) or a named shape detector
+(("shape", name), see SHAPES). A measure's home is the latest home among its own matching rules, the measures it
+references and the calculated columns it reads. docs/INCORTA_CAPABILITIES.md explains the table and its sources.
+"""
+from __future__ import annotations
+
+import logging
+import os
+from dataclasses import dataclass, field
+
+from .dax_parser import DaxSyntaxError, parse_dax, walk as ast_walk
+from .dax_translate import AGG, ITER, SIMPLE_SCALAR, ModelIndex
+
+log = logging.getLogger(__name__)
+
+HOME_ORDER = ("schema_formula", "insight_formula", "lookup", "level_based", "rank", "time_series", "result_set", "mv")
+DIRECT_HOMES = {"schema_formula", "insight_formula", "lookup", "level_based", "rank", "time_series"}
+TODO = "todo"
+
+
+# ------------------------------------------------------------------------------------------ settings
+@dataclass(frozen=True)
+class IncortaSettings:
+    result_sets: bool = True          # INCORTA_RESULT_SETS=on: insights over result sets exist (Incorta 2024.1+)
+    multi_fact: str = "stitch"        # INCORTA_MULTI_FACT=stitch | mv
+    reuse_min: int = 3                # TAB_MV_REUSE_MIN: visuals sharing one result-set measure -> tab MV
+    warnings: tuple = ()
+
+    @classmethod
+    def from_env(cls, env=None) -> "IncortaSettings":
+        """The only place these settings are read. Invalid values fall back to the default, with a warning."""
+        env = os.environ if env is None else env
+        warn = []
+        rs = str(env.get("INCORTA_RESULT_SETS", "on")).strip().lower()
+        if rs not in ("on", "off"):
+            warn.append(f"INCORTA_RESULT_SETS={rs!r} is not on/off: using on")
+            rs = "on"
+        mf = str(env.get("INCORTA_MULTI_FACT", "stitch")).strip().lower()
+        if mf not in ("stitch", "mv"):
+            warn.append(f"INCORTA_MULTI_FACT={mf!r} is not stitch/mv: using stitch")
+            mf = "stitch"
+        raw = str(env.get("TAB_MV_REUSE_MIN", "3")).strip()
+        try:
+            reuse = int(raw)
+            if reuse < 1:
+                raise ValueError
+        except ValueError:
+            warn.append(f"TAB_MV_REUSE_MIN={raw!r} is not a whole number >= 1: using 3")
+            reuse = 3
+        return cls(result_sets=rs == "on", multi_fact=mf, reuse_min=reuse, warnings=tuple(warn))
+
+
+# ------------------------------------------------------------------------------------------ the rule table
+@dataclass(frozen=True)
+class Rule:
+    id: str
+    dax_pattern: str
+    home: str
+    incorta_function: str
+    reason: str
+    needs_check: bool
+    match: tuple                      # ("fn", frozenset of DAX functions) | ("shape", detector name)
+
+
+def _fn(*names) -> tuple:
+    return ("fn", frozenset(names))
+
+
+SHIFT_FNS = ("DATEADD", "SAMEPERIODLASTYEAR", "PARALLELPERIOD", "PREVIOUSDAY", "PREVIOUSMONTH", "PREVIOUSQUARTER",
+             "PREVIOUSYEAR", "NEXTDAY", "NEXTMONTH", "NEXTQUARTER", "NEXTYEAR")
+TODATE_FNS = ("TOTALYTD", "TOTALQTD", "TOTALMTD", "DATESYTD", "DATESQTD", "DATESMTD")
+WINDOW_FNS = ("DATESINPERIOD", "DATESBETWEEN")
+OTHER_TI_FNS = ("STARTOFMONTH", "STARTOFQUARTER", "STARTOFYEAR", "ENDOFMONTH", "ENDOFQUARTER", "ENDOFYEAR",
+                "FIRSTDATE", "LASTDATE", "OPENINGBALANCEMONTH", "OPENINGBALANCEQUARTER", "OPENINGBALANCEYEAR",
+                "CLOSINGBALANCEMONTH", "CLOSINGBALANCEQUARTER", "CLOSINGBALANCEYEAR")
+REMOVAL_FNS = ("ALL", "ALLEXCEPT", "ALLSELECTED", "ALLNOBLANKROW", "REMOVEFILTERS", "ALLCROSSFILTERED")
+SELECTOR_FNS = ("SELECTEDVALUE", "ISFILTERED", "ISCROSSFILTERED", "HASONEVALUE", "HASONEFILTER", "ISINSCOPE")
+TABLE_BUILD_FNS = ("UNION", "NATURALINNERJOIN", "NATURALLEFTOUTERJOIN", "CROSSJOIN", "GENERATESERIES", "GENERATE",
+                   "GENERATEALL", "DATATABLE", "EXCEPT", "INTERSECT")
+PATH_FNS = ("PATH", "PATHCONTAINS", "PATHITEM", "PATHITEMREVERSE", "PATHLENGTH")
+
+RULES: tuple[Rule, ...] = (
+    # schema_formula / calculated columns
+    Rule("calc_column_row", "Calculated column, row level (arithmetic, IF, text, dates, RELATED over one join)",
+         "schema_formula", "physical schema formula column",
+         "row-level logic; a physical schema formula column may not aggregate", False, ("shape", "calc_row")),
+    Rule("calc_column_agg", "Calculated column that aggregates (CALCULATE, SUM, COUNTROWS, RELATEDTABLE, EARLIER ...)",
+         "mv", "MV column", "Incorta does not allow aggregation functions in a physical schema formula column",
+         False, ("shape", "calc_agg")),
+    # insight_formula
+    Rule("aggregate", "SUM / COUNT / COUNTA / COUNTROWS / AVERAGE / MIN / MAX / MEDIAN and X-iterators over a table",
+         "insight_formula", "sum() / count() / average() / min() / max() / median()",
+         "a plain aggregate in the insight's measure tray", False,
+         _fn(*AGG, *ITER, "COUNTROWS", "COUNTBLANK")),
+    Rule("distinct_count", "DISTINCTCOUNT", "insight_formula", "distinct()", "Incorta's distinct() counts distinct values",
+         False, _fn("DISTINCTCOUNT", "DISTINCTCOUNTNOBLANK", "APPROXIMATEDISTINCTCOUNT")),
+    Rule("ratio_logic", "DIVIDE, IF, SWITCH and arithmetic on measures", "insight_formula",
+         "formula in the measure tray (x / y, if(), case())", "scalar logic over aggregates", False,
+         _fn("DIVIDE", "IF", "SWITCH", "IFERROR", "AND", "OR", "NOT", "BLANK", "ISBLANK", "COALESCE")),
+    Rule("simple_filter", "CALCULATE with column filters (=, <>, IN, FILTER on one table)", "insight_formula",
+         "a conditional inside the aggregate, or an insight filter",
+         "a filter on columns is a condition on the rows aggregated", False,
+         _fn("CALCULATE", "CALCULATETABLE", "FILTER", "KEEPFILTERS", "VALUES", "DISTINCT", "RELATED")),
+    # level_based
+    Rule("filter_removal", "ALL / ALLEXCEPT / REMOVEFILTERS / ALLSELECTED (totals, share of total)", "level_based",
+         "sum(x, groupBy(...))",
+         "a total at a coarser grain; groupBy columns must be the insight's leading grouping columns, in order",
+         False, _fn(*REMOVAL_FNS)),
+    # rank
+    Rule("rank", "RANKX", "rank", "rank(groupBy, orderBy) / denseRank(groupBy, orderBy)",
+         "Incorta's ranking functions rank grouped values", False, _fn("RANKX")),
+    # time_series
+    Rule("time_shift", "DATEADD / SAMEPERIODLASTYEAR / PARALLELPERIOD / PREVIOUSMONTH / QUARTER / YEAR",
+         "time_series", "ago(date, n, datePart)", "a value a period back", False, _fn(*SHIFT_FNS)),
+    Rule("period_to_date", "TOTALYTD / TOTALQTD / TOTALMTD / DATESYTD / DATESQTD / DATESMTD", "time_series",
+         "toDate(date, datePart)", "a period-to-date value", False, _fn(*TODATE_FNS)),
+    Rule("moving_window", "DATESINPERIOD / DATESBETWEEN (moving windows)", "time_series", "ago() / toDate()",
+         "a moving window has no direct Incorta function: check it can be written with ago()/toDate()", True,
+         _fn(*WINDOW_FNS)),
+    Rule("other_time", "STARTOF* / ENDOF* / FIRSTDATE / LASTDATE / OPENINGBALANCE* / CLOSINGBALANCE*", "time_series",
+         "ago() / toDate() or a date filter", "no direct Incorta function: check the date logic", True,
+         _fn(*OTHER_TI_FNS)),
+    # lookup
+    Rule("lookupvalue", "LOOKUPVALUE", "lookup", "lookup(result, key, value)", "a value by key from another table",
+         False, _fn("LOOKUPVALUE")),
+    Rule("related_far", "RELATED to a table with no direct join", "lookup", "lookup(result, key, value)",
+         "no direct join from the table to the related one", False, ("shape", "related_far")),
+    Rule("path", "PATH / PATHCONTAINS (parent-child hierarchy)", "lookup", "descendantOf(field, value[, depth])",
+         "a parent-child test", True, _fn(*PATH_FNS)),
+    # result_set
+    Rule("per_entity", "SUMX / AVERAGEX / MAXX ... over VALUES / SUMMARIZE of a column with a measure inside",
+         "result_set", "insight over a result set", "a measure evaluated per entity, then aggregated again", False,
+         ("shape", "per_entity")),
+    Rule("topn", "TOPN", "result_set", "insight over a result set (Top N)", "Top N needs a two-step query", False,
+         _fn("TOPN")),
+    Rule("running_total", "CALCULATE with FILTER(ALL(date), date <= MAX(date))", "result_set",
+         "insight over a result set (running total)", "a running total needs a two-step query", False,
+         ("shape", "running_total")),
+    Rule("relatedtable", "RELATEDTABLE in a measure", "result_set", "insight over a result set",
+         "an aggregate per row of another table", True, _fn("RELATEDTABLE")),
+    # mv
+    Rule("many_to_many", "A many-to-many relationship on the aggregated table", "mv", "MV",
+         "a many-to-many relationship has no Incorta join: resolve it in an MV", False, ("shape", "many_to_many")),
+    Rule("calculated_table", "Aggregates a DAX calculated table", "mv", "MV",
+         "a DAX calculated table is rebuilt as an MV", False, ("shape", "calculated_table")),
+    Rule("table_build", "UNION / NATURALINNERJOIN / CROSSJOIN / GENERATESERIES / DATATABLE", "mv", "MV",
+         "builds a table inside the measure", False, _fn(*TABLE_BUILD_FNS)),
+    Rule("snapshot", "As-of / snapshot logic: FILTER on start <= date <= end", "mv", "MV",
+         "an as-of join on effective dates", False, ("shape", "snapshot")),
+    Rule("power_query", "Aggregated table built with Power Query steps beyond select / rename / filter", "mv",
+         "MV (the table's own <query>_MV)",
+         "the table is an MV in the source map; the measure is then an insight on that MV", False,
+         ("shape", "power_query")),
+    # todo
+    Rule("selector", "SELECTEDVALUE / ISFILTERED / HASONEVALUE / ISINSCOPE", TODO, "presentation variable (check)",
+         "reads the user's selection: decide a presentation variable or a filter", True, _fn(*SELECTOR_FNS)),
+    Rule("parameter_table", "Field parameter or what-if parameter table", TODO, "presentation variable (check)",
+         "a field / what-if parameter has no direct Incorta equivalent", True, ("shape", "parameter_table")),
+    Rule("userelationship", "USERELATIONSHIP", TODO, "alias table + join",
+         "an inactive relationship needs an alias table in Incorta", True, _fn("USERELATIONSHIP")),
+    Rule("relationship_change", "CROSSFILTER / TREATAS", TODO, "(decide)", "changes the filter path", True,
+         _fn("CROSSFILTER", "TREATAS")),
+    Rule("unclassified", "A DAX function this table does not know, or DAX that does not parse", TODO, "(decide)",
+         "not in the rule table", True, ("shape", "unclassified")),
+)
+RULE_BY_ID = {r.id: r for r in RULES}
+DEFAULT_RULE = Rule("arithmetic", "Arithmetic on measures and literals", "insight_formula", "formula in the measure tray",
+                    "scalar logic over aggregates", False, ("default",))
+KNOWN_FNS = ({f for r in RULES if r.match[0] == "fn" for f in r.match[1]} | set(SIMPLE_SCALAR)
+             | {"ROUND", "ROUNDUP", "ROUNDDOWN", "MOD", "POWER", "TRUE", "FALSE", "FORMAT", "CONCATENATE", "LEFT",
+                "RIGHT", "MID", "CONTAINSSTRING", "SEARCH", "FIND", "SUBSTITUTE", "DATE", "TODAY", "NOW", "DATEDIFF",
+                "INT", "TRUNC", "CEILING", "FLOOR", "MAXA", "MINA", "SUMMARIZE", "SUMMARIZECOLUMNS", "ADDCOLUMNS",
+                "SELECTCOLUMNS", "GROUPBY", "EARLIER", "EARLIEST", "CONCATENATEX", "ISNUMBER", "ISTEXT", "ISERROR",
+                "CONTAINS", "IN", "HOUR", "MINUTE", "SECOND", "TIME", "VALUE", "UPPER", "LOWER", "LEN", "TRIM",
+                "REPT", "UNICHAR", "EOMONTH", "EDATE", "WEEKDAY", "WEEKNUM", "CALENDAR", "CALENDARAUTO", "SIGN"})
+ENTITY_TABLE_FNS = {"VALUES", "DISTINCT", "SUMMARIZE", "SUMMARIZECOLUMNS", "GROUPBY", "ADDCOLUMNS", "SELECTCOLUMNS",
+                    "TOPN", "CROSSJOIN", "GENERATE"} | set(TODATE_FNS) | set(WINDOW_FNS)
+COMPUTED_TABLE_FNS = {"SUMMARIZE", "SUMMARIZECOLUMNS", "GROUPBY", "ADDCOLUMNS"}
+CALC_AGG_FNS = set(AGG) | set(ITER) | {"COUNTROWS", "DISTINCTCOUNT", "DISTINCTCOUNTNOBLANK", "CALCULATE",
+                                        "CALCULATETABLE", "RELATEDTABLE", "FILTER", "RANKX", "COUNTBLANK", "TOPN"}
+SIMPLE_PQ = {"Table.SelectRows"}             # besides mquery.SIMPLE_STEPS: a row filter is a load filter in Incorta
+INEQ = {"<", "<=", ">", ">="}
+
+
+# ------------------------------------------------------------------------------------------ results
+@dataclass
+class Match:
+    rule: Rule
+    detail: str = ""
+    removal: dict | None = None       # filter_removal: {"function", "tables", "columns", "keep"}
+    check: str = ""                   # why this match needs a check ("" = no check)
+
+
+@dataclass
+class Home:
+    name: str                         # measure name or "Table[Column]"
+    home: str
+    rule: str                         # deciding rule id, or "inherits"
+    incorta_function: str
+    reason: str
+    needs_check: bool = False
+    checks: list = field(default_factory=list)
+    matches: list = field(default_factory=list)       # every Match of its own DAX
+    inherited_from: str = ""
+    own_home: str = ""                # the home from its own DAX only (before inheritance)
+
+    def as_dict(self) -> dict:
+        return {"home": self.home, "incorta_function": self.incorta_function, "rule": self.rule,
+                "reason": self.reason, "needs_check": self.needs_check, "checks": list(self.checks),
+                "inherited_from": self.inherited_from, "own_home": self.own_home,
+                "rules_matched": [m.rule.id for m in self.matches]}
+
+
+def rank_of(home: str) -> int:
+    return len(HOME_ORDER) + 1 if home == TODO else HOME_ORDER.index(home)
+
+
+def later(a: str, b: str) -> str:
+    return a if rank_of(a) >= rank_of(b) else b
+
+
+# ------------------------------------------------------------------------------------------ the engine
+class HomeEngine:
+    """Homes for the measures and calculated columns of one model. `graph` is the RelGraph, `sources` the
+    analyze_sources() output (optional: without it the Power Query rule never fires)."""
+
+    def __init__(self, model: dict, graph, deps: dict | None = None, sources: dict | None = None,
+                 settings: IncortaSettings | None = None):
+        from .planner import measure_dependencies
+        self.model, self.graph = model, graph
+        self.idx = ModelIndex(model)
+        self.deps = deps if deps is not None else measure_dependencies(model, self.idx)
+        self.sources = sources or {}
+        self.settings = settings or IncortaSettings()
+        tables = {t["name"]: t for t in model.get("tables", [])}
+        self.param_tables = {n for n, t in tables.items() if t.get("calculated") and any(
+            k in str(t.get("calc_dax") or "").upper() for k in ("NAMEOF", "GENERATESERIES"))}
+        self.calc_tables = {n for n, t in tables.items() if t.get("calculated")} - self.param_tables
+        self._homes: dict[str, Home] = {}
+        self._col_homes: dict[tuple, Home] = {}
+        self._ast: dict[str, object] = {}
+
+    # ---- parsing -------------------------------------------------------------------------------------
+    def ast(self, key: str, dax: str):
+        if key not in self._ast:
+            try:
+                self._ast[key] = parse_dax(dax or "")
+            except DaxSyntaxError as ex:
+                self._ast[key] = DaxSyntaxError(str(ex))
+        return self._ast[key]
+
+    def _col(self, n, home: str):
+        if isinstance(n, tuple) and n and n[0] == "col":
+            return self.idx.column(n[1], n[2])
+        if isinstance(n, tuple) and n and n[0] == "ref":
+            return self.idx.column(home, n[1])
+        return None
+
+    def _table(self, n):
+        if isinstance(n, tuple) and n and n[0] in ("table", "name"):
+            return self.idx.table(n[1])
+        return None
+
+    def scanned_tables(self, ast, home: str) -> list[str]:
+        """Tables the expression aggregates row by row (SUM(T[c]), COUNTROWS(T), SUMX(FILTER(T, ...), ...))."""
+        out = []
+
+        def scanned(n):
+            t = self._table(n)
+            if t:
+                return t
+            if isinstance(n, tuple) and n and n[0] == "func" and n[1] in (
+                    {"FILTER", "CALCULATETABLE", "KEEPFILTERS", "RELATEDTABLE"} | set(REMOVAL_FNS)) and n[2]:
+                return scanned(n[2][0])
+            return None
+        for n in ast_walk(ast):
+            if n[0] == "func" and n[2] and n[1] in set(AGG) | set(ITER) | {"COUNTROWS", "DISTINCTCOUNT",
+                                                                           "DISTINCTCOUNTNOBLANK", "COUNTBLANK"}:
+                c = self._col(n[2][0], home)
+                t = c[0] if c else scanned(n[2][0])
+                if t and t not in out:
+                    out.append(t)
+        return out
+
+    # ---- shape detectors (each returns a detail text, "" when the shape is absent) -----------------------
+    def _measure_ref(self, n, created) -> bool:
+        return n[0] == "ref" and str(n[1]).lower() not in created and bool(self.idx.measure(n[1]))
+
+    def shape_per_entity(self, ast, ctx) -> str:
+        from .planner import created_columns
+        created = created_columns(ast)
+        for n in ast_walk(ast):
+            if n[0] != "func" or n[1] not in set(ITER) | {"COUNTROWS"} or not n[2]:
+                continue
+            first = n[2][0]
+            inner = first
+            while inner[0] == "func" and inner[1] in ("FILTER", "KEEPFILTERS", "CALCULATETABLE") and inner[2]:
+                inner = inner[2][0]
+            entity = inner[0] == "func" and inner[1] in ENTITY_TABLE_FNS
+            computed = inner[0] == "func" and inner[1] in COMPUTED_TABLE_FNS
+            var_table = inner[0] == "name" and not self._table(inner)
+            per_row = any(self._measure_ref(x, created) or (x[0] == "func" and x[1] == "CALCULATE")
+                          for b in n[2] for x in ast_walk(b))
+            if n[1] == "COUNTROWS" and not per_row and not computed:
+                continue                                  # COUNTROWS(VALUES(c)) is a distinct count
+            if computed or var_table or (per_row and (entity or n[1] in ITER)):
+                what = f"{n[1]} over {_text(first)}" + (" with a measure per row" if per_row else "")
+                return what
+        return ""
+
+    def shape_running_total(self, ast, ctx) -> str:
+        for f in self._filters(ast):
+            if f["removal"] and len(f["ineq_cols"]) == 1:
+                return f"FILTER({_text(f['table'])}, ...) compares {f['ineq_cols'][0]} with a moving bound"
+        return ""
+
+    def shape_snapshot(self, ast, ctx) -> str:
+        for f in self._filters(ast):
+            by_table = {}
+            for c in f["ineq_cols"]:
+                by_table.setdefault(c.split("[")[0], set()).add(c)
+            hit = next((cs for cs in by_table.values() if len(cs) >= 2), None)
+            if hit:
+                return "FILTER on " + " and ".join(sorted(hit)) + " against one value (as-of)"
+        return ""
+
+    def _filters(self, ast) -> list[dict]:
+        out = []
+        for n in ast_walk(ast):
+            if n[0] != "func" or n[1] != "FILTER" or len(n[2]) < 2:
+                continue
+            table, pred = n[2][0], n[2][1]
+            removal = table[0] == "func" and table[1] in REMOVAL_FNS
+            cols = []
+            for x in ast_walk(pred):
+                if x[0] == "bin" and x[1] in INEQ:
+                    for side, other in ((x[2], x[3]), (x[3], x[2])):
+                        if side[0] == "col" and not _is_literal(other):
+                            name = f"{side[1]}[{side[2]}]"
+                            if name not in cols:
+                                cols.append(name)
+            out.append({"table": table, "removal": removal, "ineq_cols": cols})
+        return out
+
+    def shape_related_far(self, ast, ctx) -> str:
+        for n in ast_walk(ast):
+            if n[0] == "func" and n[1] == "RELATED" and n[2]:
+                c = self._col(n[2][0], ctx["home"])
+                if not c:
+                    continue
+                bases = ctx.get("scanned") or [ctx["home"]]
+                if not any(c[0] in [p for p, _, _ in self.graph.parents.get(b, [])] or c[0] == b for b in bases):
+                    return f"RELATED({c[0]}[{c[1]}]) from {', '.join(bases)}: no direct join"
+        return ""
+
+    def shape_many_to_many(self, ast, ctx) -> str:
+        for r in self.graph.many_to_many:
+            ends = {r.get("from_table"), r.get("to_table")}
+            hit = ends & set(ctx.get("scanned") or [])
+            if hit:
+                return f"many-to-many {r.get('from_table')} - {r.get('to_table')}"
+        return ""
+
+    def shape_calculated_table(self, ast, ctx) -> str:
+        hit = [t for t in ctx.get("scanned") or [] if t in self.calc_tables]
+        return f"aggregates calculated table {', '.join(hit)}" if hit else ""
+
+    def shape_power_query(self, ast, ctx) -> str:
+        for t in ctx.get("scanned") or []:
+            m = (self.sources.get(t) or {}).get("m") or {}
+            steps = [s for s in m.get("untranslated_steps") or [] if not any(s.endswith(f"({x})") for x in SIMPLE_PQ)]
+            if steps:
+                return f"{t} has Power Query steps: {', '.join(steps[:4])}{' ...' if len(steps) > 4 else ''}"
+        return ""
+
+    def shape_parameter_table(self, ast, ctx) -> str:
+        for n in ast_walk(ast):
+            c = self._col(n, ctx["home"]) if n[0] in ("col",) else None
+            t = c[0] if c else self._table(n)
+            if t and t in self.param_tables:
+                return f"uses parameter table {t}"
+        return ""
+
+    def shape_unclassified(self, ast, ctx) -> str:
+        if isinstance(ast, DaxSyntaxError):
+            return f"DAX does not parse: {ast}"
+        unknown = sorted({n[1] for n in ast_walk(ast) if n[0] == "func" and n[1] not in KNOWN_FNS})
+        return f"function(s) not in the rule table: {', '.join(unknown)}" if unknown else ""
+
+    def shape_calc_agg(self, ast, ctx) -> str:
+        fns = sorted({n[1] for n in ast_walk(ast) if n[0] == "func" and n[1] in CALC_AGG_FNS})
+        refs = [n[1] for n in ast_walk(ast) if n[0] == "ref" and self.idx.measure(n[1])
+                and not self.idx.column(ctx["home"], n[1])]
+        if fns or refs:
+            return "aggregates: " + ", ".join(fns + [f"[{r}]" for r in refs])
+        return ""
+
+    def shape_calc_row(self, ast, ctx) -> str:
+        return "" if self.shape_calc_agg(ast, ctx) else "row-level expression"
+
+    SHAPES = {"per_entity": shape_per_entity, "running_total": shape_running_total, "snapshot": shape_snapshot,
+              "related_far": shape_related_far, "many_to_many": shape_many_to_many,
+              "calculated_table": shape_calculated_table, "power_query": shape_power_query,
+              "parameter_table": shape_parameter_table, "unclassified": shape_unclassified,
+              "calc_agg": shape_calc_agg, "calc_row": shape_calc_row}
+    MEASURE_SHAPES = {"per_entity", "running_total", "snapshot", "related_far", "many_to_many", "calculated_table",
+                      "power_query", "parameter_table", "unclassified"}
+    COLUMN_SHAPES = {"calc_agg", "calc_row", "related_far", "parameter_table", "unclassified"}
+    COLUMN_FN_RULES = {"lookupvalue", "path", "selector", "userelationship", "relationship_change", "table_build"}
+
+    # ---- matching ------------------------------------------------------------------------------------
+    def matches(self, ast, home_table: str, column: bool = False) -> list[Match]:
+        if isinstance(ast, DaxSyntaxError):
+            return [Match(RULE_BY_ID["unclassified"], f"DAX does not parse: {ast}")]
+        fns = {n[1] for n in ast_walk(ast) if n[0] == "func"}
+        ctx = {"home": home_table, "scanned": self.scanned_tables(ast, home_table) or ([home_table] if column else [])}
+        out = []
+        for r in RULES:
+            if column and not (r.match[0] == "shape" and r.match[1] in self.COLUMN_SHAPES or r.id in self.COLUMN_FN_RULES):
+                continue
+            if not column and r.match[0] == "shape" and r.match[1] not in self.MEASURE_SHAPES:
+                continue
+            if r.match[0] == "fn":
+                hit = sorted(fns & r.match[1])
+                if hit:
+                    out.append(self._fn_match(r, hit, ast, home_table))
+            else:
+                detail = self.SHAPES[r.match[1]](self, ast, ctx)
+                if detail:
+                    out.append(Match(r, detail, check=r.reason if r.needs_check else ""))
+        if not column:
+            ids = {m.rule.id for m in out}
+            if "running_total" in ids:      # the FILTER(ALL(d)) of a running total is not a level-based total
+                out = [m for m in out if m.rule.id != "filter_removal" or m.removal and m.removal["function"] not in
+                       ("ALL", "ALLSELECTED", "REMOVEFILTERS")]
+        return out
+
+    def _fn_match(self, r: Rule, hit: list, ast, home_table: str) -> Match:
+        m = Match(r, ", ".join(hit), check=r.reason if r.needs_check else "")
+        if r.id == "filter_removal":
+            n = next(x for x in ast_walk(ast) if x[0] == "func" and x[1] in hit)
+            m.removal = self._removal(n, home_table)
+            m.detail = _text(n)
+        elif r.home == "time_series":
+            m.check = self._time_check(r, ast, home_table, hit) or m.check
+        return m
+
+    def removals(self, ast, home_table: str) -> list[dict]:
+        if isinstance(ast, DaxSyntaxError):
+            return []
+        return [self._removal(n, home_table) for n in ast_walk(ast) if n[0] == "func" and n[1] in REMOVAL_FNS]
+
+    def _removal(self, n, home_table: str) -> dict:
+        fn, args = n[1], n[2]
+        tables, cols, keep, unresolved = [], [], [], []
+        if not args or all(a[0] == "empty" for a in args):
+            tables = ["*"]
+        for i, a in enumerate(args):
+            if a[0] == "empty":
+                continue
+            t, c = self._table(a), self._col(a, home_table)
+            if fn == "ALLEXCEPT" and i > 0:
+                (keep.append(c) if c else unresolved.append(_text(a)))
+            elif t:
+                tables.append(t)
+            elif c:
+                cols.append(c)
+            else:
+                unresolved.append(_text(a))
+        return {"function": fn, "text": _text(n), "tables": tables, "columns": cols, "keep": keep,
+                "unresolved": unresolved}
+
+    def _time_check(self, r: Rule, ast, home_table: str, hit: list) -> str:
+        why = []
+        for n in ast_walk(ast):
+            if n[0] != "func" or n[1] not in hit:
+                continue
+            if any(a[0] == "str" for a in n[2]):
+                why.append(f"{n[1]} has a year-end argument (fiscal year)")
+            for a in n[2]:
+                c = self._col(a, home_table)
+                if c and self.graph.is_dimension(c[0]):
+                    why.append(f"{n[1]} uses calendar table {c[0]}: check its join to the fact and any fiscal periods")
+                    break
+        if r.needs_check:
+            why.append(r.reason)
+        return "; ".join(dict.fromkeys(why))
+
+    # ---- homes ---------------------------------------------------------------------------------------
+    def column_home(self, table: str, column: str) -> Home | None:
+        key = (table, column)
+        if key in self._col_homes:
+            return self._col_homes[key]
+        c = self.idx.columns.get(key)
+        if not c or not c.get("dax"):
+            return None
+        ast = self.ast(f"{table}[{column}]", c["dax"])
+        ms = self.matches(ast, table, column=True)
+        h = self._decide(f"{table}[{column}]", ms, [], [])
+        self._col_homes[key] = h
+        return h
+
+    def measure_home(self, name: str, _stack=None) -> Home:
+        canon = self.idx.measure(name) or name
+        if canon in self._homes:
+            return self._homes[canon]
+        stack = _stack or set()
+        m = self.idx.measures.get(canon)
+        if m is None:
+            h = Home(canon, TODO, "unclassified", "(decide)", "measure not in the model", True, ["not in the model"])
+            self._homes[canon] = h
+            return h
+        if canon in stack:                       # a cycle: decided by its own DAX only
+            return Home(canon, "insight_formula", "cycle", "", "dependency cycle", True, ["dependency cycle"])
+        stack = stack | {canon}
+        ast = self.ast(canon, m.get("dax") or "")
+        ms = self.matches(ast, m.get("table") or "")
+        dep_homes = [self.measure_home(d, stack) for d in self.deps.get(canon, [])]
+        col_homes = []
+        if not isinstance(ast, DaxSyntaxError):
+            for n in ast_walk(ast):
+                c = self._col(n, m.get("table") or "") if n[0] in ("col", "ref") else None
+                ch = self.column_home(*c) if c else None
+                if ch and ch not in col_homes:
+                    col_homes.append(ch)
+        h = self._decide(canon, ms, dep_homes, col_homes)
+        self._homes[canon] = h
+        return h
+
+    def _decide(self, name: str, ms: list[Match], dep_homes: list[Home], col_homes: list[Home]) -> Home:
+        own_match = None
+        for mt in ms:                            # the latest home wins; the first rule in table order on a tie
+            if own_match is None or rank_of(self._effective(mt.rule)) > rank_of(self._effective(own_match.rule)):
+                own_match = mt
+        if own_match is not None:
+            own_rule, own_home = own_match.rule, self._effective(own_match.rule)
+        elif name.endswith("]"):                 # a calculated column always matches calc_row or calc_agg
+            own_rule, own_home = RULE_BY_ID["calc_column_row"], "schema_formula"
+        else:
+            own_rule, own_home = DEFAULT_RULE, DEFAULT_RULE.home
+        checks = [m.check for m in ms if m.check]
+        reason = own_rule.reason
+        if own_rule.home == "result_set" and own_home == "mv":
+            reason += " (INCORTA_RESULT_SETS=off: no result sets, so an MV)"
+        if own_match is not None and own_match.detail:
+            reason = f"{reason} ({own_match.detail})"
+        h = Home(name, own_home, own_rule.id, own_rule.incorta_function, reason, bool(checks), checks, ms,
+                 own_home=own_home)
+        for inp in dep_homes + col_homes:
+            if rank_of(inp.home) > rank_of(h.home):
+                h.home, h.rule, h.inherited_from = inp.home, "inherits", inp.name
+                h.incorta_function = f"(see {_ref(inp.name)})"
+                h.reason = f"uses {_ref(inp.name)}, whose home is {inp.home}"
+        return h
+
+    def _effective(self, r: Rule) -> str:
+        if r.home == "result_set" and not self.settings.result_sets:
+            return "mv"
+        return r.home
+
+
+def _ref(name: str) -> str:
+    return name if name.endswith("]") else f"[{name}]"
+
+
+def _is_literal(n) -> bool:
+    return isinstance(n, tuple) and n and n[0] in ("num", "str", "bool")
+
+
+def _text(n, depth: int = 0) -> str:
+    """Short DAX text of an AST node (nested calls abbreviated)."""
+    if not isinstance(n, tuple) or not n:
+        return "?"
+    k = n[0]
+    if k == "col":
+        return f"{n[1]}[{n[2]}]"
+    if k in ("table", "name"):
+        return str(n[1])
+    if k == "ref":
+        return f"[{n[1]}]"
+    if k == "str":
+        return f'"{n[1]}"'
+    if k in ("num", "bool"):
+        return str(n[1])
+    if k == "func":
+        if depth >= 2:
+            return f"{n[1]}(...)"
+        return f"{n[1]}(" + ", ".join(_text(a, depth + 1) for a in n[2]) + ")"
+    return "..."
+
+
+def level_based_check(removal: dict, grouping: list, filter_cols: list, graph) -> str:
+    """"" when sum(x, groupBy(kept)) reproduces the removal for a visual grouped by `grouping` (ordered (table, col)):
+    the kept grouping columns must be the leading ones, in order, and no slicer / filter column may be cleared
+    (groupBy() changes the grouping, not the filters). Otherwise the reason."""
+    from .ir import Col
+    if removal.get("unresolved"):
+        return f"{removal['text']}: argument(s) not in the model ({', '.join(removal['unresolved'])})"
+    removes = graph.removal(removal["tables"], [Col(*c) for c in removal["columns"]], [Col(*c) for c in removal["keep"]])
+    cleared = [g for g in grouping if removes(*g)]
+    kept = [g for g in grouping if not removes(*g)]
+    why = []
+    if removal["function"] != "ALLSELECTED":
+        hit = [f for f in filter_cols if removes(*f) and f not in grouping]
+        if hit:
+            why.append(f"{removal['text']} clears the slicer/filter on {', '.join(f'{t}[{c}]' for t, c in hit)}; "
+                       f"groupBy() keeps filters")
+    if cleared and kept and grouping[:len(kept)] != kept:
+        why.append(f"{removal['text']} keeps {', '.join(f'{t}[{c}]' for t, c in kept)}, not the leading "
+                   f"grouping columns of the visual ({', '.join(f'{t}[{c}]' for t, c in grouping)})")
+    return "; ".join(why)
