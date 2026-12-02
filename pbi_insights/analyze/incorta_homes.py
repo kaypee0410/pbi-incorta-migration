@@ -17,7 +17,10 @@ Schema prerequisites are not homes: TREATAS (schema_join), CROSSFILTER(..., Both
 whose source table already reaches the target through relationships adds nothing. TREATAS over a key set of table X
 filtered by columns c1..cn, inside a CALCULATE that filters Y on the same columns (the same variables), is a row-level
 semi-join: a scope_flag prerequisite (a 0/1 column in_<x>_scope on Y's source MV, EXISTS on key + c1..cn) replaces
-it, and the measure takes the home of what remains (HomeEngine.scope_flags). A table
+it, and the measure takes the home of what remains (HomeEngine.scope_flags). A key-only TREATAS(VALUES(X[k]), Y[k]) is
+always a flag too, never a join: key_flag (in_<x>_keys, exact, no check) here; each tab turns it into a scope_flag
+when its slicers, filters or grain filter both X and Y (tabs.TabAnalyzer.scope_key_flag). A flag over a DAX calculated
+table X reads X's MV, which runs before Y's (run_order). A table
 built with Power Query steps beyond select / rename / filter is a source_mv prerequisite of the tabs that use it
 (HomeEngine.source_mv), never a measure home.
 
@@ -561,10 +564,11 @@ class HomeEngine:
         flags = self.scope_flags(ast, home)
         consumed = set().union(*[f["consumed"] for f in flags]) if flags else set()
         for f in flags:
-            out.append({"type": "scope_flag", "function": "TREATAS", "tables": sorted({f["x"], f["y"]}),
-                        "columns": [c for pr in [f["key"]] + f["pairs"] for c in pr],
-                        "pairs": [f["key"]] + f["pairs"], "column": f"{f['y']}[{f['flag']}]",
-                        "reason": f["reason"], "text": f["text"]})
+            out.append(self._reads_calc({
+                "type": "scope_flag", "function": "TREATAS", "tables": sorted({f["x"], f["y"]}),
+                "columns": [c for pr in [f["key"]] + f["pairs"] for c in pr], "pairs": [f["key"]] + f["pairs"],
+                "column": f"{f['y']}[{f['flag']}]", "x": f["x"], "y": f["y"], "reason": f["reason"],
+                "text": f["text"]}))
         for n in ast_walk(ast):
             if n[0] != "func" or n[1] not in PREREQ_FNS:
                 continue
@@ -581,6 +585,10 @@ class HomeEngine:
                     continue
                 if all(sc[0] in self.graph.expanded(tc[0]) for sc, tc in zip(src, tgt)):
                     continue                              # the relationships already carry this filter
+                keyset = _resolve(args[0], variables)
+                if len(src) == 1 and keyset[0] == "func" and keyset[1] in ("VALUES", "DISTINCT"):
+                    out.append(self._key_flag(src[0], tgt[0], _text(n)))
+                    continue                              # key-only: a flag, never a join
                 cols = list(dict.fromkeys(src + tgt))
                 text = template.format(source=", ".join(f"{t}[{c}]" for t, c in src),
                                        target=", ".join(f"{t}[{c}]" for t, c in tgt))
@@ -609,6 +617,24 @@ class HomeEngine:
                 seen.add(key)
                 unique.append(pr)
         return unique, list(dict.fromkeys(unmapped))
+
+    def _key_flag(self, xk, yk, text: str) -> dict:
+        """TREATAS(VALUES(X[k]), Y[k']) -> a 0/1 column in_<x>_keys on Y's source MV (exact: no check)."""
+        x, y = xk[0], yk[0]
+        flag = f"in_{_snake(x)}_keys"
+        return self._reads_calc({
+            "type": "key_flag", "function": "TREATAS", "tables": sorted({x, y}), "columns": [list(xk), list(yk)],
+            "pairs": [[list(xk), list(yk)]], "column": f"{y}[{flag}]", "x": x, "y": y, "key_only": True,
+            "reason": f"add column {flag} to {y}'s source MV: 1 when {y}[{yk[1]}] is among the {x}[{xk[1]}] values, "
+                      f"else 0 (EXISTS); it replaces the TREATAS, never a join", "text": text})
+
+    def _reads_calc(self, p: dict) -> dict:
+        """A flag over a DAX calculated table reads that table's MV, which must run before Y's source MV."""
+        if p["x"] in self.calc_tables | self.param_tables:
+            p["run_order"] = [f"{p['x']} MV (DAX calculated table)", f"{p['y']} source MV"]
+            p["calc_note"] = f"; the flag reads the {p['x']} MV, so it runs before {p['y']}'s"
+            p["reason"] += p["calc_note"]
+        return p
 
     def _relationship(self, a, b):
         """((many table, col), (one table, col)) of the model relationship joining columns a and b, or None."""
@@ -793,7 +819,8 @@ class HomeEngine:
         h = self._decide(canon, ms, dep_homes, col_homes)
         h.prereqs = self.relationship_prereqs(ast, m.get("table") or "")[0]
         for p in h.prereqs:
-            h.checks.append(f"{p['text']}: {p['type']} prerequisite ({p['reason']}); check the measure after it")
+            if p["type"] != "key_flag":           # a key flag is exact; its tab adds a check if it scopes it
+                h.checks.append(f"{p['text']}: {p['type']} prerequisite ({p['reason']}); check the measure after it")
         h.needs_check = bool(h.checks)
         self._homes[key] = h
         return h

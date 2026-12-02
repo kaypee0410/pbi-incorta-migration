@@ -153,13 +153,30 @@ def prereq(e, name):
     return h, p
 
 
-def test_treatas_is_a_schema_join():
+def test_key_only_treatas_is_a_key_flag():
     e = engine({**BASE, "M": "CALCULATE([Total], TREATAS(VALUES(Budget[ProductID]), Product[ProductID]))"})
     h, p = prereq(e, "M")
-    assert (h.home, h.needs_check) == ("insight_formula", True)               # the home of what it wraps
-    assert (p["type"], p["tables"], p["columns"]) == ("schema_join", ["Budget", "Product"],
-                                                      [["Budget", "ProductID"], ["Product", "ProductID"]])
+    assert (h.home, h.needs_check, h.checks) == ("insight_formula", False, [])   # exact: no check
+    assert (p["type"], p["tables"], p["columns"], p["column"]) == (
+        "key_flag", ["Budget", "Product"], [["Budget", "ProductID"], ["Product", "ProductID"]],
+        "Product[in_budget_keys]")
+    assert "never a join" in p["reason"] and "run_order" not in p
+
+
+def test_multi_column_treatas_is_a_schema_join():
+    e = engine({**BASE, "M": "CALCULATE([Total], TREATAS(SUMMARIZE(Budget, Budget[ProductID], Budget[Target]), "
+                             "Product[ProductID], Product[Category]))"})
+    h, p = prereq(e, "M")
+    assert (h.home, h.needs_check, p["type"]) == ("insight_formula", True, "schema_join")
     assert any("schema_join" in c for c in h.checks)
+
+
+def test_key_flag_over_a_calculated_table_runs_after_its_mv():
+    e = engine({**BASE, "M": "CALCULATE([Total], TREATAS(VALUES(CalcT[ProductID]), Sales[ProductID]))"})
+    h, p = prereq(e, "M")
+    assert (h.home, p["type"], p["column"]) == ("insight_formula", "key_flag", "Sales[in_calct_keys]")
+    assert p["run_order"] == ["CalcT MV (DAX calculated table)", "Sales source MV"]
+    assert "reads the CalcT MV" in p["reason"]
 
 
 def test_treatas_over_a_var_table():
@@ -168,7 +185,7 @@ def test_treatas_over_a_var_table():
                 "Bad": "VAR t = SUMMARIZE(Budget, Budget[ProductID], Budget[Target]) "
                        "RETURN CALCULATE([Total], TREATAS(t, Product[ProductID]))"})
     h, p = prereq(e, "M")
-    assert (h.home, p["type"], p["columns"]) == ("insight_formula", "schema_join",
+    assert (h.home, p["type"], p["columns"]) == ("insight_formula", "key_flag",
                                                  [["Budget", "ProductID"], ["Product", "ProductID"]])
     bad = e.measure_home("Bad")                               # two source columns, one target: not mapped
     assert (bad.home, bad.rule, bad.prereqs) == ("todo", "relationship_unmapped", [])
@@ -180,7 +197,7 @@ def test_treatas_through_existing_relationships_adds_no_join():
                          "CALCULATE(SUM(Sales[Qty]), TREATAS(VALUES(Budget[ProductID]), Product[ProductID]))"})
     h = e.measure_home("M")                                   # Product already filters Sales
     assert (h.home, h.prereqs, h.needs_check) == ("insight_formula", [], False)
-    assert [p["type"] for p in e.measure_home("Twice").prereqs] == ["schema_join"]     # deduped per measure
+    assert [p["type"] for p in e.measure_home("Twice").prereqs] == ["key_flag"]        # deduped per measure
 
 
 def scope(e, name):
@@ -218,8 +235,8 @@ def test_scope_flag_whole_context():
     assert h.home == "insight_formula" and h.needs_check
     assert any("one value of each of Geo[Region], Period[Month]" in c for c in h.checks)
     types = {(p["type"], tuple(p["tables"])) for p in h.prereqs}
-    # Geo already filters Shipments (no join); Period does not (a join); the key set is a flag
-    assert types == {("scope_flag", ("Forecast", "Shipments")), ("schema_join", ("Period", "Shipments"))}
+    # Geo already filters Shipments (nothing to add); Period does not (a key flag); the scoped key set is a flag
+    assert types == {("scope_flag", ("Forecast", "Shipments")), ("key_flag", ("Period", "Shipments"))}
 
 
 def test_scope_needs_every_column_on_y():

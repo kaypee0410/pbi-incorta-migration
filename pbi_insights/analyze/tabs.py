@@ -15,8 +15,10 @@ Each measure's home comes from incorta_homes.HomeEngine (the rule table). Per ta
   * slicers and page / report filters, the tab grain (grouping, slicer and filter columns) and the path a slicer or
     filter takes to each fact;
   * schema_prereqs: what to build in the schema before the insights (source_mv: a table built with Power Query
-    steps; schema_join: TREATAS; base_table: CROSSFILTER(..., Both); alias_table: USERELATIONSHIP). They never
-    change a measure's home or the tab class;
+    steps; schema_join: a multi-column TREATAS; key_flag / scope_flag: a TREATAS over a key set; base_table:
+    CROSSFILTER(..., Both); alias_table: USERELATIONSHIP). They never change a measure's home or the tab class. A
+    key-only TREATAS(VALUES(X[k]), Y[k]) is a key_flag on Y unless the tab's slicers, filters or grain filter both X
+    and Y: then a scope_flag on k + those columns (each mapped to the table's own column), with a check;
   * per visual, the home of each measure it shows (measure_homes): a per-entity iterator (SUMX / AVERAGEX over
     VALUES / SUMMARIZE) whose keys the visual groups by (same column, or the two ends of a relationship) runs over
     one entity per cell, so that visual needs no result set. A measure's tab_home is the latest over its visuals,
@@ -34,8 +36,8 @@ from collections import Counter
 
 from .dax_parser import DaxSyntaxError
 from .dax_translate import ModelIndex
-from .incorta_homes import (DIRECT_HOMES, TODO, Home, HomeEngine, IncortaSettings, later, level_based_check,
-                             rank_of)
+from .incorta_homes import (DIRECT_HOMES, TODO, Home, HomeEngine, IncortaSettings, _snake, later,
+                             level_based_check, rank_of)
 from .ir import CorrAgg, aggs_in, walk as ir_walk
 from .planner import measure_dependencies
 
@@ -301,7 +303,7 @@ class TabAnalyzer:
                                   + [t for t in agg if self.role(t) == "dimension"]))
 
         prereqs = self.schema_prereqs(order, facts + dims + unrelated + [t for t in agg if t not in facts + dims],
-                                      measures)
+                                      measures, list(grain))
         checks, why_mv = [], []
         # several facts in one visual
         for v in data_visuals:
@@ -397,18 +399,27 @@ class TabAnalyzer:
         tab["todos"] = todos(tab)
         return tab
 
-    def schema_prereqs(self, order: list[str], tables: list[str], measures: list[dict]) -> list[dict]:
-        """Relationship-function prerequisites of the closure's measures, then a source_mv per table of the tab built
-        with Power Query steps. One entry per (type, tables, columns), with the measures that need it."""
+    def schema_prereqs(self, order: list[str], tables: list[str], measures: list[dict],
+                       grain: list[tuple] = ()) -> list[dict]:
+        """Relationship-function prerequisites of the closure's measures (key flags scoped by the tab's grain), then a
+        source_mv per table of the tab built with Power Query steps. One entry per (type, tables, columns), with the
+        measures that need it."""
         out: dict[tuple, dict] = {}
+        by_name = {m["name"]: m for m in measures}
 
         def add(p, names):
             key = (p["type"], tuple(p["tables"]), tuple(tuple(c) for c in p["columns"]))
-            e = out.setdefault(key, {**{k: v for k, v in p.items() if k not in ("text", "function")},
-                                     "measures": []})
+            e = out.setdefault(key, {**{k: v for k, v in p.items()
+                                        if k not in ("text", "function", "key_only", "calc_note")}, "measures": []})
             e["measures"] += [n for n in names if n not in e["measures"]]
         for name in order:
             for p in self.engine.measure_home(name).prereqs:
+                if p.get("key_only"):
+                    p, check = self.scope_key_flag(p, grain)
+                    m = by_name.get(name)
+                    if check and m is not None and check not in m["checks"]:
+                        m["checks"].append(check)
+                        m["needs_check"] = True
                 add(p, [name])
         for t in dict.fromkeys(tables):
             why = self.engine.source_mv(t)
@@ -417,6 +428,42 @@ class TabAnalyzer:
                 add({"type": "source_mv", "tables": [t], "columns": [],
                      "reason": f"build the {t} MV first ({why}); its measures keep their homes"}, users)
         return list(out.values())
+
+    def own_column(self, table: str, g: tuple):
+        """The column of `table` through which a filter on column g reaches it: g itself, or the table's own
+        foreign key on its many -> one path to g's table. None when g does not filter the table."""
+        t, c = g
+        if t == table:
+            return (table, c)
+        if t not in self.graph.expanded(table):
+            return None
+        first = next((e for e in self.graph.join_edges(table, {t}) if e[0] == table), None)
+        return (table, first[1]) if first else None
+
+    def scope_key_flag(self, p: dict, grain) -> tuple[dict, str]:
+        """A key-only flag (TREATAS(VALUES(X[k]), Y[k])) on this tab: a scope_flag on k + the columns through which
+        the tab's slicers, filters and grain filter both X and Y, with a check; unchanged (exact) when there are none."""
+        x, y = p["x"], p["y"]
+        key = [list(c) for c in p["pairs"][0]]
+        pairs, via = [], []
+        for g in grain:
+            xc, yc = self.own_column(x, g), self.own_column(y, g)
+            pr = [list(xc), list(yc)] if xc and yc else None
+            if not pr or pr == key:
+                continue
+            via.append(col_text(*g))
+            if pr not in pairs:
+                pairs.append(pr)
+        if not pairs:
+            return p, ""
+        flag = f"in_{_snake(x)}_scope"
+        cond = " and ".join(f"{a[0]}[{a[1]}] = {b[0]}[{b[1]}]" for a, b in [key] + pairs)
+        q = {**p, "type": "scope_flag", "columns": [c for pr in [key] + pairs for c in pr], "pairs": [key] + pairs,
+             "column": f"{y}[{flag}]", "scope_from": via,
+             "reason": f"add column {flag} to {y}'s source MV: 1 when a {x} row exists with {cond}, else 0 (EXISTS); "
+                       f"the scope columns come from the tab's slicers, filters and grain ({', '.join(via)})"
+                       + p.get("calc_note", "")}
+        return q, f"{p['text']}: matches Power BI only when a cell is one value of each of {', '.join(via)}"
 
     def covered(self, key: tuple, grouping: list[tuple]) -> bool:
         """Does the visual's grouping fix this iterator key: the same column, or the other end of a relationship."""
@@ -541,7 +588,8 @@ def brief_md(tab: dict, file: str = "") -> str:
     for p in tab["schema_prereqs"]:
         what = _cols(p["columns"]) if p["columns"] else ", ".join(p["tables"])
         users = ", ".join(_ref(n) for n in p["measures"]) or "-"
-        L.append(f"- **{p['type']}** {what}: {p['reason']} (for {users})")
+        L.append(f"- **{p['type']}** {what}: {p['reason']} (for {users})"
+                 + (f". Run order: {' -> '.join(p['run_order'])}" if p.get("run_order") else ""))
     L.append("")
 
     L += ["## Visuals", ""]

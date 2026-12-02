@@ -71,7 +71,9 @@ wraps.
 | Pattern | Prerequisite type | What to build |
 |---|---|---|
 | A table built with Power Query steps beyond select / rename / filter | `source_mv` | The table's own MV (`<query>_MV` in the source map), before the insights that use it |
-| TREATAS(values, target column) | `schema_join` | A join between the values' column and the target column (a virtual relationship in Power BI). None when the source table already reaches the target through relationships |
+| TREATAS over several columns (SUMMARIZE(...) onto several target columns) | `schema_join` | A join between the values' columns and the target columns (a virtual relationship in Power BI). None when the source table already reaches the target through relationships |
+| Key-only TREATAS(VALUES(X[k]), Y[k]), no tab slicer, filter or grain filtering both X and Y | `key_flag` | A 0/1 column `in_<x>_keys` on Y's source MV: 1 when Y[k] is among the X[k] values (EXISTS). Always a flag, never a join, unique key or not; exact, no check |
+| Key-only TREATAS on a tab whose slicers, filters or grain filter both X and Y | `scope_flag` | `in_<x>_scope` on k + those columns, each mapped to the table's own column (itself, or the table's foreign key on its path to the filtered table); check "matches Power BI only when a cell is one value of each of ..." |
 | TREATAS(key set of X filtered by c1..cn, Y[key]), Y filtered by the same columns | `scope_flag` | A 0/1 column `in_<x>_scope` on Y's source MV: 1 when an X row exists with the same key and the same c1..cn (EXISTS); the column pairs are listed |
 | CROSSFILTER(..., Both) | `base_table` | A base table on the insight (the many side), so the filter reaches the other table |
 | USERELATIONSHIP(a, b) | `alias_table` | An alias of the one-side table joined on the inactive relationship's columns; the measure uses the alias |
@@ -91,6 +93,9 @@ home of what remains:
   check "matches Power BI only when a cell is one value of each of c1..cn".
 
 If Y is not filtered on every scope column, the pattern does not apply and the TREATAS stays `todo`.
+
+A flag whose X is a DAX calculated table reads X's MV: the prerequisite carries `run_order` (X's MV, then Y's source
+MV), shown under "Build first".
 
 ## Facts and dimensions
 

@@ -1,4 +1,4 @@
-"""Tab closure (pbi_insights.analyze.tabs, tools/build_tabs.py) on a synthetic seven-tab report.
+"""Tab closure (pbi_insights.analyze.tabs, tools/build_tabs.py) on a synthetic nine-tab report.
 
 Model: Sales -> Product, Sales -> Region, Budget -> Product (Budget has no path to Region). Budget's Power Query
 adds a column (Table.AddColumn): a source_mv prerequisite of the tabs that use Budget, never a home or a tab MV.
@@ -10,6 +10,9 @@ Tabs:  Overview        one fact, plain aggregates                          -> di
        Per Category    AVERAGEX(VALUES(Product[Category]), [Total Sales])   -> result-set
        By Category     the same measure in a chart grouped by Product[Category]: one category per cell, so an
                        insight formula                                      -> direct
+       Budgeted        TREATAS(VALUES(Budget[SKU]), Sales[SKU]) on a card:  -> direct, key_flag (exact, no check)
+       Budgeted by     the same measure grouped by Product[Category], which -> direct, scope_flag on SKU + ProductID
+       Category        filters Budget and Sales through their ProductID        with a one-value-per-cell check
        Cover           a text box                                           -> static (0 measures, 0 TODOs)
 """
 from __future__ import annotations
@@ -27,11 +30,12 @@ MEASURES = {
     "Sales": {"Total Sales": "SUM(Sales[Amount])",
               "Attainment": "DIVIDE([Total Sales], [Total Budget])",
               "Share": "DIVIDE([Total Sales], CALCULATE([Total Sales], REMOVEFILTERS(Product)))",
-              "Avg per Category": "AVERAGEX(VALUES(Product[Category]), [Total Sales])"},
+              "Avg per Category": "AVERAGEX(VALUES(Product[Category]), [Total Sales])",
+              "Budgeted Sales": "CALCULATE([Total Sales], TREATAS(VALUES(Budget[SKU]), Sales[SKU]))"},
     "Budget": {"Total Budget": "SUM(Budget[Target])"},
 }
-TABLES = {"Sales": [("ProductID", "int64"), ("RegionID", "int64"), ("Amount", "double")],
-          "Budget": [("ProductID", "int64"), ("Target", "double")],
+TABLES = {"Sales": [("ProductID", "int64"), ("RegionID", "int64"), ("SKU", "string"), ("Amount", "double")],
+          "Budget": [("ProductID", "int64"), ("SKU", "string"), ("Target", "double")],
           "Product": [("ProductID", "int64"), ("Category", "string")],
           "Region": [("RegionID", "int64"), ("Name", "string")]}
 
@@ -97,6 +101,9 @@ def layout() -> dict:
         ("Per Category", [_visual(1, "card", {"Values": [("Sales", "Avg per Category", M)]})], []),
         ("By Category", [_visual(1, "clusteredColumnChart", {"Category": [cat], "Y": [("Sales", "Avg per Category", M)]})],
          []),
+        ("Budgeted", [_visual(1, "card", {"Values": [("Sales", "Budgeted Sales", M)]})], []),
+        ("Budgeted by Category", [_visual(1, "clusteredColumnChart",
+                                          {"Category": [cat], "Y": [("Sales", "Budgeted Sales", M)]})], []),
         ("Cover", [_visual(1, "textbox", {})], []),
     ]
     return {"sections": [{"name": f"s{i}", "displayName": name, "ordinal": i, "width": 1280, "height": 720,
@@ -107,7 +114,7 @@ def layout() -> dict:
 
 @pytest.fixture()
 def report_file(tmp_path):
-    path = tmp_path / "seven_tabs.pbit"
+    path = tmp_path / "nine_tabs.pbit"
     with zipfile.ZipFile(path, "w") as z:
         z.writestr("DataModelSchema", json.dumps(tmsl()).encode("utf-16-le"))
         z.writestr("Report/Layout", json.dumps(layout()).encode("utf-16-le"))
@@ -222,6 +229,24 @@ def test_unreached_slicer_with_a_same_named_column(data):
     assert not any("does not filter Budget" in c for c in t["checks"])
 
 
+def test_key_only_treatas_on_a_tab(data):
+    tabs = run(data)
+    plain = tabs["Budgeted"]
+    (p,) = [x for x in plain["schema_prereqs"] if x["type"] != "source_mv"]
+    assert (p["type"], p["column"], p["columns"]) == ("key_flag", "Sales[in_budget_keys]",
+                                                      [["Budget", "SKU"], ["Sales", "SKU"]])
+    bs = next(m for m in plain["measures"] if m["name"] == "Budgeted Sales")
+    assert (bs["home"], bs["needs_check"], plain["todos"]) == ("insight_formula", False, [])
+
+    scoped = tabs["Budgeted by Category"]
+    (q,) = [x for x in scoped["schema_prereqs"] if x["type"] != "source_mv"]
+    assert (q["type"], q["column"], q["scope_from"]) == ("scope_flag", "Sales[in_budget_scope]", ["Product[Category]"])
+    assert q["pairs"] == [[["Budget", "SKU"], ["Sales", "SKU"]], [["Budget", "ProductID"], ["Sales", "ProductID"]]]
+    bs = next(m for m in scoped["measures"] if m["name"] == "Budgeted Sales")
+    assert bs["needs_check"] and any("one value of each of Product[Category]" in c for c in bs["checks"])
+    assert scoped["class"] == plain["class"] == "direct" and len(scoped["todos"]) == 1
+
+
 def test_static_tab_and_todo_counts(data):
     tabs = run(data)
     cover = tabs["Cover"]
@@ -235,15 +260,16 @@ def test_files_and_summary(report_file, tmp_path):
     import tools.build_tabs as bt
 
     r = bt.build_tabs(report_file, tmp_path / "out", IncortaSettings())
-    root = tmp_path / "out" / "seven_tabs_tabs"
+    root = tmp_path / "out" / "nine_tabs_tabs"
     doc = json.loads((root / "tab-closure.json").read_text(encoding="utf-8"))
     c = doc["counts"]
-    assert (c["static"], c["direct"], c["result-set"], c["tab-mv"]) == (1, 4, 1, 1)
-    assert c["measures_by_home"] == {"insight_formula": 3, "level_based": 1, "result_set": 1} and c["needs_check"] == 1
-    assert c["prereqs_by_type"] == {"source_mv": 1}                          # Budget: two tabs, counted once
+    assert (c["static"], c["direct"], c["result-set"], c["tab-mv"]) == (1, 6, 1, 1)
+    assert c["measures_by_home"] == {"insight_formula": 4, "level_based": 1, "result_set": 1} and c["needs_check"] == 2
+    assert c["prereqs_by_type"] == {"key_flag": 1, "scope_flag": 1, "source_mv": 1}   # Budget's MV counted once
     assert "**source_mv** Budget" in (root / "plan-vs-actual" / "brief.md").read_text(encoding="utf-8")
     assert [t["slug"] for t in doc["tabs"]] == ["overview", "plan-vs-actual", "mix", "totals", "per-category",
-                                                "by-category", "cover"]
+                                                "by-category", "budgeted", "budgeted-by-category", "cover"]
+    assert "**scope_flag** Budget[SKU]" in (root / "budgeted-by-category" / "brief.md").read_text(encoding="utf-8")
     assert "result_set on this tab" not in (root / "by-category" / "brief.md").read_text(encoding="utf-8")
     assert "insight_formula on this tab (result_set from the DAX)" in \
         (root / "by-category" / "brief.md").read_text(encoding="utf-8")
@@ -254,8 +280,8 @@ def test_files_and_summary(report_file, tmp_path):
     assert "**Class: tab-mv**" in brief and "**Why this tab needs an MV:**" in brief and "## Incorta home" in brief
     assert "| [Total Budget] | insight_formula | sum() / count()" in brief
     lines = bt.summary_lines(doc)
-    assert lines[0] == "7 tabs: 1 static, 4 direct, 1 result-set, 1 tab-mv" and not r["warnings"]
-    assert lines[3] == "schema prereqs (report-wide, deduplicated): source_mv 1"
+    assert lines[0] == "9 tabs: 1 static, 6 direct, 1 result-set, 1 tab-mv" and not r["warnings"]
+    assert lines[3] == "schema prereqs (report-wide, deduplicated): key_flag 1, scope_flag 1, source_mv 1"
 
 
 def test_ordered_closure_and_slug():
