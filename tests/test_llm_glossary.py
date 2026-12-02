@@ -272,6 +272,22 @@ def test_a_candidate_too_big_for_any_batch_gets_its_own():
     assert len(g._dumps(batches[0])) > limit and len(g._dumps(batches[1])) <= limit
 
 
+def test_fingerprint_follows_what_the_glossary_pass_uses(monkeypatch, tmp_path):
+    base = g.fingerprint(project_map())
+    assert g.fingerprint(project_map()) == base and len(base) == 64          # stable for the same report
+    pm = project_map()
+    pm["measures"][0]["dax"] += " + 0"                                        # Total SOH is in the view
+    assert g.fingerprint(pm) != base
+    pm = project_map()
+    pm["tables"].append({"name": "Extra", "power_query": None})               # a new name to check evidence against
+    assert g.fingerprint(pm) != base
+    pm = project_map()
+    pm["pages"][0]["filters"] = [{"field": "Branch[Region]", "field_kind": "Column", "condition": "x"}]
+    assert g.fingerprint(pm) == base                                          # filter conditions are not sent
+    result, _, _ = ask(monkeypatch, tmp_path, same_each_run())
+    assert result["fingerprint"] == base
+
+
 def test_known_names_cover_every_kind_of_name():
     known = g.known_names(project_map())
     for name in ("Stock", "dbo.StockOnHand", "SOH Qty", "Stock[SOH Qty]", "Total SOH", "Stock[Total SOH]", "KPIs",
@@ -312,18 +328,21 @@ def test_two_runs_per_batch_same_context_shuffled_candidates(monkeypatch, tmp_pa
     assert sorted(prompt_terms(first["prompt"])) == sorted(prompt_terms(second["prompt"]))
     assert prompt_terms(first["prompt"]) != prompt_terms(second["prompt"])
     assert first["prompt"].startswith(g.PROMPT_FILE.read_text(encoding="utf-8").strip())
-    assert first["effort"] == "medium" and first["prompt_version"] == "glossary-4"
+    assert first["effort"] == "low" and first["prompt_version"] == "glossary-5"
+    assert first["max_tokens"] == g.THINKING_TOKENS + g.TOKENS_PER_TERM * 12 and first["meter"] is not None
     assert first["schema"] == g.SCHEMA and schema_problem(g.SCHEMA) is None
-    for line in ("meaning: the shortest expansion or definition (at most 8 words), no explanation; put any "
-                 "explanation in a separate field note",
+    for line in ("An ordinary English word gets kind ordinary_word and nothing else.",
+                 "meaning: the shortest expansion or definition (at most 8 words), no explanation. note: at most "
+                 "one short sentence, or empty.",
+                 "evidence: at most 3 exact names from the context.",
                  "Answer each candidate on its own; do not merge two candidates into one answer. You may add "
                  "phrases separately with kind 'phrase'.",
                  "For every candidate"):
         assert line in first["prompt"]
-    item = g.SCHEMA["properties"]["terms"]["items"]
-    assert item["properties"]["kind"]["enum"] == ["abbreviation", "code", "domain_term", "technical",
-                                                  "ordinary_word", "phrase"]
-    assert {"kind", "note"} <= set(item["required"])
+    ordinary, full = g.SCHEMA["properties"]["terms"]["items"]["anyOf"]
+    assert ordinary["required"] == ["term", "kind"] and ordinary["properties"]["kind"]["enum"] == ["ordinary_word"]
+    assert full["properties"]["kind"]["enum"] == ["abbreviation", "code", "domain_term", "technical", "phrase"]
+    assert set(full["required"]) == {"term", "kind", "meaning", "note", "evidence", "confidence"}
     _, again, _ = ask(monkeypatch, tmp_path, same_each_run(), pm=pm)
     assert [c["prompt"] for c in again.calls] == [c["prompt"] for c in fake.calls]   # repeatable: disk cache hits
 
@@ -345,7 +364,7 @@ def test_statuses_confirmed_ambiguous_single_run(monkeypatch, tmp_path):
     assert result["counts"]["confirmed"] == 1 and result["counts"]["ambiguous"] == 1
     assert result["counts"]["single_run"] == 1
     saved = json.loads((tmp_path / "shop_glossary.json").read_text(encoding="utf-8"))
-    assert saved["terms"] == result["terms"] and saved["prompt_version"] == "glossary-4"
+    assert saved["terms"] == result["terms"] and saved["prompt_version"] == g.PROMPT_VERSION
     assert any("1 confirmed" in s and "1 single run" in s for s in said)
 
 
@@ -379,9 +398,9 @@ def test_confidence_is_the_lower_of_evidence_and_model(monkeypatch, tmp_path, ev
 
 
 def test_place_label_citations_match(monkeypatch, tmp_path):
-    result, _, _ = ask(monkeypatch, tmp_path, same_each_run(
-        term("SOH", "Stock on hand", ["table: Stock", "column: Stock[SOH Qty]", "MEASURE:  total soh",
-                                      "source: Stock <- dbo.StockOnHand", "visual: OV-01", "page: Overview"])))
+    cited = [["table: Stock", "column: Stock[SOH Qty]", "MEASURE:  total soh"],          # 3 per answer at most
+             ["source: Stock <- dbo.StockOnHand", "visual: OV-01", "page: Overview"]]
+    result, _, _ = ask(monkeypatch, tmp_path, lambda n, p: {"terms": [term("SOH", "Stock on hand", cited[n - 1])]})
     soh = by_term(result)["SOH"]
     assert soh["evidence"] == ["Stock", "Stock[SOH Qty]", "Total SOH", "dbo.StockOnHand", "OV-01", "Overview"]
     assert soh["missing_evidence"] == [] and soh["status"] == "confirmed"
@@ -474,11 +493,79 @@ def test_dry_run_makes_no_api_call(monkeypatch, tmp_path):
     monkeypatch.setattr(g, "enabled", boom)
     said: list[str] = []
     assert g.build_glossary(project_map(), "shop", dry_run=True, out_dir=tmp_path, say=said.append) is None
-    [line] = said
+    line, cost = said
     chars = len(g._dumps(g.glossary_view(project_map())[0]))
     assert f"{chars:,} characters" in line and f"about {chars // 4:,} tokens" in line and "1 batch(es)" in line
     assert "3 candidates sent, 1 not sent" in line
+    assert cost == (f"glossary: estimated cost at most ${g.estimate_cost(project_map()):.4f} with claude-haiku-5-5 "
+                    f"(limit LLM_MAX_COST_USD $0.10)")
     assert not list(tmp_path.iterdir())
+
+
+# ------------------------------------------------------------------------------------------------ cost
+def test_estimate_counts_two_runs_per_batch_at_their_max_tokens():
+    from pbi_insights.llm import prices
+    [view] = g.glossary_view(project_map())
+    calls = g._calls(project_map())
+    assert len(calls) == g.RUNS and all(c[0] == len(g._dumps(view)) and c[2] == g.max_tokens_for(view) for c in calls)
+    assert g.estimate_cost(project_map()) == pytest.approx(prices.estimate("claude-haiku-5-5", calls))
+    assert g.estimate_cost(project_map(), model="claude-sonnet-5-5") > 10 * g.estimate_cost(project_map())
+
+
+def test_at_most_100_candidates_per_batch():
+    pm = big_map(130)
+    batches = g.glossary_view(pm, max_chars=10**9)
+    assert [len(b["candidates"]) for b in batches] == [100, 30]
+
+
+def test_cost_limit_stops_before_any_call(monkeypatch, tmp_path):
+    monkeypatch.setenv("LLM_MAX_COST_USD", "0.000001")
+    result, fake, said = ask(monkeypatch, tmp_path, same_each_run())
+    assert result is None and fake.calls == [] and not list(tmp_path.iterdir())
+    assert "over LLM_MAX_COST_USD $0.00; nothing was sent" in said[-1]
+
+
+def test_unknown_model_price_stops_before_any_call(monkeypatch, tmp_path):
+    fake = FakeLLM(same_each_run())
+    monkeypatch.setattr(g, "complete_json", fake)
+    monkeypatch.setattr(g, "enabled", lambda: True)
+    monkeypatch.setattr(g, "model_name", lambda: "claude-unknown")
+    said: list[str] = []
+    assert g.build_glossary(project_map(), "shop", out_dir=tmp_path, say=said.append) is None
+    assert fake.calls == [] and "no price for model 'claude-unknown'" in said[-1]
+
+
+def test_actual_cost_is_stored(monkeypatch, tmp_path):
+    def answer(n, prompt):
+        answer.meter.add("claude-haiku-5-5", {"input_tokens": 100, "output_tokens": 200,
+                                              "cache_creation_input_tokens": 1000 if n == 1 else 0,
+                                              "cache_read_input_tokens": 0 if n == 1 else 1000})
+        return {"terms": [term("SOH", "Stock on hand", ["Total SOH"])]}
+    fake = FakeLLM(answer)
+
+    def complete_json(system, prompt, schema, **kw):
+        answer.meter = kw["meter"]
+        return fake(system, prompt, schema, **kw)
+    monkeypatch.setattr(g, "complete_json", complete_json)
+    monkeypatch.setattr(g, "enabled", lambda: True)
+    said: list[str] = []
+    result = g.build_glossary(project_map(), "shop", out_dir=tmp_path, say=said.append)
+    cost = result["cost"]
+    assert cost["calls"] == 2 and cost["input_tokens"] == 200 and cost["output_tokens"] == 400
+    assert cost["cost_usd"] == pytest.approx((200 * 0.10 + 400 * 0.50 + 1000 * 0.125 + 1000 * 0.01) / 1e6, abs=1e-6)
+    assert result["estimated_cost_usd"] >= cost["cost_usd"]
+    assert said[-1].startswith("glossary: actual cost $")
+    assert json.loads((tmp_path / "shop_glossary.json").read_text(encoding="utf-8"))["cost"] == cost
+
+
+def test_ordinary_words_need_only_term_and_kind(monkeypatch, tmp_path):
+    result, _, _ = ask(monkeypatch, tmp_path, same_each_run(
+        {"term": "Total", "kind": "ordinary_word"},
+        term("SOH", "Stock on hand", ["Total SOH", "Stock[SOH Qty]", "KPIs", "Stock"], note="x" * 500)))
+    assert result["ordinary_words"] == ["Total"]
+    soh = by_term(result)["SOH"]
+    assert soh["evidence"] == ["Total SOH", "Stock[SOH Qty]", "KPIs"]          # at most 3 names per answer
+    assert soh["notes"] == ["x" * g.NOTE_LIMIT] * 2
 
 
 def test_llm_off_sends_nothing(monkeypatch, tmp_path):

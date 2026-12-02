@@ -1,4 +1,4 @@
-"""Command line: python -m pbi_insights.cli <file.pbix> [--out outputs] [--data] [--incorta]"""
+"""Command line: python -m pbi_insights.cli <file.pbix> [--out outputs] [--data] [--incorta] [--explain-llm]"""
 from __future__ import annotations
 
 import argparse
@@ -6,6 +6,7 @@ import sys
 from pathlib import Path
 
 from .pipeline import STEPS, Options, run
+from .report.workbook import ai_cost_text
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -20,6 +21,9 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--incorta-schema", default="", help="Incorta physical schema name (default: report name)")
     ap.add_argument("--no-incorta-check", action="store_true",
                     help="skip running the Power Query MVs on the rows saved in the .pbix (needs duckdb)")
+    ap.add_argument("--explain-llm", action="store_true",
+                    help="add a business meaning per measure and a Glossary sheet, written by the Claude API "
+                         "(sends the report's names and DAX; needs LLM_PROVIDER=anthropic and ANTHROPIC_API_KEY)")
     ap.add_argument("--quiet", action="store_true")
     args = ap.parse_args(argv)
 
@@ -40,11 +44,17 @@ def main(argv: list[str] | None = None) -> int:
     res = run(path, args.out, Options(read_data=args.data,
                                       view_prefix=args.view_prefix, incorta=args.incorta,
                                       incorta_schema=args.incorta_schema,
-                                      incorta_check=not args.no_incorta_check), progress)
+                                      incorta_check=not args.no_incorta_check,
+                                      explain_llm=args.explain_llm), progress)
     s = res.summary
     print(f"\n{s['tabs']} tabs, {s['data_insights']} data insights, {s['tables']} tables, {s['measures']} measures "
           f"({s['measures_translated']} translated, {s['measures_review']} to review), {s['findings']} findings "
           f"({s['findings_high']} high) in {s['seconds']} s")
+    if s.get("llm"):
+        c = s["llm"]["confidence"]
+        print(f"Business meanings: {s['llm']['measures_explained']} measures ({c['high']} high, {c['medium']} medium, "
+              f"{c['low']} low confidence), {s['llm']['glossary_terms']} glossary terms")
+        print(f"AI cost:  {ai_cost_text(s['llm']['cost'])}")
     for w in res.warnings:
         print(f"WARNING: {w}")
     print(f"Workbook: {res.workbook}\nJSON:     {res.json_path}")

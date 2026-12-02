@@ -126,7 +126,7 @@ def test_request_shape(sdk):
     assert llm.complete_json(SYSTEM, PROMPT, SCHEMA) == {"answer": ANSWER_TEXT}
     assert sdk.clients == [{"api_key": KEY, "max_retries": 0}]
     [req] = sdk.requests
-    assert req["model"] == "claude-sonnet-5-5" and req["max_tokens"] == llm.MAX_TOKENS
+    assert req["model"] == "claude-haiku-5-5" and req["max_tokens"] == llm.MAX_TOKENS
     assert req["system"] == [{"type": "text", "text": SYSTEM, "cache_control": {"type": "ephemeral"}}]
     assert req["messages"] == [{"role": "user", "content": PROMPT}]
     assert req["output_config"] == {"format": {"type": "json_schema", "schema": SCHEMA}}
@@ -155,6 +155,30 @@ def test_disk_cache_key(sdk, monkeypatch, tmp_path):
         assert PROMPT not in text and "SHARED-CONTEXT-MARK" not in text and KEY not in text
     llm.complete_json(SYSTEM, PROMPT, SCHEMA, use_cache=False)
     assert len(sdk.requests) == 6
+
+
+def test_max_tokens_per_call_is_capped(sdk):
+    llm.complete_json(SYSTEM, PROMPT, SCHEMA, max_tokens=4500, use_cache=False)
+    llm.complete_json(SYSTEM, PROMPT, SCHEMA, max_tokens=99_999, use_cache=False)
+    assert [r["max_tokens"] for r in sdk.requests] == [4500, llm.MAX_TOKENS]
+    sdk.outcomes = [response(stop="max_tokens")]
+    with pytest.raises(llm.LLMError, match="max_tokens=4500"):
+        llm.complete_json(SYSTEM, PROMPT, SCHEMA, max_tokens=4500, use_cache=False)
+
+
+def test_meter_counts_billed_calls_and_cache_hits(sdk):
+    from pbi_insights.llm.prices import Meter, call_cost
+    meter = Meter()
+    llm.complete_json(SYSTEM, PROMPT, SCHEMA, meter=meter)                      # billed
+    llm.complete_json(SYSTEM, PROMPT, SCHEMA, meter=meter)                      # from the disk cache: free
+    sdk.outcomes = [response(stop="refusal")]
+    with pytest.raises(llm.LLMRefused):
+        llm.complete_json(SYSTEM, PROMPT + "x", SCHEMA, meter=meter)            # refused, still billed
+    one = call_cost("claude-haiku-5-5", input_tokens=10, output_tokens=5, cache_read=900)
+    assert meter.as_dict() | {"cost_usd": None} == {
+        "calls": 3, "from_cache": 1, "input_tokens": 20, "output_tokens": 10, "cache_write_tokens": 0,
+        "cache_read_tokens": 1800, "cost_usd": None, "models": ["claude-haiku-5-5"]}
+    assert meter.cost_usd == pytest.approx(2 * one)
 
 
 def test_effort_is_sent_and_part_of_the_cache_key(sdk):
@@ -274,7 +298,7 @@ def test_refusal_is_reported_and_no_other_model_is_tried(sdk, tmp_path):
         llm.complete_json(SYSTEM, PROMPT, SCHEMA)
     assert str(refused.value) == "LLM refused (category: cyber)"
     assert isinstance(refused.value, llm.LLMError)                         # callers catching LLMError still work
-    assert len(sdk.requests) == 1 and {r["model"] for r in sdk.requests} == {"claude-sonnet-5-5"}
+    assert len(sdk.requests) == 1 and {r["model"] for r in sdk.requests} == {"claude-haiku-5-5"}
     assert not list((tmp_path / ".llm_cache").glob("*.json"))
     sdk.outcomes = [response(stop="refusal")]
     with pytest.raises(llm.LLMRefused, match="^LLM refused$"):
@@ -326,7 +350,7 @@ def test_real_sdk_builds_the_request(monkeypatch, tmp_path):
     def handler(request):
         seen["headers"], seen["body"], seen["url"] = request.headers, json.loads(request.content), str(request.url)
         return httpx2.Response(200, json={
-            "id": "msg_1", "type": "message", "role": "assistant", "model": "claude-sonnet-5-5",
+            "id": "msg_1", "type": "message", "role": "assistant", "model": "claude-haiku-5-5",
             "content": [{"type": "text", "text": json.dumps({"answer": "ok"})}], "stop_reason": "end_turn",
             "stop_sequence": None, "usage": {"input_tokens": 1, "output_tokens": 1}})
 
@@ -341,6 +365,6 @@ def test_real_sdk_builds_the_request(monkeypatch, tmp_path):
     assert llm.complete_json("context", "question", SCHEMA) == {"answer": "ok"}
     assert "anthropic-beta" not in seen["headers"] and seen["url"].endswith("/v1/messages")
     body = seen["body"]
-    assert "fallbacks" not in body and body["model"] == "claude-sonnet-5-5"
+    assert "fallbacks" not in body and body["model"] == "claude-haiku-5-5"
     assert body["system"][0]["cache_control"] == {"type": "ephemeral"}
     assert body["output_config"]["format"]["schema"] == SCHEMA

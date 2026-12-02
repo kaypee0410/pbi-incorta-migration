@@ -6,6 +6,7 @@
   const CONFIG = JSON.parse($("#app-config").textContent);
   const STEPS = CONFIG.steps;
   const STEP_DATA = STEPS.indexOf("Check data"), STEP_INCORTA = STEPS.indexOf("Plan the Incorta build");
+  const STEP_LLM = STEPS.indexOf("Business meaning");
   const reduceMotion = matchMedia("(prefers-reduced-motion: reduce)").matches;
   const ERROR_HINT = "Check that the file opens in Power BI Desktop, then try again. A report on a live connection " +
                      "has no model inside: export it as a .pbit, or upload the model's own .pbix.";
@@ -65,7 +66,8 @@
     $("#run-title").hidden = false;
     $("#run-summary").hidden = true;
     stepsEl.hidden = false;
-    const opts = { read_data: $("#opt-data").checked, incorta: $("#opt-package").checked };
+    const opts = { read_data: $("#opt-data").checked, incorta: $("#opt-package").checked,
+                   explain_llm: $("#opt-llm").checked };
     renderSteps({ step: 0, status: "queued", options: opts });
     try {
       const res = await fetch("/api/jobs", { method: "POST", body });
@@ -97,7 +99,8 @@
 
   function skipped(i, options) {
     const o = options || {};
-    return (i === STEP_DATA && o.read_data === false) || (i === STEP_INCORTA && o.incorta === false);
+    return (i === STEP_DATA && o.read_data === false) || (i === STEP_INCORTA && o.incorta === false)
+      || (i === STEP_LLM && !o.explain_llm);
   }
 
   function renderSteps(job) {

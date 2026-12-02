@@ -114,17 +114,19 @@ def test_scope_is_the_report_chain_unless_all_measures():
     assert mn.measures_in_scope(project_map(), all_measures=True)[1] == []
 
 
-def test_levels_lowest_first_and_at_most_15_per_batch():
+def test_levels_lowest_first_and_at_most_25_per_batch():
     pm = project_map()
-    extra = [measure(f"Base {i:02d}") for i in range(20)]
+    extra = [measure(f"Base {i:02d}") for i in range(30)]
     pm["measures"] += extra
     pm["measure_order"]["order"] += [{"name": m["name"], "level": 0, "uses": []} for m in extra]
     pm["measures"].append(measure("Loop", uses=["Loop2"]))
     pm["measure_order"]["cycles"] = ["Loop"]
     plan = mn.plan_batches(pm, [m["name"] for m in pm["measures"]])
     assert [b["level"] for b in plan] == [0, 0, 1, 2, None]           # cycles last
-    assert [len(b["measures"]) for b in plan] == [15, 8, 1, 1, 1]       # 3 + 20 = 23 measures at level 0
-    assert all(len(b["measures"]) <= mn.BATCH_SIZE for b in plan)
+    assert [len(b["measures"]) for b in plan] == [25, 8, 1, 1, 1]       # 3 + 30 = 33 measures at level 0
+    assert all(len(b["measures"]) <= mn.BATCH_SIZE == 25 for b in plan)
+    assert [mn.max_tokens_for(b) for b in plan[:2]] == [mn.THINKING_TOKENS + 25 * mn.TOKENS_PER_MEASURE,
+                                                        mn.THINKING_TOKENS + 8 * mn.TOKENS_PER_MEASURE]
 
 
 def test_calls_follow_levels_and_pass_dependency_meanings(monkeypatch, tmp_path):
@@ -137,7 +139,9 @@ def test_calls_follow_levels_and_pass_dependency_meanings(monkeypatch, tmp_path)
     kpi = contexts(fake.calls[2]["prompt"])[0]
     assert kpi["measures_used"] == [{"name": "Combined Stock", "business_meaning": "meaning of Combined Stock"}]
     assert len({c["system"] for c in fake.calls}) == 1                  # one cached system prompt
-    assert all(c["effort"] == "medium" and c["prompt_version"] == "meanings-2" for c in fake.calls)
+    assert all(c["effort"] == "low" and c["prompt_version"] == "meanings-3" for c in fake.calls)
+    assert [c["max_tokens"] for c in fake.calls] == [mn.THINKING_TOKENS + n * mn.TOKENS_PER_MEASURE for n in (2, 1, 1)]
+    assert all(c["meter"] is fake.calls[0]["meter"] for c in fake.calls)     # one meter for the pass
     assert [e["measure"] for e in result["measures"]] == ["GIT Value", "Stock Value", "Combined Stock",
                                                           "Inventory KPI"]
     assert result["out_of_scope"] == ["Orphan"] and result["counts"]["written"] == 4
@@ -170,6 +174,23 @@ def test_system_prompt_has_the_instructions_and_the_glossary():
                       {"term": "ONE", "meanings": ["One run only"]}]}
     assert '"Total"' not in system and "ordinary" not in system.split("Glossary of this report")[1]
     assert schema_problem(mn.SCHEMA) is None
+
+
+def test_fingerprint_follows_the_report_and_the_glossary(monkeypatch, tmp_path):
+    base = mn.fingerprint(project_map(), GLOSSARY)
+    assert mn.fingerprint(project_map(), GLOSSARY) == base and len(base) == 64
+    pm = project_map()
+    pm["pages"][0]["filters"][0]["condition"] = "Region[Area] IN ('South')"   # a filter the measure is shown with
+    assert mn.fingerprint(pm, GLOSSARY) != base
+    pm = project_map()
+    pm["measures"][0]["dax"] += " + 0"
+    assert mn.fingerprint(pm, GLOSSARY) != base
+    lower = json.loads(json.dumps(GLOSSARY))
+    lower["terms"][0]["confidence"] = "low"                                    # the checks read glossary confidence
+    assert mn.fingerprint(project_map(), lower) != base
+    assert mn.fingerprint(project_map(), {**GLOSSARY, "ordinary_words": ["Total"]}) != base
+    result, _, _ = run(monkeypatch, tmp_path)
+    assert result["fingerprint"] == base
 
 
 def test_measure_context_carries_visuals_filters_and_slicers():
@@ -263,8 +284,10 @@ def test_dry_run_makes_no_api_call(monkeypatch, tmp_path):
     monkeypatch.setattr(mn, "enabled", boom)
     said: list[str] = []
     assert mn.build_meanings(project_map(), "shop", dry_run=True, out_dir=tmp_path, say=said.append) is None
-    [line] = said
+    line, cost = said
     assert "4 measures in scope, 1 not" in line and "3 batch(es) over 3 level(s)" in line and "tokens" in line
+    assert cost == (f"meanings: estimated cost at most ${mn.estimate_cost(project_map(), GLOSSARY):.4f} with "
+                    f"claude-haiku-5-5 (limit LLM_MAX_COST_USD $0.10)")
     assert sorted(p.name for p in tmp_path.iterdir()) == ["shop_glossary.json"]
 
 
@@ -273,7 +296,53 @@ def test_missing_glossary(monkeypatch, tmp_path):
     assert result is None and fake.calls == [] and "run tools/build_glossary.py first" in said[0]
     said.clear()
     assert mn.build_meanings(project_map(), "shop", dry_run=True, out_dir=tmp_path, say=said.append) is None
-    assert len(said) == 2 and "measures in scope" in said[1]           # a dry run still reports the size
+    assert len(said) == 3 and "measures in scope" in said[1] and "estimated cost" in said[2]   # still the size
+
+
+# ------------------------------------------------------------------------------------------------ cost
+def test_estimate_and_the_placeholder_glossary():
+    from pbi_insights.llm import prices
+    with_glossary = mn.estimate_cost(project_map(), GLOSSARY)
+    assert with_glossary > 0 and mn.estimate_cost(project_map(), GLOSSARY, model="claude-sonnet-5-5") > 10 * with_glossary
+    placeholder = mn.placeholder_glossary(project_map())
+    assert mn.estimate_cost(project_map(), None) == pytest.approx(mn.estimate_cost(project_map(), placeholder))
+    plan = mn.plan_batches(project_map(), mn.measures_in_scope(project_map())[0])
+    system = len(mn.system_prompt(GLOSSARY))
+    first = (system, len(mn.user_prompt(project_map(), plan[0], {})), mn.max_tokens_for(plan[0]))
+    assert with_glossary > prices.estimate("claude-haiku-5-5", [first])     # more calls, dependency allowance
+
+
+def test_cost_limit_stops_before_any_call(monkeypatch, tmp_path):
+    monkeypatch.setenv("LLM_MAX_COST_USD", "0.000001")
+    result, fake, said = run(monkeypatch, tmp_path)
+    assert result is None and fake.calls == [] and not (tmp_path / "shop_meanings.json").exists()
+    assert "meanings not built" in said[-1] and "nothing was sent" in said[-1]
+
+
+def test_assumptions_are_capped():
+    checked = mn.judge(answer("X", assumptions=["one", "two", "three", "y" * 500]), GLOSSARY, MAP_KEYS)
+    assert checked["assumptions"] == ["one", "two"]
+    checked = mn.judge(answer("X", assumptions=["z" * 500], terms=["EBITDA"]), GLOSSARY, MAP_KEYS)
+    assert checked["assumptions"] == ["z" * mn.ASSUMPTION_CHARS, "'EBITDA' is not in the glossary or the report"]
+
+
+def test_actual_cost_is_stored(monkeypatch, tmp_path):
+    (tmp_path / "shop_glossary.json").write_text(json.dumps(GLOSSARY), encoding="utf-8")
+    fake = FakeLLM()
+
+    def complete_json(system, prompt, schema, **kw):          # each call reports 1,000 in and 300 out
+        kw["meter"].add("claude-haiku-5-5", {"input_tokens": 1000, "output_tokens": 300})
+        return fake(system, prompt, schema, **kw)
+    monkeypatch.setattr(mn, "complete_json", complete_json)
+    monkeypatch.setattr(mn, "enabled", lambda: True)
+    said: list[str] = []
+    result = mn.build_meanings(project_map(), "shop", out_dir=tmp_path, say=said.append)
+    cost = result["cost"]
+    assert (cost["calls"], cost["input_tokens"], cost["output_tokens"]) == (3, 3000, 900)
+    assert cost["cost_usd"] == pytest.approx((3000 * 0.10 + 900 * 0.50) / 1e6, abs=1e-6)
+    assert result["estimated_cost_usd"] == pytest.approx(mn.estimate_cost(project_map(), GLOSSARY), abs=1e-6)
+    assert said[-1].startswith("meanings: actual cost $")
+    assert json.loads((tmp_path / "shop_meanings.json").read_text(encoding="utf-8"))["cost"] == cost
 
 
 def test_llm_off_sends_nothing(monkeypatch, tmp_path):

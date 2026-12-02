@@ -29,6 +29,13 @@
         <span class="help help-block">SQL for each table and MV, a design PDF, a lineage diagram and the build-plan sheets, zipped.</span></span>
       </label>
     </div>
+
+    <div>
+      <label class="check"><input type="checkbox" id="opt-llm" name="explain_llm">
+        <span><strong>Business meaning (AI: sends table, column and measure names and DAX — no data rows)</strong>
+        <span class="help help-block">Writes what each measure means for a business reader and adds a Glossary sheet. Sends the report's names and DAX to the API; needs it to be set up in .env.</span></span>
+      </label>
+    </div>
   </div>
 
   <div class="actions">

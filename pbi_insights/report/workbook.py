@@ -272,6 +272,22 @@ class _Ctx:
 
 
 # ------------------------------------------------------------------------------------------ sheets
+def ai_cost_text(cost: dict) -> str:
+    """'$0.0123 this run (glossary built $0.0040, meanings reused, built for $0.0083) · model ... · estimate ...'"""
+    if not cost:
+        return "not recorded"
+
+    def step(name):
+        s = cost.get(name) or {}
+        if s.get("reused"):
+            when = s.get("cost_when_built_usd")
+            return f"{name} reused" + (f", built for ${when:.4f}" if when is not None else "")
+        return f"{name} built ${s.get('cost_usd') or 0:.4f}"
+    return (f"${cost.get('this_run_usd', 0):.4f} this run ({step('glossary')}, {step('meanings')}) · model "
+            f"{cost.get('model')} · estimate at most ${cost.get('estimated_usd', 0):.4f}, limit "
+            f"${cost.get('limit_usd', 0):.2f}")
+
+
 def _plan_sheet(wb, x: _Ctx):
     d, s = x.d, x.d["summary"]
     ws = wb.create_sheet("Plan")
@@ -317,6 +333,12 @@ def _plan_sheet(wb, x: _Ctx):
         summary.append(("SQL test run", f"{s['sql_test_runs']} of {len(x.runs)} insight queries ran on the data saved in "
                                         f"the PBIX ({s['sql_test_errors']} errors). Results are not yet compared with "
                                         f"Power BI's rendered visuals."))
+    if s.get("llm"):                     # only with --explain-llm: the sheet is unchanged otherwise
+        c = s["llm"]["confidence"]
+        summary.append(("Business meanings", f"{s['llm']['measures_explained']} measures explained ({c['high']} high, "
+                                             f"{c['medium']} medium, {c['low']} low confidence) · "
+                                             f"{s['llm']['glossary_terms']} glossary terms · AI cost: "
+                                             + ai_cost_text(s["llm"].get("cost") or {})))
     summary.append(("Generated", f"{s['generated_at']} · PBI Extraction Insights v{s['version']} in {s['seconds']} s"))
     for k, v in summary:
         r += 1
@@ -506,6 +528,8 @@ def _relationships_sheet(wb, x: _Ctx):
 
 def _measures_sheet(wb, x: _Ctx):
     order = {"Used on report": 0, "Building block": 1, "Not used": 2}
+    explained = {e["measure"]: e for e in ((x.d.get("llm") or {}).get("meanings") or {}).get("measures", [])}
+    llm = bool(x.d.get("llm"))
     rows = []
     for m in sorted(x.d["measures"], key=lambda m: (order[m["scope"]], -len(m["used_directly_in"]), m["id"])):
         tr = m["translation"]
@@ -515,15 +539,44 @@ def _measures_sheet(wb, x: _Ctx):
             dep = x.meas.get(m["depends_on"][0])
             logic = f"Same as [{m['depends_on'][0]}]" + (f": {dep['translation'].explanation}" if dep else "")
         sql = m["sql"]
-        rows.append([m["name"], m["table"], m["scope"], used, m["dax"], logic, sql, m["pattern"], m["complexity"],
+        if llm:                          # Business meaning, How it's calculated, Assumptions, Confidence, Logic steps
+            e = explained.get(m["name"])
+            texts = ([e["business_meaning"] or logic, e["calculation"], "\n".join(e["assumptions"]), e["confidence"]]
+                     if e else [logic, "", "", "-"]) + [logic]
+        else:
+            texts = [logic]
+        rows.append([m["name"], m["table"], m["scope"], used, m["dax"], *texts, sql, m["pattern"], m["complexity"],
                      tr.status, ", ".join(m["depends_on"]) or "-", ", ".join(m["base_columns"]) or "-",
                      m.get("format_string") or "", m["formulas"]["incorta"],
                      "\n".join(m.get("notes") or [])])
+    if llm:
+        _sheet(wb, "Measures", ["Measure", "Table", "Scope", "Used by insights", "DAX", "Business meaning",
+                                "How it's calculated", "Assumptions", "Confidence", "Logic steps",
+                                "Generic SQL (on target views)", "Pattern", "Complexity", "Translation status",
+                                "Depends on measures", "Base columns", "Format string", "Incorta (draft)", "Notes"],
+               rows, [200, 90, 120, 230, 340, 340, 300, 300, 90, 340, 400, 210, 90, 130, 240, 280, 160, 320, 360],
+               wrap={4, 6, 7, 8, 10, 12, 15, 16, 18, 19}, code={5, 11})
+        return
     _sheet(wb, "Measures", ["Measure", "Table", "Scope", "Used by insights", "DAX", "Plain-English logic",
                             "Generic SQL (on target views)", "Pattern", "Complexity", "Translation status",
                             "Depends on measures", "Base columns", "Format string", "Incorta (draft)", "Notes"],
            rows, [200, 90, 120, 230, 340, 340, 400, 210, 90, 130, 240, 280, 160, 320, 360],
            wrap={4, 6, 8, 11, 12, 14, 15}, code={5, 7})
+
+
+def _glossary_sheet(wb, x: _Ctx):
+    """Only with --explain-llm: the glossary terms, confirmed first, then the uncertain ones; no ordinary words."""
+    terms = (x.d["llm"]["glossary"] or {}).get("terms", [])
+    ordered = [t for t in terms if t.get("status") == "confirmed"] + [t for t in terms if t.get("status") != "confirmed"]
+    rows = []
+    for t in ordered:
+        meaning = t.get("meaning") if "meaning" in t else "\n".join(
+            f"{i}) {m}" for i, m in enumerate(t.get("meanings") or [], 1))
+        kinds = ", ".join(dict.fromkeys(k for k in t.get("kinds") or [] if k)) or "-"
+        rows.append([t["term"], meaning or "-", kinds, t.get("status"), t.get("confidence"),
+                     "\n".join(t.get("evidence") or []) or "-"])
+    _sheet(wb, "Glossary", ["Term", "Meaning", "Kind", "Status", "Confidence", "Evidence"],
+           rows, [120, 360, 130, 100, 90, 420], wrap={2, 6})
 
 
 def _build_plan_sheet(wb, x: _Ctx):
@@ -601,8 +654,10 @@ def write_workbook(data: dict, path: str | Path) -> Path:
 
     builders = [("Plan", _plan_sheet), ("Tabs", _tabs_sheet), ("Insights", _insights_sheet),
                 ("Lineage", _lineage_sheet), ("Sources", _sources_sheet), ("Columns", _columns_sheet),
-                ("Relationships", _relationships_sheet), ("Measures", _measures_sheet),
-                ("Build plan", _build_plan_sheet), ("Views", _views_sheet), ("Insight SQL", _insight_sql_sheet)]
+                ("Relationships", _relationships_sheet), ("Measures", _measures_sheet)]
+    if data.get("llm"):
+        builders.append(("Glossary", _glossary_sheet))
+    builders += [("Build plan", _build_plan_sheet), ("Views", _views_sheet), ("Insight SQL", _insight_sql_sheet)]
     if data.get("checks"):
         builders.append(("Data profile", _profile_sheet))
     for label, fn in builders:

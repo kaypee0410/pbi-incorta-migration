@@ -4,7 +4,7 @@ Settings, read from the environment after loading .env (the same .env as the web
   LLM_PROVIDER       anthropic | none. Anything else is an error. Unset means none: the LLM is opt-in, so client
                      metadata never leaves the computer unless someone turns it on. When off, complete_json returns
                      None without importing the SDK, reading the cache or touching the network.
-  LLM_MODEL          the Claude model, default claude-sonnet-5-5.
+  LLM_MODEL          the Claude model, default claude-haiku-5-5.
   ANTHROPIC_API_KEY  the API key (required when the provider is anthropic).
 
 How a call works:
@@ -44,7 +44,7 @@ from typing import Any
 log = logging.getLogger(__name__)
 
 ROOT = Path(__file__).resolve().parents[2]
-DEFAULT_MODEL = "claude-sonnet-5-5"
+DEFAULT_MODEL = "claude-haiku-5-5"
 MAX_TOKENS = 16000                       # non-streaming: keeps the request under the SDK's HTTP timeout
 RETRIES = 2                              # extra attempts after a retryable error
 RETRY_STATUS = frozenset({429, 500, 502, 503, 504, 529})
@@ -201,13 +201,13 @@ def _describe(err: Any) -> str:
     return ", ".join(parts)
 
 
-def _answer(response: Any) -> dict:
+def _answer(response: Any, max_tokens: int = MAX_TOKENS) -> dict:
     stop = getattr(response, "stop_reason", None)
     if stop == "refusal":
         category = getattr(getattr(response, "stop_details", None), "category", None)
         raise LLMRefused(f"LLM refused (category: {category})" if category else "LLM refused")
     if stop == "max_tokens":
-        raise LLMError(f"the answer was cut off at max_tokens={MAX_TOKENS}")
+        raise LLMError(f"the answer was cut off at max_tokens={max_tokens}")
     text = next((b.text for b in response.content if getattr(b, "type", None) == "text"), None)
     if text is None:
         raise LLMError(f"the response has no text block (stop_reason: {stop})")
@@ -221,12 +221,15 @@ def _answer(response: Any) -> dict:
 
 
 def complete_json(system: str, prompt: str, schema: dict, *, prompt_version: str = "1",
-                  use_cache: bool = True, effort: str | None = None) -> dict | None:
+                  use_cache: bool = True, effort: str | None = None, max_tokens: int | None = None,
+                  meter: Any = None) -> dict | None:
     """Ask Claude for a JSON object matching `schema`. Returns None when the LLM is off (LLM_PROVIDER=none).
 
     `system` is the large shared context (prompt-cached), `prompt` the question for this call. `effort` (low,
-    medium, high, xhigh, max; default: the model's own) trades depth for tokens. Raises LLMRefused when the model
-    declines (show it as "LLM refused"), LLMError when the LLM is on but no valid answer comes back."""
+    medium, high, xhigh, max; default: the model's own) trades depth for tokens. `max_tokens` caps the answer
+    (thinking included; at most MAX_TOKENS). `meter` (prices.Meter) is told about every call: the usage of each
+    response, billed even when the answer is then refused or cut off, or a hit of the disk cache. Raises
+    LLMRefused when the model declines (show it as "LLM refused"), LLMError when no valid answer comes back."""
     if not enabled():
         return None                      # off: not even the schema is checked, so a bad LLM caller can't break a run
     problem = schema_problem(schema)
@@ -241,6 +244,8 @@ def complete_json(system: str, prompt: str, schema: dict, *, prompt_version: str
         cached = _cache_read(path)
         if cached is not None:
             log.debug("llm cache hit %s (model %s)", key[:12], model)
+            if meter is not None:
+                meter.hit()
             return cached
     try:
         import anthropic
@@ -251,8 +256,9 @@ def complete_json(system: str, prompt: str, schema: dict, *, prompt_version: str
     output_config: dict = {"format": {"type": "json_schema", "schema": schema}}
     if effort:
         output_config["effort"] = effort
+    limit = min(int(max_tokens), MAX_TOKENS) if max_tokens else MAX_TOKENS
     request = dict(
-        model=model, max_tokens=MAX_TOKENS,
+        model=model, max_tokens=limit,
         system=[{"type": "text", "text": system, "cache_control": {"type": "ephemeral"}}],
         messages=[{"role": "user", "content": prompt}],
         output_config=output_config,
@@ -269,9 +275,11 @@ def complete_json(system: str, prompt: str, schema: dict, *, prompt_version: str
             wait = _retry_wait(err, attempt)
             log.info("llm %s, retry %d/%d in %.1fs (model %s)", _describe(err), attempt + 1, RETRIES, wait, model)
             _sleep(wait)
-    result = _answer(response)
     model_used = getattr(response, "model", None) or model
     usage = getattr(response, "usage", None)
+    if meter is not None and usage is not None:
+        meter.add(model_used, usage)                     # billed whatever the answer turns out to be
+    result = _answer(response, limit)
     log.info("llm call %s (model %s, attempts %d): input %s, cache read %s, cache write %s, output %s tokens",
              key[:12], model_used, attempt + 1, getattr(usage, "input_tokens", "?"),
              getattr(usage, "cache_read_input_tokens", "?"), getattr(usage, "cache_creation_input_tokens", "?"),

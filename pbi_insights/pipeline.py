@@ -26,7 +26,8 @@ log = logging.getLogger(__name__)
 
 SQL_DIALECT = "spark"               # Incorta only: every generated query is Spark SQL
 STEPS = ["Open file", "Read report layout", "Decode semantic model", "Decode Power Query sources",
-         "Translate DAX to SQL", "Plan insights", "Check data","Plan the Incorta build", "Write workbook"]
+         "Translate DAX to SQL", "Plan insights", "Check data","Plan the Incorta build", "Business meaning",
+         "Write workbook"]
 
 PATTERN_NOTES = {
     "Mixed grain (fact + dimension)": "Mixes a fact-table aggregate with a dimension-table aggregate. On one flat "
@@ -50,6 +51,7 @@ class Options:
     incorta: bool = False            # also write the Incorta build package (<slug>_incorta_outputs.zip)
     incorta_schema: str = ""         # physical schema name (default: the report name in capitals)
     incorta_check: bool = True       # run each Power Query MV on the rows saved in the .pbix (DuckDB, local)
+    explain_llm: bool = False        # glossary + business meaning per measure from the Claude API (pbi_insights.llm)
 
 
 @dataclass
@@ -200,7 +202,7 @@ def run(path: str | Path, out_dir: str | Path, options: Options | None = None, p
             say(7, "Planning the Incorta build (rules from the build spec)")
             plan = build_plan(data, schema=options.incorta_schema or None, report_name=stem,
                               check_data=options.incorta_check)
-            say(8, "Writing the Incorta build package")
+            say(7, "Writing the Incorta build package")
             pkg = write_package(plan, data, out, stem=stem)
             plan["files"], plan["build_steps"] = pkg["sql_files"], pkg["build_steps"]
             data["incorta"] = plan
@@ -219,7 +221,27 @@ def run(path: str | Path, out_dir: str | Path, options: Options | None = None, p
             data["summary"].setdefault("warnings", []).append(
                 f"Incorta package not built ({type(ex).__name__}: {ex}). The workbook is complete; "
                 f"send this message to the tool's maintainer.")
-    say(8, "Writing the Excel workbook")
+    if options.explain_llm:
+        say(8, "Writing business meanings (AI)")
+        try:
+            from .llm.explain import explain
+
+            llm = explain(data, path, out, say=lambda msg: say(8, msg))
+            data["llm"] = llm
+            m = llm["meanings"]["counts"]
+            data["summary"]["llm"] = {"glossary_terms": len(llm["glossary"].get("terms", [])),
+                                      "measures_explained": m.get("written", 0),
+                                      "confidence": {c: m.get(c, 0) for c in ("high", "medium", "low")},
+                                      "reused": llm["reused"], "cost": llm["cost"]}
+            data["summary"].setdefault("warnings", []).extend(llm["warnings"])
+        except Exception as ex:  # noqa: BLE001 - the workbook is written as without --explain-llm
+            log.warning("business meanings not added: %s: %s", type(ex).__name__, ex)
+            data.pop("llm", None)
+            data["summary"].pop("llm", None)
+            data["summary"].setdefault("warnings", []).append(
+                f"Business meanings not added ({type(ex).__name__}: {ex}). The workbook is the same as without "
+                f"--explain-llm.")
+    say(9, "Writing the Excel workbook")
     wb_path = out / f"{stem}_migration_inventory.xlsx"
     write_workbook(data, wb_path)
     json_path = out / f"{stem}_inventory.json"

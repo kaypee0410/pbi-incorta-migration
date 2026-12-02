@@ -6,7 +6,7 @@ calculation_terms: the glossary terms and report names the calculation itself de
 context_terms: terms you only know from slicers, filters, visuals or table names, not from the calculation.
 Do not say the measure follows slicers or filters; only mention filters when the measure ignores, removes or overrides them, or adds its own.
 shown_with: the filters on the visuals or pages that show the measure (for example a month filter on one visual), in plain words; never put these in assumptions.
-assumptions: everything you had to assume; leave it empty when nothing was assumed.
+assumptions: at most 2, each one short sentence; leave it empty when nothing was assumed.
 When a measure uses other measures, build on the business_meaning given for them; when one is missing, say so.
 Glossary terms listed as uncertain have more than one possible meaning: when the calculation depends on one, say which meanings are possible.
 Use only the context; say what is unknown instead of guessing.

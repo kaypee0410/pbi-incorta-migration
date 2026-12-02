@@ -41,6 +41,7 @@ explanation in `note`; it may add multi-word phrases with kind "phrase". Then, i
 from __future__ import annotations
 
 import datetime as dt
+import hashlib
 import json
 import os
 import random
@@ -49,33 +50,43 @@ import unicodedata
 from pathlib import Path
 from typing import Any, Callable
 
+from . import prices
 from .client import ROOT, LLMError, complete_json, enabled, model_name
 
 PROMPT_FILE = Path(__file__).parent / "prompts" / "glossary.md"
-PROMPT_VERSION = "glossary-4"
+PROMPT_VERSION = "glossary-5"
 DAX_LIMIT = 1500
 RUNS = 2
-EFFORT = "medium"
+EFFORT = "low"
+MAX_CANDIDATES = 100                     # per batch, so the answer fits in one call's max_tokens
+EVIDENCE_LIMIT = 3                       # names kept per answer (the schema cannot limit array length)
+NOTE_LIMIT = 200                         # characters of a note kept
+THINKING_TOKENS = 2000                   # max_tokens allowance for thinking at low effort, per call
+TOKENS_PER_TERM = 120                    # max_tokens per candidate answered (a full answer; ordinary words are less)
 SIMILAR = 0.5                            # Jaccard similarity of the two runs' meaning words that counts as agreement
 STOP_WORDS = frozenset({"a", "an", "the", "of", "on", "in", "for", "and", "or", "to", "by", "with"})
 KINDS = ("abbreviation", "code", "domain_term", "technical", "ordinary_word", "phrase")
 LEVELS = ("low", "medium", "high")
 PLACE_LABELS = ("table", "column", "measure", "page", "visual", "source", "folder", "role")
-SCHEMA = {
+SCHEMA = {                               # an ordinary word is only {term, kind}; every other answer has all fields
     "type": "object",
-    "properties": {"terms": {"type": "array", "items": {
-        "type": "object",
-        "properties": {
-            "term": {"type": "string"},
-            "kind": {"type": "string", "enum": list(KINDS)},
-            "meaning": {"type": "string"},
-            "note": {"type": "string"},
-            "evidence": {"type": "array", "items": {"type": "string"}},
-            "confidence": {"type": "string", "enum": ["high", "medium", "low"]},
-        },
-        "required": ["term", "kind", "meaning", "note", "evidence", "confidence"],
-        "additionalProperties": False,
-    }}},
+    "properties": {"terms": {"type": "array", "items": {"anyOf": [
+        {"type": "object",
+         "properties": {"term": {"type": "string"}, "kind": {"type": "string", "enum": ["ordinary_word"]}},
+         "required": ["term", "kind"],
+         "additionalProperties": False},
+        {"type": "object",
+         "properties": {
+             "term": {"type": "string"},
+             "kind": {"type": "string", "enum": [k for k in KINDS if k != "ordinary_word"]},
+             "meaning": {"type": "string"},
+             "note": {"type": "string"},
+             "evidence": {"type": "array", "items": {"type": "string"}},
+             "confidence": {"type": "string", "enum": ["high", "medium", "low"]},
+         },
+         "required": ["term", "kind", "meaning", "note", "evidence", "confidence"],
+         "additionalProperties": False},
+    ]}}},
     "required": ["terms"],
     "additionalProperties": False,
 }
@@ -254,7 +265,8 @@ def glossary_view(project_map: dict, max_chars: int = 200_000, all_candidates: b
             extra = len(_dumps(cand)) + 1
             return extra + sum(len(_dumps(entry)) + 1 for place, _, entry in needed if place not in batch["seen"])
 
-        if current is not None and current["candidates"] and current["size"] + cost(current) > max_chars:
+        if current is not None and current["candidates"] and (current["size"] + cost(current) > max_chars
+                                                              or len(current["candidates"]) >= MAX_CANDIDATES):
             batches.append(current)
             current = None
         if current is None:
@@ -342,7 +354,8 @@ def judge(term: str, runs: list[dict], known: dict[str, str], places: list[str] 
     """One glossary entry from the answers of the runs that returned this term (one per run). `known` maps
     name_key(name) to the map's own spelling."""
     meanings = [str(a.get("meaning") or "").strip() for a in runs]
-    cited = list(dict.fromkeys(str(e).strip() for a in runs for e in a.get("evidence") or [] if str(e).strip()))
+    cited = list(dict.fromkeys(str(e).strip() for a in runs
+                               for e in (a.get("evidence") or [])[:EVIDENCE_LIMIT] if str(e).strip()))
     found = list(dict.fromkeys(known[name_key(e)] for e in cited if name_key(e) in known))
     missing = [e for e in cited if name_key(e) not in known]
     if len(runs) < RUNS:
@@ -361,7 +374,7 @@ def judge(term: str, runs: list[dict], known: dict[str, str], places: list[str] 
     confidence = min([evidence_level, *model_levels], key=LEVELS.index)
     if status == "single_run":
         confidence = min(confidence, "medium", key=LEVELS.index)
-    notes = [str(a.get("note") or "").strip() for a in runs]
+    notes = [str(a.get("note") or "").strip()[:NOTE_LIMIT] for a in runs]
     entry.update({
         "agreement": round(similarity(meanings[0], meanings[1]), 2) if len(meanings) == RUNS else None,
         "notes": [n for n in notes if n],
@@ -372,6 +385,18 @@ def judge(term: str, runs: list[dict], known: dict[str, str], places: list[str] 
     return entry
 
 
+def sha256(obj: Any) -> str:
+    return hashlib.sha256(json.dumps(obj, ensure_ascii=False, sort_keys=True, default=str).encode("utf-8")).hexdigest()
+
+
+def fingerprint(project_map: dict, max_chars: int = 200_000, all_candidates: bool = False) -> str:
+    """Hash of the project-map content this pass uses: the view it sends (candidates and their places, measures,
+    columns, tables, pages, visual titles) and the names evidence is checked against. Equal fingerprints mean a
+    saved glossary still describes the report."""
+    return sha256({"view": glossary_view(project_map, max_chars, all_candidates),
+                   "known": sorted(known_names(project_map))})
+
+
 # ------------------------------------------------------------------------------------------------ the pass
 def _order(terms: list[str], stem: str, batch: int, run: int) -> list[str]:
     order = list(terms)
@@ -379,22 +404,58 @@ def _order(terms: list[str], stem: str, batch: int, run: int) -> list[str]:
     return order
 
 
+def max_tokens_for(batch: dict) -> int:
+    """max_tokens of one call: an allowance for thinking plus a full answer per candidate."""
+    return THINKING_TOKENS + TOKENS_PER_TERM * len(batch["candidates"])
+
+
+def _calls(project_map: dict, max_chars: int = 200_000, all_candidates: bool = False) -> list[tuple[int, int, int]]:
+    """(system characters, user prompt characters, max_tokens) of every call the pass would make."""
+    instruction = PROMPT_FILE.read_text(encoding="utf-8").strip()
+    calls = []
+    for view in glossary_view(project_map, max_chars, all_candidates):
+        user = len(f"{instruction}\n\nCandidates (in this order):\n") + len(_dumps([c["term"] for c in view["candidates"]]))
+        calls += [(len(_dumps(view)), user, max_tokens_for(view))] * RUNS
+    return calls
+
+
+def estimate_cost(project_map: dict, max_chars: int = 200_000, all_candidates: bool = False,
+                  model: str | None = None) -> float:
+    """Upper bound in USD of the pass (prices.estimate). Raises prices.PriceError for a model without a price."""
+    return prices.estimate(model or model_name(), _calls(project_map, max_chars, all_candidates))
+
+
 def build_glossary(project_map: dict, stem: str, dry_run: bool = False, *, max_chars: int = 200_000,
                    all_candidates: bool = False, out_dir: Path | None = None,
                    say: Callable[[str], None] = print) -> dict | None:
-    """Ask for the glossary and write <out_dir>/<stem>_glossary.json. dry_run prints the size only, without the
-    API. Returns the glossary, or None for a dry run or when the LLM is off."""
+    """Ask for the glossary and write <out_dir>/<stem>_glossary.json. dry_run prints the size and the estimated
+    cost only, without the API. A real run stops before the first call when the estimate is over
+    LLM_MAX_COST_USD. Returns the glossary, or None for a dry run, when the LLM is off or when the cost guard
+    stops it."""
     sent, not_sent = select_candidates(project_map, all_candidates)
     batches = glossary_view(project_map, max_chars, all_candidates)
     chars = sum(len(_dumps(b)) for b in batches)
     say(f"glossary view: {chars:,} characters, about {chars // 4:,} tokens, {len(batches)} batch(es), "
         f"{len(sent)} candidates sent, {len(not_sent)} not sent (not used in the report), {RUNS} runs per batch")
+    model = model_name()
+    try:
+        estimated = estimate_cost(project_map, max_chars, all_candidates, model)
+    except prices.PriceError as err:
+        say(f"cost: {err}")
+        return None
+    say(f"glossary: estimated cost at most ${estimated:.4f} with {model} "
+        f"(limit LLM_MAX_COST_USD ${prices.max_cost():.2f})")
     if dry_run:
         return None
     if not enabled():
         say("the LLM is off (LLM_PROVIDER=none): nothing was sent")
         return None
+    if estimated > prices.max_cost():
+        say(f"glossary not built: the estimated cost ${estimated:.4f} is over LLM_MAX_COST_USD "
+            f"${prices.max_cost():.2f}; nothing was sent")
+        return None
 
+    meter = prices.Meter()
     instruction = PROMPT_FILE.read_text(encoding="utf-8").strip()
     known = {name_key(n): n for n in sorted(known_names(project_map))}
     used = {c["term"].casefold(): c["used_in_report"] for c in sent}
@@ -409,7 +470,8 @@ def build_glossary(project_map: dict, stem: str, dry_run: bool = False, *, max_c
             order = _order([c["term"] for c in view["candidates"]], stem, b, run)
             prompt = f"{instruction}\n\nCandidates (in this order):\n{_dumps(order)}"
             try:
-                result = complete_json(system, prompt, SCHEMA, prompt_version=PROMPT_VERSION, effort=EFFORT)
+                result = complete_json(system, prompt, SCHEMA, prompt_version=PROMPT_VERSION, effort=EFFORT,
+                                       max_tokens=max_tokens_for(view), meter=meter)
             except LLMError as err:                 # LLMRefused included: recorded, the other runs go on
                 errors.append({"batch": b, "run": run, "error": str(err)})
                 say(f"batch {b}, run {run}: {err}")
@@ -449,7 +511,9 @@ def build_glossary(project_map: dict, stem: str, dry_run: bool = False, *, max_c
     answered = set(answers)
     glossary = {
         "file": stem, "generated_at": dt.datetime.now().strftime("%Y-%m-%d %H:%M"), "model": model_name(),
-        "prompt_version": PROMPT_VERSION, "effort": EFFORT, "runs": RUNS, "batches": len(batches),
+        "prompt_version": PROMPT_VERSION, "fingerprint": fingerprint(project_map, max_chars, all_candidates),
+        "effort": EFFORT, "runs": RUNS, "batches": len(batches),
+        "estimated_cost_usd": round(estimated, 6), "cost": meter.as_dict(),
         "counts": {**{s: sum(1 for t in terms if t["status"] == s) for s in statuses},
                    "ordinary_words": len(ordinary), "phrases_kept": len(kept_phrases),
                    "phrases_dropped": len(dropped_phrases), "sent": len(sent), "not_sent": len(not_sent)},
@@ -470,4 +534,5 @@ def build_glossary(project_map: dict, stem: str, dry_run: bool = False, *, max_c
         f"{c['single_run']} single run, {c['ordinary_words']} ordinary words, {c['phrases_kept']} phrases, "
         f"{len(glossary['not_returned'])} not returned, {c['not_sent']} not sent"
         + (f", {len(errors)} failed runs" if errors else ""))
+    say(f"glossary: {meter.line()}")
     return glossary

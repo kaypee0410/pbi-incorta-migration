@@ -37,12 +37,19 @@ import os
 from pathlib import Path
 from typing import Any, Callable
 
+from . import prices
 from .client import ROOT, LLMError, complete_json, enabled, model_name
-from .glossary import EFFORT, LEVELS, _dumps, _filters, known_names, name_key, report_measures
+from .glossary import (EFFORT, LEVELS, THINKING_TOKENS, _dumps, _filters, known_names, name_key, report_measures,
+                       select_candidates, sha256)
 
 PROMPT_FILE = Path(__file__).parent / "prompts" / "meanings.md"
-PROMPT_VERSION = "meanings-2"
-BATCH_SIZE = 15
+PROMPT_VERSION = "meanings-3"
+BATCH_SIZE = 25
+ASSUMPTION_LIMIT = 2                     # assumptions kept per measure from the model (the schema cannot limit arrays)
+ASSUMPTION_CHARS = 200                   # characters kept per assumption
+TOKENS_PER_MEASURE = 250                 # max_tokens per measure answered, on top of THINKING_TOKENS
+DEPENDENCY_CHARS = 300                   # estimate: characters of one dependency meaning added to a prompt
+PLACEHOLDER_MEANING = 60                 # estimate without a glossary yet: characters per term meaning
 SCHEMA = {
     "type": "object",
     "properties": {"measures": {"type": "array", "items": {
@@ -187,7 +194,7 @@ def judge(answer: dict, glossary: dict, map_keys: set[str]) -> dict:
     uncertain = [t["term"] for t in in_calc if t.get("status") != "confirmed"]
     if uncertain:
         confidence = min(confidence, "medium", key=LEVELS.index)
-    assumptions = _strings(answer.get("assumptions"))
+    assumptions = [a[:ASSUMPTION_CHARS] for a in _strings(answer.get("assumptions"))[:ASSUMPTION_LIMIT]]
     assumptions += [f"'{t}' is not in the glossary or the report" for t in unknown]
     return {
         "business_meaning": str(answer.get("business_meaning") or "").strip(),
@@ -202,11 +209,53 @@ def judge(answer: dict, glossary: dict, map_keys: set[str]) -> dict:
     }
 
 
+def fingerprint(project_map: dict, glossary: dict, all_measures: bool = False) -> str:
+    """Hash of what this pass uses: the measures in scope and their batches, each measure's context (without the
+    dependency meanings, which follow from the rest), the system prompt with the glossary, the glossary terms'
+    status and confidence and its ordinary words (the checks), and the map's names. A changed report or glossary
+    gives another fingerprint."""
+    in_scope, _ = measures_in_scope(project_map, all_measures)
+    return sha256({
+        "plan": plan_batches(project_map, in_scope),
+        "measures": [measure_context(project_map, n, {}) for n in in_scope],
+        "system": system_prompt(glossary),
+        "glossary": [(t.get("term"), t.get("status"), t.get("confidence")) for t in glossary.get("terms", [])],
+        "ordinary_words": sorted(str(w) for w in glossary.get("ordinary_words", [])),
+        "known": sorted(known_names(project_map)),
+    })
+
+
+# ------------------------------------------------------------------------------------------------ cost
+def max_tokens_for(batch: dict) -> int:
+    """max_tokens of one call: an allowance for thinking plus a full answer per measure."""
+    return THINKING_TOKENS + TOKENS_PER_MEASURE * len(batch["measures"])
+
+
+def placeholder_glossary(project_map: dict) -> dict:
+    """For an estimate before the glossary exists: every candidate the glossary pass sends, as a confirmed term with
+    a meaning of PLACEHOLDER_MEANING characters (the largest system prompt the real glossary can give, roughly)."""
+    sent, _ = select_candidates(project_map)
+    return {"terms": [{"term": c["term"], "status": "confirmed", "meaning": "x" * PLACEHOLDER_MEANING} for c in sent]}
+
+
+def estimate_cost(project_map: dict, glossary: dict | None = None, all_measures: bool = False,
+                  model: str | None = None) -> float:
+    """Upper bound in USD of the pass (prices.estimate); glossary None = not built yet (placeholder_glossary).
+    Each prompt also gets DEPENDENCY_CHARS per measure it uses, for the meanings written before it."""
+    in_scope, _ = measures_in_scope(project_map, all_measures)
+    system = len(system_prompt(glossary if glossary is not None else placeholder_glossary(project_map)))
+    uses = {m["name"]: len(m.get("measures_used") or []) for m in project_map.get("measures", [])}
+    calls = [(system, len(user_prompt(project_map, b, {})) + DEPENDENCY_CHARS * sum(uses.get(n, 0) for n in b["measures"]),
+              max_tokens_for(b)) for b in plan_batches(project_map, in_scope)]
+    return prices.estimate(model or model_name(), calls)
+
+
 # ------------------------------------------------------------------------------------------------ the pass
 def build_meanings(project_map: dict, stem: str, dry_run: bool = False, *, all_measures: bool = False,
                    out_dir: Path | None = None, say: Callable[[str], None] = print) -> dict | None:
-    """Write <out_dir>/<stem>_meanings.json. dry_run prints the scope and size only, without the API. Returns the
-    result, or None for a dry run, when the glossary is missing or when the LLM is off."""
+    """Write <out_dir>/<stem>_meanings.json. dry_run prints the scope, the size and the estimated cost only, without
+    the API. A real run stops before the first call when the estimate is over LLM_MAX_COST_USD. Returns the result,
+    or None for a dry run, when the glossary is missing, when the LLM is off or when the cost guard stops it."""
     out = _out_dir(out_dir)
     in_scope, out_scope = measures_in_scope(project_map, all_measures)
     plan = plan_batches(project_map, in_scope)
@@ -222,12 +271,25 @@ def build_meanings(project_map: dict, stem: str, dry_run: bool = False, *, all_m
     say(f"meanings: {len(in_scope)} measures in scope, {len(out_scope)} not; {len(plan)} batch(es) over {levels} "
         f"level(s); system prompt {len(system):,} characters (cached after the first call); about "
         f"{(len(system) * len(plan) + user_chars) // 4:,} tokens of input in total, before dependency meanings")
+    model = model_name()
+    try:
+        estimated = estimate_cost(project_map, glossary or None, all_measures, model)
+    except prices.PriceError as err:
+        say(f"cost: {err}")
+        return None
+    say(f"meanings: estimated cost at most ${estimated:.4f} with {model} "
+        f"(limit LLM_MAX_COST_USD ${prices.max_cost():.2f})")
     if dry_run:
         return None
     if not enabled():
         say("the LLM is off (LLM_PROVIDER=none): nothing was sent")
         return None
+    if estimated > prices.max_cost():
+        say(f"meanings not built: the estimated cost ${estimated:.4f} is over LLM_MAX_COST_USD "
+            f"${prices.max_cost():.2f}; nothing was sent")
+        return None
 
+    meter = prices.Meter()
     map_keys = {name_key(n) for n in known_names(project_map)}
     meanings: dict[str, str | None] = {}
     results: dict[str, dict] = {}
@@ -236,7 +298,8 @@ def build_meanings(project_map: dict, stem: str, dry_run: bool = False, *, all_m
     for i, batch in enumerate(plan, 1):
         prompt = user_prompt(project_map, batch, meanings)
         try:
-            result = complete_json(system, prompt, SCHEMA, prompt_version=PROMPT_VERSION, effort=EFFORT)
+            result = complete_json(system, prompt, SCHEMA, prompt_version=PROMPT_VERSION, effort=EFFORT,
+                                   max_tokens=max_tokens_for(batch), meter=meter)
         except LLMError as err:                     # LLMRefused included: recorded, the other batches go on
             errors.append({"batch": i, "measures": batch["measures"], "error": str(err)})
             say(f"batch {i}: {err}")
@@ -260,7 +323,9 @@ def build_meanings(project_map: dict, stem: str, dry_run: bool = False, *, all_m
     entries = [{"measure": n, "table": tables.get(n), **results[n]} for n in ordered if n in results]
     meanings_out = {
         "file": stem, "generated_at": dt.datetime.now().strftime("%Y-%m-%d %H:%M"), "model": model_name(),
-        "prompt_version": PROMPT_VERSION, "effort": EFFORT, "glossary_prompt_version": glossary.get("prompt_version"),
+        "prompt_version": PROMPT_VERSION, "fingerprint": fingerprint(project_map, glossary, all_measures),
+        "effort": EFFORT, "glossary_prompt_version": glossary.get("prompt_version"),
+        "estimated_cost_usd": round(estimated, 6), "cost": meter.as_dict(),
         "counts": {"in_scope": len(in_scope), "out_of_scope": len(out_scope), "batches": len(plan),
                    "written": len(entries), "not_returned": len(ordered) - len(entries),
                    **{c: sum(1 for e in entries if e["confidence"] == c) for c in reversed(LEVELS)}},
@@ -276,4 +341,5 @@ def build_meanings(project_map: dict, stem: str, dry_run: bool = False, *, all_m
     c = meanings_out["counts"]
     say(f"{dest}: {c['written']} measures written ({c['high']} high, {c['medium']} medium, {c['low']} low "
         f"confidence), {c['not_returned']} not returned" + (f", {len(errors)} failed batches" if errors else ""))
+    say(f"meanings: {meter.line()}")
     return meanings_out

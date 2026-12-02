@@ -107,6 +107,16 @@ def sqlite_with_data() -> sqlite3.Connection:
     return con
 
 
+@pytest.fixture(autouse=True)
+def _no_developer_env(monkeypatch):
+    """No test reads the developer's .env: it may turn the LLM on with a real key and another model. app.py and
+    cli.py call load_dotenv(), which would copy .env into os.environ for every later test; here it does nothing, and
+    the LLM settings start unset (tests that need them set them)."""
+    monkeypatch.setattr("dotenv.load_dotenv", lambda *a, **k: False)
+    for name in ("LLM_PROVIDER", "LLM_MODEL", "LLM_MAX_COST_USD", "ANTHROPIC_API_KEY"):
+        monkeypatch.delenv(name, raising=False)
+
+
 @pytest.fixture()
 def pbit(tmp_path) -> Path:
     return write_pbit(tmp_path / "synthetic.pbit")

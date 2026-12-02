@@ -36,8 +36,23 @@ python -m pbi_insights samples\Retail.pbix --out outputs --data --incorta
 | `--incorta` | Also writes the Incorta build package (below) and adds its sheets to the workbook |
 | `--incorta-schema` | Incorta physical schema name (default: the report name in capitals) |
 | `--no-incorta-check` | Skip running the Power Query MVs on the rows saved in the .pbix |
+| `--explain-llm` | Adds a business meaning per measure and a Glossary sheet, written by the Claude API (below) |
 
 Each run writes `<name>_migration_inventory.xlsx` and `<name>_inventory.json` (everything, machine-readable).
+
+### Business meanings (`--explain-llm`, off by default)
+
+With `--explain-llm` (or **Business meaning (AI: …)** on the page) the run sends the report's metadata
+(names, DAX, filter conditions; never data rows) to the Claude API. It needs `LLM_PROVIDER=anthropic` and
+`ANTHROPIC_API_KEY` in `.env`. It builds a glossary of the report's abbreviations and codes
+(`<name>_glossary.json`), then a business meaning per measure (`<name>_meanings.json`), reusing each file when
+its prompt version is current and its fingerprint (a hash of the report content the step uses) matches the report.
+The default model is `claude-haiku-5-5` (`LLM_MODEL`). Before sending, the run estimates the cost (an upper bound,
+from the price table in `pbi_insights/llm/prices.py`) and stops if it is over `LLM_MAX_COST_USD` (default $0.10 per
+report); the real cost, from the API's usage numbers, is printed, stored in both files and shown on the Plan sheet.
+`tools/build_glossary.py --dry-run` and `tools/build_meanings.py --dry-run` print the estimate without sending. The Measures sheet then shows Business meaning, How it's calculated, Assumptions
+and Confidence, with the rule-based text moved to Logic steps; a Glossary sheet follows it. When the LLM is off or
+a step fails, the workbook is the same as without the option and the summary says why.
 
 ## Incorta build package
 
@@ -100,7 +115,8 @@ insights and slicers as dashboard filters.
 | Sources | Each table: role, rows, connector, server, database, source objects, business rules in the native SQL, Power Query steps, M code |
 | Columns | Every column: where it is used, type, database source, target column, DAX and SQL for calculated columns |
 | Relationships | Cardinality, filter direction, the target `LEFT JOIN`, notes (type mismatches, bidirectional, inactive) |
-| Measures | DAX, plain-English logic, generic SQL, pattern, complexity, dependencies, draft Incorta formula |
+| Measures | DAX, plain-English logic, generic SQL, pattern, complexity, dependencies, draft Incorta formula. With `--explain-llm`: business meaning, how it's calculated, assumptions, confidence, and the rule-based text as logic steps |
+| Glossary | With `--explain-llm`: each abbreviation, code or domain term with its meaning, kind, status, confidence and the names that show it |
 | Build Plan | Per insight: approach, grain, dataset, measure logic, filters, sort, how to build it in each tool |
 | Target Views | One `CREATE VIEW` per table: native SQL + Power Query renames/types + calculated columns as SQL |
 | Insight SQL | One reference query per insight (Spark SQL) and, with `--data`, whether it ran and how many rows it returned |
