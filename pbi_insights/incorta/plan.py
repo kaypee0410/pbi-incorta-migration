@@ -36,7 +36,13 @@ TYPE_MAP = {"text": "string", "whole number": "long", "int64": "long", "decimal 
             "date": "date", "time": "string", "true/false": "boolean", "boolean": "boolean", "binary": "binary"}
 M_TYPE = {"type date": "date", "type datetime": "timestamp", "type datetimezone": "timestamp", "type text": "string",
           "type number": "double", "int64.type": "long", "type logical": "boolean", "currency.type": "double",
-          "percentage.type": "double", "type time": "string"}
+          "percentage.type": "double", "type time": "string", "number.type": "double", "decimal.type": "double",
+          "double.type": "double", "single.type": "double", "int32.type": "long", "int16.type": "long",
+          "int8.type": "long", "text.type": "string", "date.type": "date", "datetime.type": "timestamp",
+          "datetimezone.type": "timestamp", "logical.type": "boolean"}
+# Incorta / Spark type of each Power Query type (Decimal number -> DOUBLE, Whole number -> BIGINT, ...)
+SPARK_TYPE = {"double": "DOUBLE", "long": "BIGINT", "date": "DATE", "string": "STRING", "timestamp": "TIMESTAMP",
+              "boolean": "BOOLEAN"}
 VISUAL_MAP = {
     "card": "KPI", "cardVisual": "KPI", "multiRowCard": "KPI (one per measure)", "kpi": "KPI", "gauge": "Gauge",
     "clusteredBarChart": "Bar chart", "stackedBarChart": "Stacked bar chart",
@@ -165,6 +171,32 @@ class IncortaPlanner:
             if str(name).lower() in (c.lower(), str(col.get("source_column") or "").lower()):
                 return M_TYPE.get(str(mt).lower().strip(), TYPE_MAP.get(str(col.get("data_type", "")).lower(), "string"))
         return TYPE_MAP.get(str(col.get("data_type", "")).lower(), "string")
+
+    def changed_types(self, t: str) -> dict:
+        """Model column -> Spark type, from the query's Changed Type (Table.TransformColumnTypes) steps; a later step
+        wins. Calculated columns and `type any` are left out."""
+        out = {}
+        src = self.sources.get(t, {}).get("m") or {}
+        for name, mt in src.get("types") or []:
+            typ = M_TYPE.get(str(mt).lower().strip())
+            col = next((c for (tt, c), col in self.cols.items() if tt == t and str(name).lower()
+                        in (c.lower(), str(col.get("source_column") or "").lower())), None)
+            if typ and col and not self.is_calc(t, col):
+                out[col] = SPARK_TYPE[typ]
+        return out
+
+    def _type_note(self, name: str, row: dict):
+        """Source Map note: the Changed Type casts and where they are applied."""
+        casts = self.changed_types(name)
+        if not casts:
+            return
+        listed = ", ".join(f"{self.names.column(name, c)} -> {t}" for c, t in casts.items())
+        if row.get("pq_mv"):
+            row["notes"].append(f"Changed Type casts, in MV {row['pq_mv']}: {listed}")
+        else:
+            row["notes"].append(f"Changed Type types: {listed}. Set them as the column types of the physical table "
+                                f"(its dataset SQL runs in the source database's own SQL); an MV over the table casts "
+                                f"them in Spark SQL")
 
     def add_used(self, t: str, c: str, why: str):
         if (t, c) in self.cols:
@@ -580,6 +612,7 @@ class IncortaPlanner:
                     row["source_type"] = (f"ODBC DSN {src0.target}" if src0.kind == "odbc" else
                                           f"{src0.connector} ({src0.target}" + (f" / {src0.database})" if src0.database else ")"))
                     row["dataset_sql"] = row["dataset_sql"] or src0.native_sql.strip()
+            self._type_note(name, row)
             rows[name] = row
         # keys: the one side of each join (or the composite key)
         for j in self.joins:
@@ -749,8 +782,22 @@ class IncortaPlanner:
         source_cols = [c for (t, c) in self.cols if t == name and not self.is_calc(t, c) and (t, c) in self.used]
         label = (f"Incorta table {self.names.object_raw(name)} loaded from {row['file']}" if row.get("file")
                  else f"Incorta table {self.names.object_raw(name)}")
+        casts = {c: t for c, t in self.changed_types(name).items() if c in source_cols}
+        read = {r[1] for c in calc for r in map(parse_ref, self.translator.calc_column(name, c).column_refs)
+                if r and r[0] == name}
+        by_model = []
+        for c in source_cols:              # a numeric or date column the calculated columns read is always cast
+            t = SPARK_TYPE.get(self.ctype(name, c))
+            if c in read and c not in casts and t in ("DOUBLE", "BIGINT", "DATE", "TIMESTAMP"):
+                casts[c] = t
+                by_model.append(c)
         sp = sparksql.table_mv_sql(name, source_cols, calc, deps, self.translator, self.names, label,
-                                   types={c: self.ctype(name, c) for c in source_cols})
+                                   types={c: self.ctype(name, c) for c in source_cols}, casts=casts)
+        if casts:
+            listed = ", ".join(f"{self.names.column(name, c)} -> {t}" for c, t in casts.items())
+            row["notes"].append(f"casts in MV {mv_name}: {listed}"
+                                + (f" ({', '.join(by_model)} by the model type: no Changed Type step)" if by_model
+                                   else " (Changed Type steps)"))
         row["mv"] = mv_name
         row["notes"].append(f"insights and joins read {mv_name}, which adds the {len(calc)} calculated columns")
         did = self.decision(
@@ -1389,10 +1436,19 @@ class IncortaPlanner:
         for mv in self.mvs:
             for r in mv.get("reviews") or []:
                 self.check(f"MV {mv['name']}", r, "SQL may not match Power BI", "review the marked lines")
-        if any(t.get("file") for t in self.table_rows.values() if t["include"]):
+        files = [n for n, t in self.table_rows.items() if t["include"] and t.get("file")]
+        if files:
+            typed = [n for n in files if any(x.startswith("Changed Type types:") for x in self.table_rows[n]["notes"])]
             self.check("Data files", "column names: the plan uses Incorta-safe names (spaces become _). Incorta may "
-                       "keep the CSV header names", "formulas and MV SQL fail if the names differ",
-                       "after uploading the files, compare the column names with the Source Map and adjust", "Low")
+                       "keep the CSV header names" + (
+                           "; column types: Incorta reads the files' columns as it infers them, Power BI sets them in "
+                           f"Changed Type steps ({', '.join(typed)})" if typed else ""),
+                       "formulas and MV SQL fail if the names differ" + (
+                           "; sums, comparisons and joins differ if a number or date stays text" if typed else ""),
+                       "after uploading the files, compare the column names with the Source Map and adjust" + (
+                           "; after uploading the files, set the column types on the Incorta table as listed in the "
+                           "Source Map notes (Decimal number -> Double, Whole number -> Long, Date -> Date)"
+                           if typed else ""), "Medium" if typed else "Low")
         for name, row in self.table_rows.items():
             if row["include"] and row["load_filter"]:
                 self.check(f"{name} load filter", "Power Query keeps rows where the filter is true; Incorta's load "
