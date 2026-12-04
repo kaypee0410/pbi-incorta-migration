@@ -22,7 +22,8 @@ from ..analyze.dax_parser import walk as dax_walk
 from ..analyze.dax_translate import SQL_GAP_PREFIXES, ModelIndex, Translator
 from ..analyze.formulas import ToolFormula, _Unsupported
 from ..analyze.graph import RelGraph
-from ..analyze.ir import Agg, Bin, Col, CorrAgg, Fn, Lit, Lookup, Rank, Review, Star, TimeShift, Total, aggs_in, walk
+from ..analyze.ir import (Agg, Bin, Col, CorrAgg, Fn, Lit, Lookup, Rank, Review, Star, TimeShift, Total, aggs_in,
+                          conjuncts, transform, walk)
 from ..extract.mquery import split_top_level
 from . import sparksql
 
@@ -104,9 +105,10 @@ def pm_suffix(n: int, part: str) -> str:
 
 def pm_sql(source: str, columns: list[str], date: str, summed: list[str], shifts: list[tuple], dialect: str = "spark",
            date_type: str = "date") -> str:
-    """The prior-period MV: the current rows (each <col>_<suffix> = 0, pm_row = 0) UNION ALL, for each shift
-    (n, part), the rows with the date moved forward by the offset (the summed columns 0, <col>_<suffix> = the
-    column, pm_row = k). A dashboard filter on the month then selects the previous month's rows as <col>_PM."""
+    """The prior-period MV: the current rows (Row_Type = 'current', each <col>_<suffix> = 0) UNION ALL, for each
+    shift (n, part), a copy of the rows with the date moved forward by the offset (Row_Type = 'prior_copy', the
+    summed columns 0, <col>_<suffix> = the column). A dashboard filter on the month then selects the previous
+    month's rows as <col>_PM; sums need no filter, counts keep Row_Type = 'current'."""
     def moved(k):
         months = shifts[k][0] * PM_MONTHS[shifts[k][1]]
         if dialect == "duckdb":
@@ -125,48 +127,51 @@ def pm_sql(source: str, columns: list[str], date: str, summed: list[str], shifts
                 sel.append(f"0 AS {c}")
             else:
                 sel.append(c)
-        for j, s in enumerate(sfx):
-            sel += [f"{c} AS {c}_{s}" if j == k else f"0 AS {c}_{s}" for c in summed]
-        sel.append(f"{k + 1} AS pm_row")
-        what = "current rows" if k < 0 else f"rows moved forward {shifts[k][0]} {shifts[k][1].lower()}(s)"
+        for j, sf in enumerate(sfx):
+            sel += [f"{c} AS {c}_{sf}" if j == k else f"0 AS {c}_{sf}" for c in summed]
+        sel.append("'current' AS Row_Type" if k < 0 else "'prior_copy' AS Row_Type")
+        what = "current rows" if k < 0 else f"copies moved forward {shifts[k][0]} {shifts[k][1].lower()}(s)"
         blocks.append(f"-- {what}\nSELECT\n  " + ",\n  ".join(sel) + f"\nFROM {source}")
-        if k < 0:
-            continue
     return "\nUNION ALL\n".join(blocks)
 
 
-class PriorPeriodFormula(ToolFormula):
-    """A measure's formula in an insight on the prior-period MV: columns of the fact read the PM MV; inside
-    ago(n, part) a summed column reads <col>_<suffix>; other aggregates of the fact keep the current rows
-    (pm_row = 0). Anything else (toDate, a shift of another size, a count inside the shift) is not rendered."""
+def current_rows(ir, facts):
+    """Every aggregate of a fact with a prior-period MV that is not a plain sum (counts, distinct counts, averages,
+    min / max) keeps the current rows: Row_Type = 'current'. Sums need nothing: the copies hold 0."""
+    if not facts or ir is None:
+        return ir
 
-    def __init__(self, fact: str, mv: str, colname, shifts: list[tuple], summed: set, **kw):
+    def fn(n):
+        if isinstance(n, Agg) and n.table in facts and not (n.func == "SUM" and not n.distinct
+                                                            and not isinstance(n.arg, Star)):
+            cur = Bin("=", Col(n.table, "Row_Type"), Lit("current"))
+            if n.pred is not None and cur in conjuncts(n.pred):
+                return n
+            return Agg(n.func, n.arg, n.table, n.distinct, cur if n.pred is None else Bin("AND", cur, n.pred),
+                       n.replaced)
+        return n
+    return transform(ir, fn)
+
+
+class PriorPeriodFormula(ToolFormula):
+    """A measure's formula in an insight on the prior-period MV (the fact's object): inside ago(n, part) a summed
+    column of the fact reads <col>_<suffix>. Anything else in the shift (toDate, a shift of another size, a count)
+    is not rendered."""
+
+    def __init__(self, fact: str, shifts: list[tuple], summed: set, **kw):
         super().__init__("incorta", **kw)
-        self.fact, self.mv, self.colname, self.shifts, self.summed = fact, mv, colname, shifts, summed
+        self.fact, self.shifts, self.summed = fact, shifts, summed
         self.shift = None
 
     def col(self, c) -> str:
-        if c.table != self.fact:
-            return super().col(c)
-        if c.column == "pm_row":
-            return f"{self.mv}.pm_row"
-        name = self.colname(c.column)
-        if self.shift and c.column in self.summed:
-            return f"{self.mv}.{name}_{self.shift}"
-        return f"{self.mv}.{name}"
+        if self.shift and c.table == self.fact and c.column in self.summed:
+            return f"{super().col(c)}_{self.shift}"
+        return super().col(c)
 
     def agg(self, a) -> str:
-        if a.table != self.fact:
+        if self.shift and (a.table != self.fact or a.func != "SUM" or isinstance(a.arg, Star) or a.distinct):
             raise _Unsupported()
-        if self.shift:
-            if a.func != "SUM" or isinstance(a.arg, Star) or a.distinct:
-                raise _Unsupported()
-            return super().agg(a)
-        if a.func == "SUM" and not a.distinct and not isinstance(a.arg, Star):
-            return super().agg(a)                           # the moved rows have 0 in the summed columns
-        cur = Bin("=", Col(self.fact, "pm_row"), Lit(0))
-        return super().agg(Agg(a.func, a.arg, a.table, a.distinct, cur if a.pred is None else Bin("AND", cur, a.pred),
-                               a.replaced))
+        return super().agg(a)
 
     def time_shift(self, n) -> str:
         if n.kind != "ago" or (n.n, n.part) not in self.shifts or self.shift:
@@ -336,7 +341,7 @@ class IncortaPlanner:
         f = ToolFormula("incorta", namer=self.names.full, key_of=self.key_of, level_dims=level_dims,
                         rank_dims=rank_dims, typer=self.ctype)
         try:
-            return f.r(ir), f.used
+            return f.r(current_rows(ir, getattr(self, "pm", None))), f.used
         except _Unsupported:
             return None, f.used
 
@@ -358,9 +363,9 @@ class IncortaPlanner:
         self.formula_cols, self.mvs = self._calc_columns()
         self.mvs = self._pq_mvs() + self.mvs
         self._flag_columns()
+        self._pm_mvs()
         self._link_joins()
         self.measure_rows = self._measures()
-        self._pm_mvs()
         self._insight_mvs()
         self.insight_rows, self.filters = self._insights()
         self.bs_rows = self._business_schema()
@@ -1311,15 +1316,17 @@ class IncortaPlanner:
 
         names = self.names
 
+        pm_source = self.pm_source
+
         class IncortaNaming(Naming):
             def view(self, table):
-                return names.object(table)
+                return pm_source.get(table) or names.object(table)
 
         pl = Planner(self.report, self.model, dialect="spark")
         pl.naming = IncortaNaming()
         pl.qb.naming = pl.naming
         spark_plans = {p["id"]: p for p in pl.plan_report()}
-        rev = {names.object(t).lower(): t for t in self.tables}
+        rev = {IncortaNaming().view(t).lower(): t for t in self.tables}
         by_grain: dict[tuple, dict] = {}
         for p in self.plans:
             ms = [x["name"] if isinstance(x, dict) else x for x in p.get("measures") or []]
@@ -1404,8 +1411,8 @@ class IncortaPlanner:
             hier.setdefault((h.get("table"), h.get("level")), h.get("hierarchy"))
         for p in self.plans:
             vt = p.get("visual_type")
-            dims = p.get("dims") or []
             mnames = [x["name"] if isinstance(x, dict) else x for x in p.get("measures") or []]
+            dims, order_note = self._rank_order(p, mnames)
             dim_refs = [self._bv_col(d["table"], d["column"]) for d in dims]
             viz = VISUAL_MAP.get(vt, p.get("generic_type") or vt)
             if vt in ("tableEx", "table") and not mnames:
@@ -1487,7 +1494,8 @@ class IncortaPlanner:
                          "measures": ", ".join(self._measure_ref(mn) for mn in mnames),
                          "filters": "; ".join(_filter_text(f) for f in p.get("filters") or []),
                          "sort": _sort_text(p.get("sort_text")), "drill": drill, "objects": ", ".join(sorted(objects)),
-                         "formulas": formulas, "notes": notes + list(p.get("notes") or [])[:3], "status": status,
+                         "formulas": formulas, "notes": ([order_note] if order_note else []) + notes
+                         + list(p.get("notes") or [])[:3], "status": status,
                          "expected_rows": run.get("rows", "") if run.get("status") == "Runs" else "",
                          "reconciled": "Not yet", "result_set_spec": rs_spec})
         return rows, filters
@@ -1505,11 +1513,13 @@ class IncortaPlanner:
     def _pm_mvs(self):
         """ago() needs a date grouping in the insight. An insight with ago() measures (DATEADD, PARALLELPERIOD,
         PREVIOUSMONTH, SAMEPERIODLASTYEAR) and no date grouping reads <fact>_PM_MV instead: the fact's rows UNION
-        ALL the rows with the date moved forward by the offset, with <col>_PM columns; the measure is sum(<col>_PM).
-        The fact's joins are copied to it."""
+        ALL a copy of the rows with the date moved forward by the offset, with <col>_PM columns; the measure is
+        sum(<col>_PM). The PM MV then is the fact's Incorta object: every insight, join and business view on the fact
+        reads it (one fact, so a slicer on the fact's own columns reaches every insight); <fact>_MV is its source."""
         self.pm_insights: dict[str, str] = {}
         self.pm_formulas: dict[str, dict] = {}
         self.pm: dict[str, dict] = {}
+        self.pm_source: dict[str, str] = {}
         rels = self.model.get("relationships", [])
         want: dict[str, dict] = {}
         for p in self.plans:
@@ -1537,8 +1547,13 @@ class IncortaPlanner:
                     if a.func == "SUM" and not isinstance(a.arg, Star):
                         w["summed"] |= {c.column for c in walk(a.arg) if isinstance(c, Col) and c.table == fact}
             w["plans"].append((p, mnames))
+        for p in self.plans:                     # sums a visual takes of a fact column (implicit measures)
+            for ln in p.get("lineage") or []:
+                if ln.get("kind") == "Implicit measure" and str(ln.get("field", "")).lower().startswith("sum(") \
+                        and ln.get("column") and ln["column"][0] in want:
+                    want[ln["column"][0]]["summed"].add(ln["column"][1])
         for fact, w in want.items():
-            # the moved rows must add nothing to a current sum: zero every column a SUM of the fact reads
+            # the copies must add nothing to a current sum: zero every column a SUM of the fact reads
             for m in self.measures:
                 tr = m.get("translation")
                 if tr is None or tr.ir is None:
@@ -1546,8 +1561,8 @@ class IncortaPlanner:
                 for a in aggs_in(tr.ir, into_scalar=True):
                     if a.table == fact and a.func == "SUM" and not isinstance(a.arg, Star):
                         w["summed"] |= {c.column for c in walk(a.arg) if isinstance(c, Col) and c.table == fact}
-            mv_src = next((m for m in self.mvs if m["pbi_table"] == fact and m["name"] == self.names.objects.get(fact)),
-                          None)
+            src_name = self.names.objects.get(fact)
+            mv_src = next((m for m in self.mvs if m["pbi_table"] == fact and m["name"] == src_name), None)
             pbi_cols = list(mv_src["columns"]) if mv_src and mv_src.get("columns") else \
                 [c for (t, c) in self.cols if t == fact and ((t, c) in self.used or self.is_calc(t, c))]
             pbi_cols += [c for c in w["summed"] | {w["date"]} if c not in pbi_cols]
@@ -1555,32 +1570,44 @@ class IncortaPlanner:
                          and c not in pbi_cols]
             col = lambda c, f=fact: self.names.column(f, c)  # noqa: E731
             name = ident(fact) + "_PM_MV"
-            shifts = sorted(w["shifts"], key=lambda s: s[0] * PM_MONTHS[s[1]])
+            source = self.names.object(fact)
+            shifts = sorted(w["shifts"], key=lambda x: x[0] * PM_MONTHS[x[1]])
             summed = [col(c) for c in pbi_cols if c in w["summed"]]
-            sql = pm_sql(self.names.object(fact), [col(c) for c in pbi_cols], col(w["date"]), summed, shifts,
+            sql = pm_sql(source, [col(c) for c in pbi_cols], col(w["date"]), summed, shifts,
                          date_type=self.ctype(fact, w["date"]))
+            sfx = ", ".join(pm_suffix(*x) for x in shifts)
             mv = {"name": name, "pbi_table": fact, "kind": "Prior-period MV",
-                  "grain": f"one row per {fact} row, plus one per row and offset", "language": "Spark SQL",
-                  "sql": sql, "reads": [self.names.object(fact)], "columns": pbi_cols,
-                  "key": "", "serves": [], "rule": "ago() without a date grouping: the rows moved forward",
-                  "reason": f"measures with DATEADD / PARALLELPERIOD / PREVIOUSMONTH in insights with no date grouping: "
-                            f"{', '.join(pm_suffix(*s) for s in shifts)} columns over {fact}[{w['date']}]",
-                  "notes": [f"current rows: pm_row = 0 and every <column>_{pm_suffix(*shifts[0])} = 0; moved rows: "
-                            f"{fact}[{w['date']}] + the offset (add_months), the summed columns 0", "a moved date "
-                            "past the end of the date table has no Date row: Power BI's DATEADD drops it too"],
+                  "grain": f"one row per {fact} row (Row_Type 'current') plus one copy per row and offset "
+                           f"(Row_Type 'prior_copy')", "language": "Spark SQL",
+                  "sql": sql, "reads": [source], "columns": pbi_cols + ["Row_Type"],
+                  "key": "", "serves": [], "rule": "ago() without a date grouping: one fact with prior-period copies",
+                  "reason": f"measures with DATEADD / PARALLELPERIOD / PREVIOUSMONTH in insights with no date grouping "
+                            f"({sfx} columns over {fact}[{w['date']}]); every insight on {fact} reads it, so a "
+                            f"slicer on {fact}'s own columns reaches all of them",
+                  "notes": [f"Row_Type 'current': the {fact} rows, every <column>_{pm_suffix(*shifts[0])} = 0; "
+                            f"Row_Type 'prior_copy': {fact}[{w['date']}] + the offset (add_months), the summed "
+                            f"columns 0", "sums need no filter (the copies hold 0); counts, distinct counts, averages "
+                            "and min / max keep Row_Type = 'current' (in their formulas)", "a moved date past the end "
+                            "of the date table has no Date row: Power BI's DATEADD drops it too"],
                   "reviews": [], "decision": "", "status": PROPOSED, "pm": {"fact": fact, "shifts": shifts,
                   "summed": summed, "date": col(w["date"]), "columns": [col(c) for c in pbi_cols]}}
-            fmt = lambda c, f=fact: self.names.column(f, c)  # noqa: E731
+            # the PM MV is the fact's Incorta object from here on: insights, joins, business views read it
+            self.names.raw.setdefault(fact, src_name or ident(fact))
+            self.names.objects[fact] = name
+            self.names.colmap[(fact, "Row_Type")] = "Row_Type"
+            self.names.mv_only.setdefault(fact, set()).add("Row_Type")
+            self.pm[fact] = mv
+            self.pm_source[fact] = source
             for p, mnames in w["plans"]:
                 out = {}
                 for mn in mnames:
                     tr = (self.mindex.get(mn) or {}).get("translation")
                     if tr is None or tr.ir is None:
                         continue
-                    f = PriorPeriodFormula(fact, f"{self.names.schema}.{name}", fmt, shifts, w["summed"],
-                                           namer=self.names.full, key_of=self.key_of, typer=self.ctype)
+                    f = PriorPeriodFormula(fact, shifts, w["summed"], namer=self.names.full, key_of=self.key_of,
+                                           typer=self.ctype)
                     try:
-                        out[mn] = f.r(tr.ir)
+                        out[mn] = f.r(current_rows(tr.ir, self.pm))
                     except _Unsupported:
                         continue
                 done = {mn: x for mn, x in out.items() if mn in self.mindex and any(
@@ -1588,16 +1615,24 @@ class IncortaPlanner:
                 if done:
                     self.pm_insights[p["id"]] = name
                     self.pm_formulas[p["id"]] = out
-                    mv["serves"].append(p["id"])
-            if not mv["serves"]:
+            if not self.pm_formulas or not any(v == name for v in self.pm_insights.values()):
+                self.names.objects[fact] = src_name or ident(fact)       # nothing needs it: undo
+                del self.pm[fact], self.pm_source[fact]
                 continue
+            mv["serves"] = list(mv_src["serves"]) if mv_src else self._insights_using(fact)
+            if mv_src:
+                mv_src["serves"] = []
+                mv_src["notes"].append(f"source of {name} only: insights, joins and business views read {name}")
             self.mvs.append(mv)
-            self.pm[fact] = mv
-            for j in [j for j in self.joins if j["child_table"] == fact and j["status"] != NOT_NEEDED]:
-                self.joins.append(dict(j, child=f"{self.names.schema}.{name}", alias="", status=PROPOSED,
-                                       id=f"J{sum(1 for x in self.joins if x['id'] != '-') + 1}",
-                                       notes=[f"copy of {j['id']} for {name} (the moved rows join on the moved date)"],
-                                       pbi_relationship=f"{j['pbi_relationship']} (for {name})"))
+            row = self.table_rows.get(fact)
+            if row is not None:
+                row["mv"] = name
+                row["notes"].append(f"insights, joins and business views read {name} (the {fact} rows with "
+                                    f"Row_Type 'current' plus the prior-period copies)"
+                                    + (f"; {src_name} is its source only" if mv_src else ""))
+            for j in self.joins:
+                if j["child_table"] == fact and j["status"] != NOT_NEEDED:
+                    j["notes"].append(f"child is {name}: the prior-period copies join on the moved date")
 
     def check_pm(self, plan: dict) -> list[dict]:
         """Run each prior-period MV in DuckDB on the fact's rows saved in the .pbix: sum(<col>_PM) per month must be
@@ -1637,8 +1672,9 @@ class IncortaPlanner:
                         if k:
                             detail.append(f"{c}_{s}: {k} month(s) differ")
                 for c in pm["summed"]:
-                    a, b = con.execute(f"SELECT (SELECT sum({c}) FROM _pm WHERE pm_row = 0), "
-                                       f"(SELECT coalesce(sum({c}), 0) FROM _pm WHERE pm_row > 0)").fetchone()
+                    a, b = con.execute(f"SELECT (SELECT sum({c}) FROM _pm WHERE Row_Type = 'current'), "
+                                       f"(SELECT coalesce(sum({c}), 0) FROM _pm WHERE Row_Type = 'prior_copy')"
+                                       ).fetchone()
                     t = con.execute(f"SELECT sum({c}) FROM _f").fetchone()[0]
                     if abs((a or 0) - (t or 0)) > 1e-6 * max(1.0, abs(t or 0)) or b:
                         bad += 1
@@ -1733,6 +1769,35 @@ class IncortaPlanner:
                 "columns": columns, "formulas": {mn: formula}, "n": shape["n"], "column": col,
                 "filters_nowhere": False, "checks": checks}
 
+    def _rank_lead(self, p: dict, mnames: list[str]) -> list[tuple]:
+        """The insight's columns a rank partitions by (rank(groupBy(<cols>)): the columns its ALL does not remove)."""
+        dims = [(d["table"], d["column"]) for d in p.get("dims") or []]
+        graph = self.translator.graph or RelGraph(self.model.get("relationships", []))
+        lead = []
+        for mn in mnames:
+            tr = (self.mindex.get(mn) or {}).get("translation")
+            if tr is None or tr.ir is None:
+                continue
+            for n in walk(tr.ir):
+                if isinstance(n, Rank):
+                    removes = graph.removal([x for x in n.over if isinstance(x, str)],
+                                            [x for x in n.over if isinstance(x, Col)])
+                    lead += [d for d in dims if not removes(*d) and d not in lead]
+        return lead
+
+    def _rank_order(self, p: dict, mnames: list[str]) -> tuple[list[dict], str]:
+        """groupBy() in rank needs leading columns: the columns a rank partitions by come first in the insight."""
+        dims = list(p.get("dims") or [])
+        lead = self._rank_lead(p, mnames)
+        if not lead:
+            return dims, ""
+        new = [d for d in dims if (d["table"], d["column"]) in lead] + \
+            [d for d in dims if (d["table"], d["column"]) not in lead]
+        if [(d["table"], d["column"]) for d in new] == [(d["table"], d["column"]) for d in dims]:
+            return dims, ""
+        return new, (f"column order changed from Power BI: {', '.join(f'{t}[{c}]' for t, c in lead)} first, "
+                     f"the rank's groupBy() needs the leading columns")
+
     @property
     def _ignore_specs(self) -> dict:
         return {v["id"]: v["ignore_filter"] for t in self.tab_closure.get("tabs", []) for v in t.get("visuals", [])
@@ -1780,7 +1845,10 @@ class IncortaPlanner:
                 text, _ = self.formula(Total(expr=ir), level_dims=kept)
             columns.append({"column": f"{ident(t['leaf'])}_All", "formula": text or "(write it: see the DAX)",
                             "measure": t["leaf"], "group_by": kept})
-        return dict(spec, rs=rs, columns=columns, formulas=out)
+        lead = self._rank_lead(p, shown)
+        group = [tuple(g) for g in spec["insight_group"]]
+        group = [g for g in group if g in lead] + [g for g in group if g not in lead]
+        return dict(spec, rs=rs, columns=columns, formulas=out, insight_group=group)
 
     def _is_fact(self, table: str) -> bool:
         return any(r.get("from_table") == table and r.get("from_cardinality") == "many"

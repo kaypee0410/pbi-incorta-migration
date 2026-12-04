@@ -33,3 +33,6 @@ Thumbs.db
 
 # Client report notes (names of client tables / measures): never commit
 docs/private/
+
+# client data used by local tests (never commit)
+tests/private/

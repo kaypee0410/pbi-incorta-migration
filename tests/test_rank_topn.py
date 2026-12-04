@@ -60,6 +60,8 @@ def layout() -> dict:
         page(0, "Ranks", [_visual(1, "tableEx", [("Customer", "Type", C), ("Customer", "Name", C),
                                                  ("Sales", "Total", M), ("Sales", "Customer Rank", M)])]),
         page(1, "Top", [_visual(1, "card", [("Sales", "Top 2 Share", M)])]),
+        page(2, "Ranks by name", [_visual(1, "tableEx", [("Customer", "Name", C), ("Customer", "Type", C),
+                                                         ("Sales", "Total", M), ("Sales", "Customer Rank", M)])]),
     ]}
 
 
@@ -118,3 +120,14 @@ def test_top_n_share_on_the_result_set_matches_power_bi():
     rs["Rank"] = rs["Total"].rank(ascending=False, method="min")
     share = rs.loc[rs["Rank"] <= 2, "Total"].sum() / rs["Total_All"].max()
     assert share == (40.0 + 30.0) / 100.0
+
+
+def test_rank_partition_columns_lead_the_insight(plan):
+    """C3-13 shape: Power BI shows Name, Type; the rank partitions by Type (ALL(Name) keeps it filtered), and
+    rank(groupBy(Type)) needs Type as a leading column, so Type moves first, with a note."""
+    moved = next(i for i in plan["insights"] if i["tab"] == "Ranks by name")
+    assert moved["dimensions"] == "Rank_Demo.Customer.Type, Rank_Demo.Customer.Name"
+    assert moved["notes"][0] == ("column order changed from Power BI: Customer[Type] first, the rank's groupBy() "
+                                 "needs the leading columns")
+    kept = next(i for i in plan["insights"] if i["tab"] == "Ranks")                # already Type first
+    assert not any(n.startswith("column order changed") for n in kept["notes"])
