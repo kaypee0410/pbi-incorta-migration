@@ -217,7 +217,7 @@ class QueryBuilder:
             if not keys:
                 sel = sel.join(exp.to_table(name), join_type="cross")
                 continue
-            on = [_same(column(d.column, al(d.table)), column(d.out, name)) for d in keys]
+            on = [_same(column(d.column, al(d.table)), column(d.out, name), self.dialect) for d in keys]
             sel = sel.join(exp.to_table(name), on=self._and(on), join_type="left")
         return sel
 
@@ -539,7 +539,7 @@ class QueryBuilder:
                 continue
             shared = [d for d in inf["keys"] if d in base[2]["keys"]]
             if shared:
-                on = self._and([_same(column(d.out, base[0]), column(d.out, name)) for d in shared])
+                on = self._and([_same(column(d.out, base[0]), column(d.out, name), self.dialect) for d in shared])
                 sel = sel.join(exp.to_table(name), on=on, join_type="left")
             else:
                 sel = sel.join(exp.to_table(name), join_type="cross")
@@ -652,8 +652,12 @@ def _row_columns(a: Agg) -> set:
     return row_cols(a.arg) | (row_cols(a.pred) if a.pred is not None else set())
 
 
-def _same(a: exp.Expression, b: exp.Expression) -> exp.Expression:
-    """a = b, with NULL equal to NULL (the blank group)."""
+def _same(a: exp.Expression, b: exp.Expression, dialect: str = "tsql") -> exp.Expression:
+    """a = b, with NULL equal to NULL (the blank group). A null-safe equality (Spark / DuckDB IS NOT DISTINCT FROM,
+    SQLite IS) where the engine has one: it stays a hash / index join, where `a = b OR (a IS NULL AND b IS NULL)`
+    compares every pair of groups (tens of thousands of groups do not finish). T-SQL before 2022 has none."""
+    if dialect != "tsql":
+        return exp.NullSafeEQ(this=a, expression=b)
     both = exp.And(this=exp.Is(this=a.copy(), expression=exp.Null()), expression=exp.Is(this=b.copy(), expression=exp.Null()))
     return exp.Paren(this=exp.Or(this=exp.EQ(this=a, expression=b), expression=exp.Paren(this=both)))
 

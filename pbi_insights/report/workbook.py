@@ -139,6 +139,7 @@ def _sheet(wb, name, headers, rows, widths, wrap=(), code=(), nums=None):
 class _Ctx:
     def __init__(self, data: dict):
         self.d = data
+        self.appendix = False             # Incorta option: the generic SQL sheets move to the end as appendices
         self.model, self.report = data["model"], data["report"]
         self.naming, self.graph = data["naming"], data["graph"]
         self.dialect = data["summary"]["sql_dialect"]
@@ -254,6 +255,10 @@ class _Ctx:
                     out.append(s)
         return "\n".join(out)
 
+    def sheet_name(self, name: str) -> str:
+        """Excel forbids ":" in sheet names: the appendix prefix is "Appendix - "."""
+        return f"Appendix - {name}" if self.appendix else name
+
     def table_role(self, t):
         if t.get("auto_date"):
             return "Auto date/time (hidden)"
@@ -361,6 +366,14 @@ def _plan_sheet(wb, x: _Ctx):
             for c, v in enumerate(row, start=c0):
                 _set(ws, r, c, v, WRAP if c - c0 + 1 >= wrap_from else TOP)
 
+    inc = d.get("incorta")
+    if inc:
+        _incorta_plan_blocks(block, inc)
+        if s.get("warnings"):
+            block("Warnings", ["#", "Warning"], [(str(i), w) for i, w in enumerate(s["warnings"], start=1)])
+        for col, w in zip("ABCDEFG", (24, 190, 120, 170, 300, 420, 360)):
+            ws.column_dimensions[col].width = round(w / 7, 1)
+        return
     by_app = {}
     for p in d["plans"]:
         key = "Dimension dataset" if p["approach"].startswith("Dimension dataset") else p["approach"]
@@ -376,6 +389,45 @@ def _plan_sheet(wb, x: _Ctx):
         block("Warnings", ["#", "Warning"], [(str(i), w) for i, w in enumerate(s["warnings"], start=1)])
     for col, w in zip("ABCDEFG", (24, 190, 120, 170, 300, 420, 360)):
         ws.column_dimensions[col].width = round(w / 7, 1)
+
+
+TAB_CLASS_TEXT = {
+    "static": "Text and images only: recreate by hand.",
+    "direct": "Insights on the physical schema and the business views; formulas in Incorta Insights.",
+    "result-set": "Some insights are built over a result set (the Result set column of Incorta Insights).",
+    "tab-mv": "The tab reads an MV built for its grain (Incorta MVs).",
+}
+
+
+def _incorta_plan_blocks(block, inc: dict):
+    """The Plan sheet's build blocks when the Incorta option is on: everything comes from the Incorta plan (tab
+    classes, build steps, manual checks, Decision Log), so nothing here contradicts the Incorta sheets."""
+    s = inc.get("summary") or {}
+    by_tab: dict = {}
+    for i in inc.get("insights") or []:
+        by_tab.setdefault(i.get("tab"), []).append(i["id"])
+    block("How each tab gets built in Incorta", ["Tab", "Class", "What it means", "Insights"],
+          [(t["tab"], t["class"], TAB_CLASS_TEXT.get(t["class"], "") + (
+              f" Why an MV: {'; '.join(t['why_mv'])}" if t.get("why_mv") else ""),
+            ", ".join(by_tab.get(t["tab"], [])) or "-") for t in inc.get("tabs") or []])
+    homes = s.get("measures_by_home") or {}
+    block("Measures by Incorta home", ["Home", "Measures"],
+          [(h.replace("_", " "), str(n)) for h, n in sorted(homes.items(), key=lambda kv: -kv[1])])
+    steps = inc.get("build_steps")
+    if steps is None:
+        try:
+            from ..incorta.package import build_steps
+            steps = build_steps(inc, inc.get("files") or {})
+        except Exception:  # noqa: BLE001 - the block is left out, the Incorta sheets still have it
+            log.exception("workbook: Incorta build steps")
+            steps = []
+    block("Migration steps (Incorta)", ["Step", "What"], [(str(k), t) for k, t in enumerate(steps, start=1)])
+    block("Manual checks that change the build", ["ID", "Risk", "Object", "Issue", "Impact", "Action"],
+          [(c["id"], c.get("risk", ""), c.get("object", ""), c.get("issue", ""), c.get("impact", ""),
+            c.get("action", "")) for c in inc.get("manual_checks") or []], wrap_from=3)
+    block("Open decisions (Decision Log)", ["ID", "Decision", "Options", "Recommendation"],
+          [(x["id"], x.get("decision", ""), x.get("options", ""), f"{x.get('recommendation', '')}: "
+            f"{x.get('reason', '')}".strip(": ")) for x in inc.get("decisions") or []])
 
 
 def _tabs_sheet(wb, x: _Ctx):
@@ -602,7 +654,7 @@ def _build_plan_sheet(wb, x: _Ctx):
         rows.append([p["id"], p["page"], p["title"] or "-", p["approach"], p["grain"], p["dataset"],
                      "\n".join(mlines) or "-", p["filters_text"], p["sort_text"], p["complexity"], p["incorta"],
                      "\n".join(notes)])
-    _sheet(wb, "Build Plan", ["Insight ID", "Tab", "Insight", "Approach", "Grain", "Dataset (tables)",
+    _sheet(wb, x.sheet_name("Build Plan"), ["Insight ID", "Tab", "Insight", "Approach", "Grain", "Dataset (tables)",
                               "Measures (target logic)", "Filters to apply", "Sort", "Complexity", "Incorta",
                               "Notes"],
            rows, [80, 150, 280, 210, 190, 220, 420, 260, 220, 90, 330, 380],
@@ -611,7 +663,7 @@ def _build_plan_sheet(wb, x: _Ctx):
 
 def _views_sheet(wb, x: _Ctx):
     rows = [[v["view"], v["replaces"], v["dialect"], "\n".join(v.get("notes") or []), v["sql"]] for v in x.d["views"]]
-    _sheet(wb, "Target Views", ["View", "Replaces (Power BI table)", "SQL dialect", "Notes",
+    _sheet(wb, x.sheet_name("Target Views"), ["View", "Replaces (Power BI table)", "SQL dialect", "Notes",
                                 "SQL (runs on the source database)"],
            rows, [140, 160, 90, 380, 820], wrap={4}, code={5})
 
@@ -661,7 +713,8 @@ def write_workbook(data: dict, path: str | Path) -> Path:
                 ("Relationships", _relationships_sheet), ("Measures", _measures_sheet)]
     if data.get("llm"):
         builders.append(("Glossary", _glossary_sheet))
-    builders += [("Build plan", _build_plan_sheet), ("Views", _views_sheet), ("Insight SQL", _insight_sql_sheet)]
+    appendix = [("Build plan", _build_plan_sheet), ("Views", _views_sheet)]
+    builders += ([] if data.get("incorta") else appendix) + [("Insight SQL", _insight_sql_sheet)]
     if data.get("checks"):
         builders.append(("Data profile", _profile_sheet))
     for label, fn in builders:
@@ -669,6 +722,9 @@ def write_workbook(data: dict, path: str | Path) -> Path:
     if data.get("incorta"):
         from ..incorta.sheets import add_incorta_sheets
         guard("Incorta sheets", add_incorta_sheets, wb, data["incorta"], data["incorta"].get("files"))
+        x.appendix = True
+        for label, fn in appendix:
+            guard(label, fn, wb, x)
     if failed:
         ws = wb.create_sheet("Not written")
         _set(ws, 1, 1, "These sheets could not be written; the rest of the workbook is complete.", font=Font(bold=True))

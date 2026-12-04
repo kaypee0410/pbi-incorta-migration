@@ -7,7 +7,7 @@ Tabs:  Overview        one fact, plain aggregates                          -> di
        Mix             REMOVEFILTERS(Product) share (level-based)          -> direct; the matrix grouped
                        Category, Region needs a check (groupBy order)
        Totals          Sales and Budget in one card, slicer on Region only  -> tab-mv (no shared dimension)
-       Per Category    AVERAGEX(VALUES(Product[Category]), [Net Revenue])   -> result-set
+       Per Category    AVERAGEX(VALUES(Product[Category]), [Total Sales])   -> result-set
        By Category     the same measure in a chart grouped by Product[Category]: one category per cell, so an
                        insight formula                                      -> direct
        Budgeted        TREATAS(VALUES(Budget[SKU]), Sales[SKU]) on a card:  -> direct, key_flag (exact, no check)
@@ -27,11 +27,11 @@ from pbi_insights.analyze.tabs import ordered_closure, slugify, tab_closure
 from pbi_insights.pipeline import analyze
 
 MEASURES = {
-    "Sales": {"Net Revenue": "SUM(Sales[Amount])",
-              "Attainment": "DIVIDE([Net Revenue], [Total Budget])",
-              "Share": "DIVIDE([Net Revenue], CALCULATE([Net Revenue], REMOVEFILTERS(Product)))",
-              "Avg per Category": "AVERAGEX(VALUES(Product[Category]), [Net Revenue])",
-              "Budgeted Sales": "CALCULATE([Net Revenue], TREATAS(VALUES(Budget[SKU]), Sales[SKU]))"},
+    "Sales": {"Total Sales": "SUM(Sales[Amount])",
+              "Attainment": "DIVIDE([Total Sales], [Total Budget])",
+              "Share": "DIVIDE([Total Sales], CALCULATE([Total Sales], REMOVEFILTERS(Product)))",
+              "Avg per Category": "AVERAGEX(VALUES(Product[Category]), [Total Sales])",
+              "Budgeted Sales": "CALCULATE([Total Sales], TREATAS(VALUES(Budget[SKU]), Sales[SKU]))"},
     "Budget": {"Total Budget": "SUM(Budget[Target])"},
 }
 TABLES = {"Sales": [("ProductID", "int64"), ("RegionID", "int64"), ("SKU", "string"), ("Amount", "double")],
@@ -86,7 +86,7 @@ def _page_filter_region_north() -> list:
 def layout() -> dict:
     M, C = "Measure", "Column"
     cat, region = ("Product", "Category", C), ("Region", "Name", C)
-    sales, budget = ("Sales", "Net Revenue", M), ("Budget", "Total Budget", M)
+    sales, budget = ("Sales", "Total Sales", M), ("Budget", "Total Budget", M)
     sections = [
         ("Overview", [_visual(1, "clusteredColumnChart", {"Category": [cat], "Y": [sales]}),
                       _visual(2, "card", {"Values": [sales]}, 220),
@@ -139,7 +139,7 @@ def test_direct_tab(data):
     t = run(data)["Overview"]
     assert t["class"] == "direct" and t["why_mv"] == [] and t["todos"] == []
     assert (t["facts"], t["dims"]) == (["Sales"], ["Product", "Region"])
-    assert homes(t) == {"Net Revenue": "insight_formula"}
+    assert homes(t) == {"Total Sales": "insight_formula"}
     assert {(g["table"], g["column"]): g["sources"] for g in t["grain"]} == {
         ("Product", "Category"): ["grouping"], ("Region", "Name"): ["slicer"]}
     p = next(p for p in t["paths"] if p["field"] == ["Region", "Name"])
@@ -163,7 +163,7 @@ def test_two_facts_sharing_a_dimension(data):
     assert any(c.startswith("check: multi-fact") and "Product" in c for c in t["checks"])
     assert any("does not filter Budget" in c for c in t["checks"])           # slicer on Region misses Budget
     order = t["closure_order"]
-    assert order.index("Net Revenue") < order.index("Attainment") > order.index("Total Budget")
+    assert order.index("Total Sales") < order.index("Attainment") > order.index("Total Budget")
     mv = run(data, multi_fact="mv")["Plan vs Actual"]
     assert mv["class"] == "tab-mv" and mv["why_mv"][0]["rule"] == "multi_fact" and "Attainment" in mv["why_mv"][0]["measures"]
 
@@ -183,7 +183,7 @@ def test_facts_with_no_shared_dimension(data):
     t = run(data)["Totals"]
     assert t["class"] == "tab-mv"
     (w,) = t["why_mv"]
-    assert w["rule"] == "no_shared_dimension" and set(w["measures"]) == {"Net Revenue", "Total Budget"}
+    assert w["rule"] == "no_shared_dimension" and set(w["measures"]) == {"Total Sales", "Total Budget"}
 
 
 def test_result_set_tab(data):
@@ -200,7 +200,7 @@ def test_per_entity_collapses_on_a_visual_grouped_by_its_key(data):
     t = run(data)["By Category"]
     (v,) = t["visuals"]
     assert t["class"] == "direct" and v["collapsed"] == ["Avg per Category"]
-    assert v["measure_homes"] == {"Net Revenue": "insight_formula", "Avg per Category": "insight_formula"}
+    assert v["measure_homes"] == {"Total Sales": "insight_formula", "Avg per Category": "insight_formula"}
     avg = next(m for m in t["measures"] if m["name"] == "Avg per Category")
     assert (avg["home"], avg["tab_home"], avg["collapsed_on"]) == ("result_set", "insight_formula", [v["id"]])
     assert t["todos"] == []

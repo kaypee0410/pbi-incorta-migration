@@ -22,7 +22,7 @@ from ..analyze.dax_parser import walk as dax_walk
 from ..analyze.dax_translate import SQL_GAP_PREFIXES, ModelIndex, Translator
 from ..analyze.formulas import ToolFormula, _Unsupported
 from ..analyze.graph import RelGraph
-from ..analyze.ir import Agg, Col, CorrAgg, Fn, Lit, Lookup, Rank, Review, TimeShift, Total, aggs_in, walk
+from ..analyze.ir import Agg, Bin, Col, CorrAgg, Fn, Lit, Lookup, Rank, Review, Star, TimeShift, Total, aggs_in, walk
 from ..extract.mquery import split_top_level
 from . import sparksql
 
@@ -59,6 +59,123 @@ VISUAL_MAP = {
     "basicShape": "Shape (recreate by hand)", "actionButton": "Button (not migrated)",
 }
 _REF = re.compile(r"^(.*)\[(.*)\]$")
+
+
+class ResultSetFormula(ToolFormula):
+    """A measure's formula in the insight on a result set: an aggregate of a base measure reads the result set's
+    column of that measure, sum(<rs>.<leaf>); inside a filter removal (Total) it reads the level-based total column,
+    max(<rs>.<leaf>_All), which the result set computed before the removed-column filters choose rows."""
+
+    def __init__(self, rs: str, leaves: list[tuple], own_total: str = "", rank_dims=None):
+        super().__init__("incorta", rank_dims=rank_dims)
+        self.rs, self.leaves, self.own_total = rs, leaves, own_total
+        self._total = 0
+        self.read: list[str] = []          # the base measures (result set columns) the formula reads
+
+    @staticmethod
+    def _key(a):
+        return (a.func, a.arg, a.table, a.distinct, a.pred)
+
+    def agg(self, a) -> str:
+        leaf = next((n for x, n in self.leaves if self._key(x) == self._key(a)), None)
+        if leaf is None:
+            raise _Unsupported()
+        if leaf not in self.read:
+            self.read.append(leaf)
+        return f"max({self.rs}.{ident(leaf)}_All)" if self._total else f"sum({self.rs}.{ident(leaf)})"
+
+    def total(self, n) -> str:
+        if self.own_total and not self._total:
+            return f"max({self.rs}.{self.own_total})"
+        self._total += 1
+        try:
+            return self.r(n.expr)
+        finally:
+            self._total -= 1
+
+
+PM_MONTHS = {"Month": 1, "Quarter": 3, "Year": 12}
+
+
+def pm_suffix(n: int, part: str) -> str:
+    """The column suffix of a prior-period shift: 1 Month -> PM, 1 Quarter -> PQ, 1 Year -> PY, 2 Month -> P2M."""
+    return f"P{part[0]}" if n == 1 else f"P{n}{part[0]}"
+
+
+def pm_sql(source: str, columns: list[str], date: str, summed: list[str], shifts: list[tuple], dialect: str = "spark",
+           date_type: str = "date") -> str:
+    """The prior-period MV: the current rows (each <col>_<suffix> = 0, pm_row = 0) UNION ALL, for each shift
+    (n, part), the rows with the date moved forward by the offset (the summed columns 0, <col>_<suffix> = the
+    column, pm_row = k). A dashboard filter on the month then selects the previous month's rows as <col>_PM."""
+    def moved(k):
+        months = shifts[k][0] * PM_MONTHS[shifts[k][1]]
+        if dialect == "duckdb":
+            x = f"CAST({date} + INTERVAL ({months}) MONTH AS DATE)"
+        else:
+            x = f"add_months({date}, {months})"
+        return f"CAST({x} AS TIMESTAMP)" if date_type == "timestamp" else x
+    sfx = [pm_suffix(n, part) for n, part in shifts]
+    blocks = []
+    for k in range(-1, len(shifts)):
+        sel = []
+        for c in columns:
+            if k >= 0 and c == date:
+                sel.append(f"{moved(k)} AS {c}")
+            elif k >= 0 and c in summed:
+                sel.append(f"0 AS {c}")
+            else:
+                sel.append(c)
+        for j, s in enumerate(sfx):
+            sel += [f"{c} AS {c}_{s}" if j == k else f"0 AS {c}_{s}" for c in summed]
+        sel.append(f"{k + 1} AS pm_row")
+        what = "current rows" if k < 0 else f"rows moved forward {shifts[k][0]} {shifts[k][1].lower()}(s)"
+        blocks.append(f"-- {what}\nSELECT\n  " + ",\n  ".join(sel) + f"\nFROM {source}")
+        if k < 0:
+            continue
+    return "\nUNION ALL\n".join(blocks)
+
+
+class PriorPeriodFormula(ToolFormula):
+    """A measure's formula in an insight on the prior-period MV: columns of the fact read the PM MV; inside
+    ago(n, part) a summed column reads <col>_<suffix>; other aggregates of the fact keep the current rows
+    (pm_row = 0). Anything else (toDate, a shift of another size, a count inside the shift) is not rendered."""
+
+    def __init__(self, fact: str, mv: str, colname, shifts: list[tuple], summed: set, **kw):
+        super().__init__("incorta", **kw)
+        self.fact, self.mv, self.colname, self.shifts, self.summed = fact, mv, colname, shifts, summed
+        self.shift = None
+
+    def col(self, c) -> str:
+        if c.table != self.fact:
+            return super().col(c)
+        if c.column == "pm_row":
+            return f"{self.mv}.pm_row"
+        name = self.colname(c.column)
+        if self.shift and c.column in self.summed:
+            return f"{self.mv}.{name}_{self.shift}"
+        return f"{self.mv}.{name}"
+
+    def agg(self, a) -> str:
+        if a.table != self.fact:
+            raise _Unsupported()
+        if self.shift:
+            if a.func != "SUM" or isinstance(a.arg, Star) or a.distinct:
+                raise _Unsupported()
+            return super().agg(a)
+        if a.func == "SUM" and not a.distinct and not isinstance(a.arg, Star):
+            return super().agg(a)                           # the moved rows have 0 in the summed columns
+        cur = Bin("=", Col(self.fact, "pm_row"), Lit(0))
+        return super().agg(Agg(a.func, a.arg, a.table, a.distinct, cur if a.pred is None else Bin("AND", cur, a.pred),
+                               a.replaced))
+
+    def time_shift(self, n) -> str:
+        if n.kind != "ago" or (n.n, n.part) not in self.shifts or self.shift:
+            raise _Unsupported()
+        self.shift = pm_suffix(n.n, n.part)
+        try:
+            return self.r(n.expr)
+        finally:
+            self.shift = None
 
 
 def _removal_kinds(ir) -> set[str]:
@@ -243,6 +360,7 @@ class IncortaPlanner:
         self._flag_columns()
         self._link_joins()
         self.measure_rows = self._measures()
+        self._pm_mvs()
         self._insight_mvs()
         self.insight_rows, self.filters = self._insights()
         self.bs_rows = self._business_schema()
@@ -1172,6 +1290,7 @@ class IncortaPlanner:
                 r["status"] = NEEDS_DESIGN
                 r["notes"].append(f"home todo ({r['rule']}): decide it in the Decision Log")
         self._flag_formulas(rows)
+        self._topn_rows(rows)
         self._bv_measures = sorted([r for r in rows if r.get("formula_expanded")
                                     and r.get("placement", "").startswith("Business view")],
                                    key=lambda r: -len(r["formula_expanded"]))
@@ -1297,6 +1416,7 @@ class IncortaPlanner:
                                     "pbi_field": f"{d['table']}[{d['column']}]", "visual": p["id"],
                                     "type": "Dashboard filter (prompt)", "applies_to": "all insights of the tab"})
             formulas, notes, status, objects = [], [], PROPOSED, set()
+            rs_spec = self._result_set(p, self._ignore_specs.get(p["id"])) or self._topn_set(p, mnames)
             for mn in mnames:
                 mrow = next((r for r in self.measure_rows if r["measure"] == mn), None)
                 if not mrow:
@@ -1306,7 +1426,11 @@ class IncortaPlanner:
                     notes.append(f"{mn}: waits for decision {mrow.get('decision') or '(see Decision Log)'}")
                     continue
                 flagged = (mrow.get("flag_by_tab") or {}).get(p.get("page"))
-                if flagged:
+                if rs_spec and mn in rs_spec["formulas"]:
+                    formulas.append({"measure": mn, "formula": rs_spec["formulas"][mn]})
+                elif mn in self.pm_formulas.get(p["id"], {}):
+                    formulas.append({"measure": mn, "formula": self.pm_formulas[p["id"]][mn]})
+                elif flagged:
                     formulas.append({"measure": mn, "formula": flagged})
                 elif mrow.get("per_insight"):
                     text = self.insight_formula(self.mindex[mn]["translation"].ir, p)
@@ -1315,6 +1439,13 @@ class IncortaPlanner:
                 (next((r for r in self.measure_rows if r["measure"] == mn), {}) or {}).get("features", []))]
             date_tables = {n.date.table for mn in ts for n in walk(self.mindex[mn]["translation"].ir)
                            if isinstance(n, TimeShift)}
+            pm_done = self.pm_formulas.get(p["id"], {})
+            if pm_done:
+                pmv = self.pm_insights[p["id"]]
+                notes.append(f"{', '.join(pm_done)} read {pmv}: the previous-period columns (<column>_PM ...) hold "
+                             f"the rows moved forward, so the dashboard's date filter picks the previous period")
+                objects.add(f"{self.names.schema}.{pmv}")
+                ts = [mn for mn in ts if mn not in pm_done]
             if ts and not any(d["table"] in date_tables for d in dims):
                 notes.append(f"{MANUAL} {', '.join(ts)} use ago(): Incorta compares with the previous period of the "
                              f"date grouping. With no date column in the insight, add Date.Date (Date Part = Month) "
@@ -1331,7 +1462,9 @@ class IncortaPlanner:
             base = ""
             dim_grain = [t for mn in mnames for r in self.measure_rows if r["measure"] == mn
                          for t in r.get("base_tables", [])]
-            if p.get("_mv"):
+            if p["id"] in self.pm_insights and self.pm_formulas.get(p["id"]):
+                base = f"{self.names.schema}.{self.pm_insights[p['id']]}"
+            elif p.get("_mv"):
                 base = f"{self.names.schema}.{p['_mv']}"
                 objects.add(base)
                 notes.append(f"built on the MV {p['_mv']} (mixed-grain measure)")
@@ -1356,8 +1489,298 @@ class IncortaPlanner:
                          "sort": _sort_text(p.get("sort_text")), "drill": drill, "objects": ", ".join(sorted(objects)),
                          "formulas": formulas, "notes": notes + list(p.get("notes") or [])[:3], "status": status,
                          "expected_rows": run.get("rows", "") if run.get("status") == "Runs" else "",
-                         "reconciled": "Not yet"})
+                         "reconciled": "Not yet", "result_set_spec": rs_spec})
         return rows, filters
+
+    def _leaf_aggs(self) -> list[tuple]:
+        """(aggregate IR, measure) of every measure that is one aggregate (Total Sales = SUM(...) with a filter): the
+        base measures a result set holds as columns."""
+        out = []
+        for m in self.measures:
+            tr = m.get("translation")
+            if tr is not None and isinstance(tr.ir, Agg):
+                out.append((tr.ir, m["name"]))
+        return out
+
+    def _pm_mvs(self):
+        """ago() needs a date grouping in the insight. An insight with ago() measures (DATEADD, PARALLELPERIOD,
+        PREVIOUSMONTH, SAMEPERIODLASTYEAR) and no date grouping reads <fact>_PM_MV instead: the fact's rows UNION
+        ALL the rows with the date moved forward by the offset, with <col>_PM columns; the measure is sum(<col>_PM).
+        The fact's joins are copied to it."""
+        self.pm_insights: dict[str, str] = {}
+        self.pm_formulas: dict[str, dict] = {}
+        self.pm: dict[str, dict] = {}
+        rels = self.model.get("relationships", [])
+        want: dict[str, dict] = {}
+        for p in self.plans:
+            dims = p.get("dims") or []
+            mnames = [x["name"] if isinstance(x, dict) else x for x in p.get("measures") or []]
+            shifts = {mn: [n for n in walk(self.mindex[mn]["translation"].ir) if isinstance(n, TimeShift)]
+                      for mn in mnames if mn in self.mindex and self.mindex[mn].get("translation") is not None
+                      and self.mindex[mn]["translation"].ir is not None}
+            ago = [n for v in shifts.values() for n in v if n.kind == "ago" and n.part in PM_MONTHS]
+            if not ago or any(d["table"] in {n.date.table for n in ago} for d in dims):
+                continue
+            facts = {a.table for n in ago for a in aggs_in(n.expr)}
+            if len(facts) != 1:
+                continue
+            fact = facts.pop()
+            date_tables = {n.date for n in ago}
+            rel = [r for r in rels if r.get("from_table") == fact and r.get("active", True)
+                   and any(r.get("to_table") == d.table and r.get("to_column") == d.column for d in date_tables)]
+            if len(rel) != 1 or len(date_tables) != 1:
+                continue
+            w = want.setdefault(fact, {"date": rel[0]["from_column"], "shifts": [], "summed": set(), "plans": []})
+            w["shifts"] += [s for s in dict.fromkeys((n.n, n.part) for n in ago) if s not in w["shifts"]]
+            for n in ago:
+                for a in aggs_in(n.expr):
+                    if a.func == "SUM" and not isinstance(a.arg, Star):
+                        w["summed"] |= {c.column for c in walk(a.arg) if isinstance(c, Col) and c.table == fact}
+            w["plans"].append((p, mnames))
+        for fact, w in want.items():
+            # the moved rows must add nothing to a current sum: zero every column a SUM of the fact reads
+            for m in self.measures:
+                tr = m.get("translation")
+                if tr is None or tr.ir is None:
+                    continue
+                for a in aggs_in(tr.ir, into_scalar=True):
+                    if a.table == fact and a.func == "SUM" and not isinstance(a.arg, Star):
+                        w["summed"] |= {c.column for c in walk(a.arg) if isinstance(c, Col) and c.table == fact}
+            mv_src = next((m for m in self.mvs if m["pbi_table"] == fact and m["name"] == self.names.objects.get(fact)),
+                          None)
+            pbi_cols = list(mv_src["columns"]) if mv_src and mv_src.get("columns") else \
+                [c for (t, c) in self.cols if t == fact and ((t, c) in self.used or self.is_calc(t, c))]
+            pbi_cols += [c for c in w["summed"] | {w["date"]} if c not in pbi_cols]
+            pbi_cols += [c for (t, c) in self.names.colmap if t == fact and c in self.names.mv_only.get(fact, set())
+                         and c not in pbi_cols]
+            col = lambda c, f=fact: self.names.column(f, c)  # noqa: E731
+            name = ident(fact) + "_PM_MV"
+            shifts = sorted(w["shifts"], key=lambda s: s[0] * PM_MONTHS[s[1]])
+            summed = [col(c) for c in pbi_cols if c in w["summed"]]
+            sql = pm_sql(self.names.object(fact), [col(c) for c in pbi_cols], col(w["date"]), summed, shifts,
+                         date_type=self.ctype(fact, w["date"]))
+            mv = {"name": name, "pbi_table": fact, "kind": "Prior-period MV",
+                  "grain": f"one row per {fact} row, plus one per row and offset", "language": "Spark SQL",
+                  "sql": sql, "reads": [self.names.object(fact)], "columns": pbi_cols,
+                  "key": "", "serves": [], "rule": "ago() without a date grouping: the rows moved forward",
+                  "reason": f"measures with DATEADD / PARALLELPERIOD / PREVIOUSMONTH in insights with no date grouping: "
+                            f"{', '.join(pm_suffix(*s) for s in shifts)} columns over {fact}[{w['date']}]",
+                  "notes": [f"current rows: pm_row = 0 and every <column>_{pm_suffix(*shifts[0])} = 0; moved rows: "
+                            f"{fact}[{w['date']}] + the offset (add_months), the summed columns 0", "a moved date "
+                            "past the end of the date table has no Date row: Power BI's DATEADD drops it too"],
+                  "reviews": [], "decision": "", "status": PROPOSED, "pm": {"fact": fact, "shifts": shifts,
+                  "summed": summed, "date": col(w["date"]), "columns": [col(c) for c in pbi_cols]}}
+            fmt = lambda c, f=fact: self.names.column(f, c)  # noqa: E731
+            for p, mnames in w["plans"]:
+                out = {}
+                for mn in mnames:
+                    tr = (self.mindex.get(mn) or {}).get("translation")
+                    if tr is None or tr.ir is None:
+                        continue
+                    f = PriorPeriodFormula(fact, f"{self.names.schema}.{name}", fmt, shifts, w["summed"],
+                                           namer=self.names.full, key_of=self.key_of, typer=self.ctype)
+                    try:
+                        out[mn] = f.r(tr.ir)
+                    except _Unsupported:
+                        continue
+                done = {mn: x for mn, x in out.items() if mn in self.mindex and any(
+                    isinstance(n, TimeShift) for n in walk(self.mindex[mn]["translation"].ir))}
+                if done:
+                    self.pm_insights[p["id"]] = name
+                    self.pm_formulas[p["id"]] = out
+                    mv["serves"].append(p["id"])
+            if not mv["serves"]:
+                continue
+            self.mvs.append(mv)
+            self.pm[fact] = mv
+            for j in [j for j in self.joins if j["child_table"] == fact and j["status"] != NOT_NEEDED]:
+                self.joins.append(dict(j, child=f"{self.names.schema}.{name}", alias="", status=PROPOSED,
+                                       id=f"J{sum(1 for x in self.joins if x['id'] != '-') + 1}",
+                                       notes=[f"copy of {j['id']} for {name} (the moved rows join on the moved date)"],
+                                       pbi_relationship=f"{j['pbi_relationship']} (for {name})"))
+
+    def check_pm(self, plan: dict) -> list[dict]:
+        """Run each prior-period MV in DuckDB on the fact's rows saved in the .pbix: sum(<col>_PM) per month must be
+        the previous month's sum(<col>), and the current rows must keep the fact's totals."""
+        import duckdb
+
+        from ..analyze.profile import load_frames
+        out = []
+        for mv in [m for m in plan["mvs"] if m.get("pm")]:
+            pm = mv["pm"]
+            fact = pm["fact"]
+            frames, _ = load_frames(self.model, {fact})
+            df = frames.get(fact)
+            if df is None:
+                out.append({"mv": mv["name"], "status": "No data", "detail": f"no rows saved for {fact}"})
+                continue
+            df = df.rename(columns={c: self.names.column(fact, c) for c in df.columns})
+            missing = [c for c in pm["columns"] if c not in df.columns]
+            con = duckdb.connect()
+            try:
+                for c in missing:                      # MV-only columns the saved rows lack: not summed, any value
+                    df[c] = None
+                con.register("_f", df)
+                sql = pm_sql("_f", pm["columns"], pm["date"], pm["summed"], pm["shifts"], dialect="duckdb")
+                con.execute(f"CREATE TABLE _pm AS {sql}")
+                bad, detail = 0, []
+                for n, part in pm["shifts"]:
+                    s, months = pm_suffix(n, part), n * PM_MONTHS[part]
+                    for c in pm["summed"]:
+                        q = (f"SELECT count(*) FROM (SELECT date_trunc('month', {pm['date']}) m, sum({c}_{s}) v FROM "
+                             f"_pm GROUP BY 1 HAVING sum({c}_{s}) <> 0) a FULL JOIN (SELECT date_trunc('month', "
+                             f"{pm['date']}) + INTERVAL ({months}) MONTH m, sum({c}) v FROM _f GROUP BY 1 HAVING "
+                             f"sum({c}) <> 0) b ON a.m = b.m WHERE a.m IS NULL OR b.m IS NULL OR abs(a.v - b.v) > "
+                             f"1e-6 * greatest(1, abs(b.v))")
+                        k = con.execute(q).fetchone()[0]
+                        bad += k
+                        if k:
+                            detail.append(f"{c}_{s}: {k} month(s) differ")
+                for c in pm["summed"]:
+                    a, b = con.execute(f"SELECT (SELECT sum({c}) FROM _pm WHERE pm_row = 0), "
+                                       f"(SELECT coalesce(sum({c}), 0) FROM _pm WHERE pm_row > 0)").fetchone()
+                    t = con.execute(f"SELECT sum({c}) FROM _f").fetchone()[0]
+                    if abs((a or 0) - (t or 0)) > 1e-6 * max(1.0, abs(t or 0)) or b:
+                        bad += 1
+                        detail.append(f"{c}: the current rows do not keep the total")
+                rows = con.execute("SELECT count(*) FROM _pm").fetchone()[0]
+                out.append({"mv": mv["name"], "status": "Match" if not bad else "Differs", "rows": rows,
+                            "detail": "; ".join(detail) or f"sum(<col>_{pm_suffix(*pm['shifts'][0])}) per month = the "
+                            f"previous month's sum(<col>) for {', '.join(pm['summed'])}"})
+            except Exception as ex:  # noqa: BLE001
+                out.append({"mv": mv["name"], "status": "SQL error", "detail": str(ex).splitlines()[0][:300]})
+            finally:
+                con.close()
+            mv["check"] = out[-1]["status"]
+            mv["check_detail"] = out[-1]["detail"]
+            mv["notes"].append(f"check on the rows saved in the .pbix: {out[-1]['status']} ({out[-1]['detail']})")
+        return out
+
+    def _topn_rows(self, rows: list[dict]):
+        """A TOPN measure of a known shape (a Top N sum or share, HomeEngine.topn_shape) is built as an insight over a
+        result set grouped by the TOPN column with a rank: Proposed, the result set is written per insight."""
+        for r in rows:
+            if r["home"] != "result_set" or r["rule"] != "topn":
+                continue
+            shape = self.home_engine.topn_shape(r["measure"])
+            if not shape:
+                continue
+            other = [n for n in r["notes"] if "TOPN" not in n and n != "no translation"]
+            if r["status"] == NEEDS_DESIGN and other:
+                continue                          # something else needs a decision too
+            t, c = shape["column"]
+            r["topn"] = shape
+            r["status"] = PROPOSED
+            r["placement"] = "Insight over a result set (Top N)"
+            r["formula"] = r["formula_expanded"] = "(per insight: the Result set and Formulas columns of Incorta Insights)"
+            r["notes"] = other + [f"Top {shape['n']}: a result set grouped by {t}[{c}] with rank() of "
+                                  f"[{shape['order_by']}]; the insight on it keeps rank <= {shape['n']}"
+                                  + (f" and divides by the total of [{shape['share_of']}]" if shape["share_of"] else "")]
+
+    def _visual(self, vid: str) -> dict:
+        return next((v for t in self.tab_closure.get("tabs", []) for v in t.get("visuals", []) if v["id"] == vid), {})
+
+    def _topn_set(self, p: dict, mnames: list[str]) -> dict | None:
+        """The result set of an insight that shows a Top N measure: grouped by the columns the total keeps, the TOPN
+        column and the filtered columns the total ignores; the measure, its total <m>_All = sum(<m>, groupBy(...))
+        and Rank = rank(groupBy(<kept>), orderBy(<order measure>)); the insight sums the rows with Rank <= N."""
+        rows = [r for r in self.measure_rows if r["measure"] in mnames and r.get("topn")]
+        if not rows:
+            return None
+        r = rows[0]
+        shape, mn = r["topn"], r["measure"]
+        rs = f"{ident(p['id'])}_RS"
+        v = self._visual(p["id"])
+        ign = (v.get("ignore") or {}).get(mn) or {}
+        removed = [tuple(x) for x in ign.get("removed", [])]
+        dims = [(d["table"], d["column"]) for d in p.get("dims") or []]
+        kept = dims
+        if shape["removal"]:
+            graph = self.translator.graph or RelGraph(self.model.get("relationships", []))
+            rm = shape["removal"]
+            removes = graph.removal(rm["tables"], [Col(*c) for c in rm["columns"]], [Col(*c) for c in rm["keep"]])
+            kept = [d for d in dims if not removes(*d)]
+        kept_full = [self.names.full(a, b) for a, b in kept]
+
+        def mformula(name):
+            row = next((x for x in self.measure_rows if x["measure"] == name), None) or {}
+            return row.get("formula") or f"[{name}]"
+        columns = [{"column": ident(shape["measure"]), "formula": mformula(shape["measure"]),
+                    "measure": shape["measure"]}]
+        if shape["share_of"]:
+            tr = (self.mindex.get(shape["share_of"]) or {}).get("translation")
+            text = self.formula(Total(expr=tr.ir), level_dims=kept_full)[0] if tr is not None and tr.ir is not None                 else None
+            columns.append({"column": f"{ident(shape['share_of'])}_All", "formula": text or "(write it: see the DAX)",
+                            "measure": shape["share_of"], "group_by": kept_full})
+        order = self.formula((self.mindex.get(shape["order_by"]) or {}).get("translation").ir)[0]             if (self.mindex.get(shape["order_by"]) or {}).get("translation") is not None else None
+        columns.append({"column": "Rank", "measure": shape["order_by"],
+                        "formula": f"rank(groupBy({', '.join(kept_full)}), orderBy({order or '[' + shape['order_by'] + ']'}"
+                                   f", {'false' if shape['desc'] else 'true'}))"})
+        top = f"sum(if({rs}.Rank <= {shape['n']}, {rs}.{ident(shape['measure'])}, 0))"
+        formula = (f"if(max({rs}.{ident(shape['share_of'])}_All) != 0, {top} / max({rs}.{ident(shape['share_of'])}_All)"
+                   f", null)" if shape["share_of"] else top)
+        col = shape["column"]
+        cols = ", ".join(f"{a}[{b}]" for a, b in removed)
+        checks = []
+        if removed:
+            checks.append(f"Rank is taken in the result set, before the {cols} filter; Power BI ranks the "
+                          f"{col[0]}[{col[1]}] values the filter leaves: the same when no {cols} filter is set, "
+                          f"otherwise rank in the insight (a Top {shape['n']} filter on {col[0]}[{col[1]}])")
+            checks.append(f"one row per {col[0]}[{col[1]}] in the result set: {cols} must not split one")
+            checks.append(f"the total must not change when the {cols} filter changes")
+        return {"kind": "topn", "rs": rs, "measures": [mn], "origins": [mn], "removed": removed,
+                "result_set_group": list(dict.fromkeys(kept + [tuple(col)] + removed)), "insight_group": dims,
+                "columns": columns, "formulas": {mn: formula}, "n": shape["n"], "column": col,
+                "filters_nowhere": False, "checks": checks}
+
+    @property
+    def _ignore_specs(self) -> dict:
+        return {v["id"]: v["ignore_filter"] for t in self.tab_closure.get("tabs", []) for v in t.get("visuals", [])
+                if v.get("ignore_filter")}
+
+    def _result_set(self, p: dict, spec: dict | None) -> dict | None:
+        """The result set of an insight whose measures ignore a dashboard filter (tabs ignore_filter spec): its
+        columns (the base measures and their level-based totals <leaf>_All = sum(<leaf>, groupBy(<kept>))) and the
+        formula of each moved measure in the insight on it."""
+        if not spec:
+            return None
+        rs = f"{ident(p['id'])}_RS"
+        leaves = self._leaf_aggs()
+        shown = list(dict.fromkeys([x["name"] if isinstance(x, dict) else x for x in p.get("measures") or []]
+                                   + spec["measures"]))
+        dims = p.get("dims") or []
+        graph = self.translator.graph or RelGraph(self.model.get("relationships", []))
+
+        def rank_dims(n):                    # the insight's other grouping columns, as result set columns
+            removes = graph.removal([x for x in n.over if isinstance(x, str)], [x for x in n.over if isinstance(x, Col)])
+            return [f"{rs}.{ident(d['column'])}" for d in dims if not removes(d["table"], d["column"])]
+        out, read = {}, []
+        for mn in shown:
+            tr = (self.mindex.get(mn) or {}).get("translation")
+            own = next((f"{ident(t['leaf'])}_All" for t in spec["totals"] if t["own"] and t["leaf"] == mn), "")
+            f = ResultSetFormula(rs, leaves, own, rank_dims=rank_dims)
+            try:
+                text = f.r(tr.ir) if tr is not None and tr.ir is not None else None
+            except _Unsupported:
+                text = None
+            read += [x for x in f.read if x not in read]
+            out[mn] = text or f"(write it over {rs}: the totals are max({rs}.<measure>_All))"
+        columns = []
+        for name in read + [b.split(" (")[0] for b in spec["base_measures"] if b.split(" (")[0] not in read]:
+            row = next((r for r in self.measure_rows if r["measure"] == name), None)
+            columns.append({"column": ident(name), "formula": (row or {}).get("formula") or "", "measure": name})
+        for t in spec["totals"]:
+            tr = (self.mindex.get(t["leaf"]) or {}).get("translation")
+            kept = [self.names.full(a, b) for a, b in t["group_by"]]
+            text = None
+            if tr is not None and tr.ir is not None:
+                ir = tr.ir
+                if t["own"]:                      # CALCULATE(SUM(...), ALL(...)) itself: its Total's inner expression
+                    ir = next((n.expr for n in walk(tr.ir) if isinstance(n, Total)), tr.ir)
+                text, _ = self.formula(Total(expr=ir), level_dims=kept)
+            columns.append({"column": f"{ident(t['leaf'])}_All", "formula": text or "(write it: see the DAX)",
+                            "measure": t["leaf"], "group_by": kept})
+        return dict(spec, rs=rs, columns=columns, formulas=out)
 
     def _is_fact(self, table: str) -> bool:
         return any(r.get("from_table") == table and r.get("from_cardinality") == "many"
@@ -1393,7 +1816,7 @@ class IncortaPlanner:
             return f"{self.names.bs}.{r['view']}.{r['incorta_name']}"
         if r and r.get("placement") == "MV at the insight grain":
             return f"{mn} (MV column)"
-        if r and r.get("ignore_on") and r["status"] != NEEDS_DESIGN:
+        if r and (r.get("ignore_on") or r.get("topn")) and r["status"] != NEEDS_DESIGN:
             return f"{mn} (insight over the result set)"
         return f"{mn} (insight formula)" if r and r["status"] != NEEDS_DESIGN else f"{mn} (decision needed)"
 
@@ -1476,18 +1899,23 @@ class IncortaPlanner:
                 f"ALL / REMOVEFILTERS / ALLEXCEPT ignores the slicer / filter on {col_text} in Power BI; Incorta has "
                 f"no per-measure 'ignore dashboard filter'",
                 "the total (share, benchmark) follows the dashboard filter in Incorta, not in Power BI",
-                f"1. per insight, build a result set grouped by the insight's columns plus {col_text}, with the base "
-                f"measures the formulas need; leave the dashboard filters on {col_text} out of the result set and "
-                f"apply all other dashboard filters. 2. build the insight on the result set: group by the insight's "
-                f"columns, apply the {col_text} filters here, and compute {', '.join(own) or 'the total'} with "
-                f"sum(x, groupBy(...)) over the columns Power BI keeps"
-                + (f"; compute {', '.join(users)} in the same insight" if users else "")
-                + f". 3. check: the total must not change when the {col_text} filter changes. The Result set column "
-                  f"of Incorta Insights has the grouping and measures of each insight", "Medium")
+                f"1. per insight, build the result set in the Result set column of Incorta Insights: group by the "
+                f"columns Power BI keeps first (groupBy needs the leading columns), then the insight's other columns, "
+                f"then {col_text}; leave the dashboard filters on {col_text} out of it and apply all others; add the "
+                f"base measures and, for each base measure of {', '.join(own) or 'the total'}, a column "
+                f"<measure>_All = sum(<measure>, groupBy(<columns Power BI keeps>)). 2. build the insight on the result "
+                f"set: group by the insight's columns, apply the {col_text} filters only to choose rows (a card with "
+                f"no grouping on them whose measures all ignore them: apply them nowhere), and read the totals as "
+                f"max(<measure>_All)" + (f"; compute {', '.join(users)} in the same insight" if users else "")
+                + f". 3. check: the total must not change when the {col_text} filter changes", "Medium")
         if self._kpi_ts:
-            self.check(f"Insights {', '.join(self._kpi_ts)}", "time-series measures (ago) in an insight without a date "
-                       "grouping", "the previous-month value is computed for the wrong period or is empty",
-                       "add Date.Date with Date Part = Month as a grouping, or show one month only", "Medium")
+            pm = ", ".join(m["name"] for m in self.pm.values())
+            self.check(f"Insights {', '.join(self._kpi_ts)}", "time-series measures in an insight without a date "
+                       "grouping that the prior-period MV does not cover (toDate: YTD / QTD, an offset with no date "
+                       "join on the fact, or a count inside the shift)",
+                       "the period-to-date or previous-period value is computed for the wrong period or is empty",
+                       "add Date.Date with Date Part = Month as a grouping, or show one month only"
+                       + (f" ({pm} covers the other ago() measures)" if pm else ""), "Medium")
         for f in self.formula_cols:
             for n in f["notes"]:
                 if n.startswith(MANUAL):
@@ -1592,6 +2020,11 @@ class IncortaPlanner:
                 m["check"] = c["status"]
                 m["check_detail"] = c.get("detail", "")
         plan["pq_checks"] = rows
+        try:
+            plan["pm_checks"] = self.check_pm(plan)
+        except Exception as ex:  # noqa: BLE001 - a bonus check
+            log.exception("prior-period checks failed")
+            plan["pm_checks_note"] = f"not run: {type(ex).__name__}: {ex}"
         try:
             plan["flag_checks"] = self.check_flags(plan)
         except Exception as ex:  # noqa: BLE001 - a bonus check
@@ -1897,17 +2330,34 @@ def _cols_text(cols) -> str:
 
 
 def ignore_filter_text(spec: dict) -> str:
-    """The Result set cell of an insight whose measures ignore a slicer / filter (tabs ignore_filter spec)."""
+    """The Result set cell of an insight whose measures ignore a slicer / filter (tabs ignore_filter spec, with the
+    result set's columns and formulas from IncortaPlanner._result_set)."""
     removed = _cols_text(spec["removed"])
-    gb = "; ".join(f"[{n}] groupBy({', '.join(f'{a}.{b}' for a, b in g)})" for n, g in spec["group_by"].items())
+    rs = spec.get("rs", "the result set")
     users = [n for n in spec["measures"] if n not in spec["origins"]]
-    return (f"Result set: group by {_cols_text(spec['result_set_group'])}; base measures "
-            f"{', '.join(f'[{n}]' if not n.endswith(')') else n for n in spec['base_measures']) or '(none)'}; "
-            f"dashboard filters on {removed} NOT applied to the result set; all other dashboard filters applied. "
-            f"Insight on the result set: group by {_cols_text(spec['insight_group'])}; apply the {removed} filter "
-            f"here; total with sum(x, groupBy(...)) over the columns Power BI keeps ({gb})"
+    cols = "; ".join(f"{c['column']} = {c['formula'] or '[' + c['measure'] + ']'}" for c in spec.get("columns", []))
+    where = (f"apply the {removed} filter nowhere (the card shows totals only)" if spec.get("filters_nowhere")
+             else f"apply the {removed} filter here only to choose rows")
+    return (f"Result set {rs}: group by {_cols_text(spec['result_set_group'])} (the columns Power BI keeps first); "
+            f"columns {cols or '(base measures)'}; dashboard filters on {removed} NOT applied to the result set; "
+            f"all other dashboard filters applied. "
+            f"Insight on {rs}: group by {_cols_text(spec['insight_group'])}; {where}; the totals are "
+            f"max({rs}.<measure>_All) (formulas in the Formulas column)"
             + (f"; {', '.join(f'[{n}]' for n in users)} computed in the same insight" if users else "")
             + f". Check: {spec['check']}")
+
+
+def topn_text(spec: dict) -> str:
+    """The Result set cell of an insight that shows a Top N measure (IncortaPlanner._topn_set)."""
+    rs, removed = spec["rs"], _cols_text(spec["removed"])
+    cols = "; ".join(f"{c['column']} = {c['formula']}" for c in spec["columns"])
+    filt = (f"dashboard filters on {removed} NOT applied to the result set; all other dashboard filters applied"
+            if spec["removed"] else "dashboard filters applied")
+    where = f"; apply the {removed} filter here only to choose rows" if spec["removed"] else ""
+    return (f"Result set {rs} (Top {spec['n']}): group by {_cols_text(spec['result_set_group'])}; columns {cols}; "
+            f"{filt}. Insight on {rs}: group by {_cols_text(spec['insight_group'])}{where}; keep the rows with "
+            f"{rs}.Rank <= {spec['n']} (formula in the Formulas column)"
+            + "".join(f". Check: {c}" for c in spec["checks"]))
 
 
 def classify_tabs(plan: dict) -> dict:
@@ -1949,11 +2399,11 @@ def classify_tabs(plan: dict) -> dict:
             continue
         t, v = tv
         homes = v.get("measure_homes") or {}
-        spec = v.get("ignore_filter") or {}
+        spec = i.get("result_set_spec") or v.get("ignore_filter") or {}
         rs = [n for n, h in homes.items() if h == "result_set" and n not in spec.get("measures", [])]
         parts = []
         if spec:
-            parts.append(ignore_filter_text(spec))
+            parts.append(topn_text(spec) if spec.get("kind") == "topn" else ignore_filter_text(spec))
         if rs:
             parts.append(f"group by {_cols_text(v['grouping'])}; measures " + ", ".join(f"[{n}]" for n in rs))
         i["result_set"] = "\n".join(parts)

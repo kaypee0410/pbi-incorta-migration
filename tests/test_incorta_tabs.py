@@ -24,7 +24,7 @@ def model_and_layout():
                                                                          "expression": "DISTINCT(Budget[SKU])"}}]})
     sales = next(t for t in m["model"]["tables"] if t["name"] == "Sales")
     sales["measures"].append({"name": "Listed Sales",
-                              "expression": "CALCULATE([Net Revenue], TREATAS(VALUES(SkuList[SKU]), Sales[SKU]))"})
+                              "expression": "CALCULATE([Total Sales], TREATAS(VALUES(SkuList[SKU]), Sales[SKU]))"})
     lay = layout()
     lay["sections"].append({"name": "s9", "displayName": "Listed", "ordinal": 9, "width": 1280, "height": 720,
                             "filters": "[]", "config": "{}",

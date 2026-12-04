@@ -734,7 +734,96 @@ class HomeEngine:
             if "running_total" in ids:      # the FILTER(ALL(d)) of a running total is not a level-based total
                 out = [m for m in out if m.rule.id != "filter_removal" or m.removal and m.removal["function"] not in
                        ("ALL", "ALLSELECTED", "REMOVEFILTERS")]
+            if "filter_removal" in ids and not self.removals(ast, home_table):
+                out = [m for m in out if m.rule.id != "filter_removal"]      # only the table RANKX / TOPN ranks
+            if "selector" in ids and "rank" in ids and self.blank_on_totals(ast):
+                out = [m for m in out if m.rule.id != "selector"]            # IF(HASONEVALUE(x), RANKX(...))
         return out
+
+    @staticmethod
+    def blank_on_totals(ast) -> bool:
+        """Every selector function is IF(HASONEVALUE(x) / ISINSCOPE(x), <RANKX ...>[, BLANK()]): the rank is blank
+        on total rows, as an Incorta rank hides its total row. Not a presentation variable."""
+        if isinstance(ast, DaxSyntaxError):
+            return False
+        guarded = set()
+        for n in ast_walk(ast):
+            if n[0] == "func" and n[1] == "IF" and len(n[2]) >= 2:
+                cond, then = n[2][0], n[2][1]
+                other = n[2][2] if len(n[2]) > 2 else ("empty",)
+                if cond[0] == "func" and cond[1] in ("HASONEVALUE", "ISINSCOPE") and any(
+                        x[0] == "func" and x[1] == "RANKX" for x in ast_walk(then)) and (
+                        other[0] == "empty" or other[0] == "func" and other[1] == "BLANK"):
+                    guarded.add(id(cond))
+        sel = [n for n in ast_walk(ast) if n[0] == "func" and n[1] in SELECTOR_FNS]
+        return bool(sel) and all(id(n) in guarded for n in sel)
+
+    @staticmethod
+    def _ranked_tables(ast) -> set:
+        """ids of the table arguments RANKX and TOPN rank (RANKX(ALL(c), ...), TOPN(n, ALL(c), ...)): the rows they
+        order, not a filter removal."""
+        out = set()
+        for n in ast_walk(ast):
+            if n[0] == "func" and n[1] == "RANKX" and n[2]:
+                out.add(id(n[2][0]))
+            elif n[0] == "func" and n[1] == "TOPN" and len(n[2]) > 1:
+                out.add(id(n[2][1]))
+        return out
+
+    def topn_shape(self, name: str) -> dict | None:
+        """CALCULATE([m], TOPN(n, ALL/VALUES(col) | col, [order])) alone (a Top N sum) or in
+        DIVIDE(<it>, CALCULATE([m2], REMOVEFILTERS / ALL(...))) (a Top N share): {n, column, order_by, desc, measure,
+        share_of, removal}. None for any other TOPN use."""
+        canon = self.idx.measure(name) or name
+        m = self.idx.measures.get(canon) or {}
+        home = m.get("table") or ""
+        ast = self.ast(canon, m.get("dax") or "")
+        if isinstance(ast, DaxSyntaxError):
+            return None
+        env = {}
+        while ast[0] == "var":
+            env.update({k: v for k, v in ast[1]})
+            ast = ast[2]
+
+        def resolve(n):
+            return env.get(n[1], n) if n[0] == "name" else n
+
+        def topn_of(calc):
+            n = resolve(calc)
+            if n[0] != "func" or n[1] != "CALCULATE" or len(n[2]) != 2 or n[2][0][0] != "ref":
+                return None
+            t = resolve(n[2][1])
+            if t[0] != "func" or t[1] != "TOPN" or len(t[2]) < 3 or t[2][0][0] != "num":
+                return None
+            tab = t[2][1]
+            if tab[0] == "func" and tab[1] in ("ALL", "VALUES", "DISTINCT") and len(tab[2]) == 1:
+                tab = tab[2][0]
+            col = self._col(tab, home)
+            order = resolve(t[2][2])
+            if not col or order[0] != "ref" or not self.idx.measure(order[1]):
+                return None
+            desc = not (len(t[2]) > 3 and t[2][3][0] == "name" and str(t[2][3][1]).upper() == "ASC")
+            return {"n": int(t[2][0][1]), "column": col, "order_by": self.idx.measure(order[1]), "desc": desc,
+                    "measure": self.idx.measure(n[2][0][1]) or n[2][0][1], "share_of": None, "removal": None}
+
+        body = resolve(ast)
+        shape = topn_of(body)
+        if shape is None and body[0] == "func" and body[1] == "DIVIDE" and len(body[2]) in (2, 3):
+            shape = topn_of(body[2][0])
+            den = resolve(body[2][1])
+            if shape is None or den[0] != "func" or den[1] != "CALCULATE" or len(den[2]) != 2                     or den[2][0][0] != "ref" or den[2][1][0] != "func" or den[2][1][1] not in REMOVAL_FNS                     or den[2][1][1] == "ALLSELECTED":
+                return None
+            shape["share_of"] = self.idx.measure(den[2][0][1]) or den[2][0][1]
+            shape["removal"] = self._removal(den[2][1], home)
+        return shape
+
+    def rank_tables(self, ast, home_table: str) -> list[dict]:
+        """RANKX(ALL(col), ...): the removal of the ranked table (the columns it ranks over)."""
+        if isinstance(ast, DaxSyntaxError):
+            return []
+        return [self._removal(n[2][0], home_table) for n in ast_walk(ast)
+                if n[0] == "func" and n[1] == "RANKX" and n[2] and n[2][0][0] == "func"
+                and n[2][0][1] in REMOVAL_FNS]
 
     def _fn_match(self, r: Rule, hit: list, ast, home_table: str) -> Match:
         m = Match(r, ", ".join(hit), check=r.reason if r.needs_check else "")
@@ -749,7 +838,9 @@ class HomeEngine:
     def removals(self, ast, home_table: str) -> list[dict]:
         if isinstance(ast, DaxSyntaxError):
             return []
-        return [self._removal(n, home_table) for n in ast_walk(ast) if n[0] == "func" and n[1] in REMOVAL_FNS]
+        ranked = self._ranked_tables(ast)
+        return [self._removal(n, home_table) for n in ast_walk(ast)
+                if n[0] == "func" and n[1] in REMOVAL_FNS and id(n) not in ranked]
 
     def _removal(self, n, home_table: str) -> dict:
         fn, args = n[1], n[2]
