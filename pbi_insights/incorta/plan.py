@@ -1041,8 +1041,38 @@ class IncortaPlanner:
         return []
 
     # ---- step 4: measures -----------------------------------------------------------------------------------
+    def _tab_homes(self) -> dict:
+        """Measure -> its latest home over the tabs (a removal that clears a tab's slicer makes it ignore_filter:
+        result_set), with the insights where it is computed over a result set and the filter columns it ignores."""
+        from ..analyze.incorta_homes import RULE_BY_ID, later
+        out: dict[str, dict] = {}
+        for t in self.tab_closure.get("tabs", []):
+            for m in t.get("measures", []):
+                if m.get("kind") != "measure":
+                    continue
+                h, r = m.get("tab_home", m["home"]), m.get("tab_rule", m["rule"])
+                e = out.setdefault(m["name"], {"home": h, "rule": r, "ignore_on": [], "removed": [], "checks": []})
+                if later(e["home"], h) != e["home"]:
+                    e["home"], e["rule"] = h, r
+                elif h == e["home"] and r == "ignore_filter":
+                    e["rule"] = r
+                e["ignore_on"] += [v for v in m.get("ignore_filter_on", []) if v not in e["ignore_on"]]
+                e["checks"] += [c for c in m.get("checks", []) if "the total must not change" in c]
+            for v in t.get("visuals", []):
+                spec = v.get("ignore_filter") or {}
+                for n in spec.get("measures", []):
+                    if n in out:
+                        out[n]["removed"] += [c for c in spec["removed"] if c not in out[n]["removed"]]
+        for e in out.values():
+            if e["rule"] == "ignore_filter":
+                e["function"] = RULE_BY_ID["ignore_filter"].incorta_function
+            elif e["ignore_on"]:
+                e["function"] = "computed in the insight over the result set"
+        return out
+
     def _measures(self) -> list[dict]:
         rows = []
+        tab_homes = self._tab_homes()
         for m in self.measures:
             tr = m.get("translation")
             ir = tr.ir if tr is not None else None
@@ -1064,6 +1094,17 @@ class IncortaPlanner:
                        needs_check=h.needs_check, placement="",
                        prereqs=[{k: v for k, v in x.items() if k in ("type", "tables", "columns", "column", "reason")}
                                 for x in h.prereqs])
+            th = tab_homes.get(m["name"])
+            if th and (th["home"], th["rule"]) != (h.home, h.rule):
+                row.update(home=th["home"], rule=th["rule"])
+                if th.get("function"):
+                    row["incorta_function"] = th["function"]
+            ignore_on = th["ignore_on"] if th else []
+            if ignore_on:
+                row["checks"] = list(dict.fromkeys(row["checks"] + th["checks"]))
+                row["needs_check"] = bool(row["checks"])
+                row["ignore_on"] = ignore_on
+                row["ignored_filters"] = [f"{t}[{c}]" for t, c in th["removed"]]
             if hard or ir is None:
                 row.update(placement="Decision needed", status=NEEDS_DESIGN)
                 row["notes"] += hard or ["no translation"]
@@ -1093,7 +1134,11 @@ class IncortaPlanner:
                                     f"counts {', '.join(tables)} rows, not fact rows")
                 rows.append(row)
                 continue
-            if per_insight:
+            row["per_insight"] = per_insight
+            if ignore_on:
+                row["placement"] = (f"Insight over a result set (ignores the {', '.join(row['ignored_filters'])} "
+                                    f"filter; {', '.join(ignore_on)})")
+            elif per_insight:
                 row["placement"] = "Insight formula (groupBy uses the insight's columns)"
             elif len(direct) >= 2 or via:
                 row["placement"] = f"Business view formula ({self.names.bs}.{view})"
@@ -1103,15 +1148,19 @@ class IncortaPlanner:
             if "ago" in used or "toDate" in used:
                 row["notes"].append("time series: add it to the Measure tray of an insight grouped by "
                                     "Date.Date (Date Part = Month)")
-            if "groupBy" in used:
+            if ignore_on:
+                row["notes"].append(f"ignores the {', '.join(row['ignored_filters'])} filter in Power BI; Incorta has "
+                                    f"no per-measure 'ignore dashboard filter', so {', '.join(ignore_on)} compute it in "
+                                    f"an insight over a result set without that filter (Incorta Insights, Result set)")
+            elif "groupBy" in used:
                 if _removal_kinds(ir) == {"ALLSELECTED"}:
                     row["notes"].append("level-based measure: groupBy() lists the insight's grouping columns that "
                                         "Power BI keeps (same order). Dashboard filters apply in Incorta, and ALLSELECTED "
                                         "keeps the slicers in Power BI too")
                 else:
-                    row["notes"].append(f"{MANUAL} level-based measure: groupBy() lists the insight's grouping columns "
-                                        f"that Power BI keeps (same order). Dashboard filters on the removed columns "
-                                        f"still apply in Incorta, while ALL / REMOVEFILTERS ignores them in Power BI")
+                    row["notes"].append("level-based measure: groupBy() lists the insight's grouping columns that "
+                                        "Power BI keeps (same order); no slicer or filter on its tabs sets the "
+                                        "columns it removes")
             if "rank" in used:
                 row["notes"].append("rank: groupBy() lists the insight's other grouping columns (rank within them); "
                                     "hide the total row (Power BI shows no rank there)")
@@ -1259,7 +1308,7 @@ class IncortaPlanner:
                 flagged = (mrow.get("flag_by_tab") or {}).get(p.get("page"))
                 if flagged:
                     formulas.append({"measure": mn, "formula": flagged})
-                elif mrow["placement"].startswith("Insight formula (groupBy"):
+                elif mrow.get("per_insight"):
                     text = self.insight_formula(self.mindex[mn]["translation"].ir, p)
                     formulas.append({"measure": mn, "formula": text})
             ts = [mn for mn in mnames if {"ago", "toDate"} & set(
@@ -1344,6 +1393,8 @@ class IncortaPlanner:
             return f"{self.names.bs}.{r['view']}.{r['incorta_name']}"
         if r and r.get("placement") == "MV at the insight grain":
             return f"{mn} (MV column)"
+        if r and r.get("ignore_on") and r["status"] != NEEDS_DESIGN:
+            return f"{mn} (insight over the result set)"
         return f"{mn} (insight formula)" if r and r["status"] != NEEDS_DESIGN else f"{mn} (decision needed)"
 
     # ---- step 2: business schema ---------------------------------------------------------------------------
@@ -1413,17 +1464,26 @@ class IncortaPlanner:
                     f"Measure {m['measure']}", f"Design {m['measure']} in Incorta",
                     _design_options(m), "(a)" if "TOPN" in m["dax"].upper() else "",
                     "; ".join(m["notes"]) or "the rule engine has no automatic home for it", source="Rule")
-        def ir_of(name):
-            tr = (self.mindex.get(name) or {}).get("translation")
-            return tr.ir if tr is not None else None
-        lbm = [m["measure"] for m in self.measure_rows if "groupBy" in m.get("features", [])
-               and _removal_kinds(ir_of(m["measure"])) != {"ALLSELECTED"}]
-        if lbm:                                            # ALLSELECTED keeps the slicers in Power BI too
-            self.check(f"Measures {', '.join(lbm)}", "REMOVEFILTERS / ALL ignores slicers on the removed table in Power "
-                       "BI; an Incorta level-based measure still applies dashboard filters on those columns",
-                       "the share / benchmark differs when a dashboard filter is set on the removed table's columns",
-                       "exclude those dashboard filters from these insights (or keep the filter off), or build an MV",
-                       "Medium")
+        ign = [m for m in self.measure_rows if m.get("ignore_on")]
+        if ign:                       # a removal that clears a slicer / filter of its tab (level_based otherwise)
+            cols = list(dict.fromkeys(c for m in ign for c in m["ignored_filters"]))
+            ids = list(dict.fromkeys(v for m in ign for v in m["ignore_on"]))
+            own = [m["measure"] for m in ign if m["rule"] == "ignore_filter"]
+            users = [m["measure"] for m in ign if m["rule"] != "ignore_filter"]
+            col_text = ", ".join(cols)
+            self.check(
+                f"Measures {', '.join(m['measure'] for m in ign)} (insights {', '.join(ids)})",
+                f"ALL / REMOVEFILTERS / ALLEXCEPT ignores the slicer / filter on {col_text} in Power BI; Incorta has "
+                f"no per-measure 'ignore dashboard filter'",
+                "the total (share, benchmark) follows the dashboard filter in Incorta, not in Power BI",
+                f"1. per insight, build a result set grouped by the insight's columns plus {col_text}, with the base "
+                f"measures the formulas need; leave the dashboard filters on {col_text} out of the result set and "
+                f"apply all other dashboard filters. 2. build the insight on the result set: group by the insight's "
+                f"columns, apply the {col_text} filters here, and compute {', '.join(own) or 'the total'} with "
+                f"sum(x, groupBy(...)) over the columns Power BI keeps"
+                + (f"; compute {', '.join(users)} in the same insight" if users else "")
+                + f". 3. check: the total must not change when the {col_text} filter changes. The Result set column "
+                  f"of Incorta Insights has the grouping and measures of each insight", "Medium")
         if self._kpi_ts:
             self.check(f"Insights {', '.join(self._kpi_ts)}", "time-series measures (ago) in an insight without a date "
                        "grouping", "the previous-month value is computed for the wrong period or is empty",
@@ -1829,6 +1889,27 @@ def run_order(mvs: list[dict]) -> list[dict]:
     return out
 
 
+_VISUAL_CHECK = re.compile(r"^\S+-\d+: ")
+
+
+def _cols_text(cols) -> str:
+    return ", ".join(f"{a}[{b}]" for a, b in cols) or "(none)"
+
+
+def ignore_filter_text(spec: dict) -> str:
+    """The Result set cell of an insight whose measures ignore a slicer / filter (tabs ignore_filter spec)."""
+    removed = _cols_text(spec["removed"])
+    gb = "; ".join(f"[{n}] groupBy({', '.join(f'{a}.{b}' for a, b in g)})" for n, g in spec["group_by"].items())
+    users = [n for n in spec["measures"] if n not in spec["origins"]]
+    return (f"Result set: group by {_cols_text(spec['result_set_group'])}; base measures "
+            f"{', '.join(f'[{n}]' if not n.endswith(')') else n for n in spec['base_measures']) or '(none)'}; "
+            f"dashboard filters on {removed} NOT applied to the result set; all other dashboard filters applied. "
+            f"Insight on the result set: group by {_cols_text(spec['insight_group'])}; apply the {removed} filter "
+            f"here; total with sum(x, groupBy(...)) over the columns Power BI keeps ({gb})"
+            + (f"; {', '.join(f'[{n}]' for n in users)} computed in the same insight" if users else "")
+            + f". Check: {spec['check']}")
+
+
 def classify_tabs(plan: dict) -> dict:
     """The tab step of the build: Incorta Tabs and Schema Prereqs rows, the tab class / result set / checks of
     each insight, and the counts by tab class and by measure home."""
@@ -1868,11 +1949,16 @@ def classify_tabs(plan: dict) -> dict:
             continue
         t, v = tv
         homes = v.get("measure_homes") or {}
-        rs = [n for n, h in homes.items() if h == "result_set"]
+        spec = v.get("ignore_filter") or {}
+        rs = [n for n, h in homes.items() if h == "result_set" and n not in spec.get("measures", [])]
+        parts = []
+        if spec:
+            parts.append(ignore_filter_text(spec))
         if rs:
-            i["result_set"] = (f"group by {', '.join(f'{a}[{b}]' for a, b in v['grouping']) or '(none)'}; measures "
-                               + ", ".join(f"[{n}]" for n in rs))
-        checks = [c for m in t.get("measures", []) if m["name"] in homes for c in m.get("checks", [])]
+            parts.append(f"group by {_cols_text(v['grouping'])}; measures " + ", ".join(f"[{n}]" for n in rs))
+        i["result_set"] = "\n".join(parts)
+        checks = [c for m in t.get("measures", []) if m["name"] in homes for c in m.get("checks", [])
+                  if not _VISUAL_CHECK.match(c) or c.startswith(f"{v['id']}:")]       # this visual's checks only
         checks += [c for c in t.get("checks", []) if v["id"] in c]
         i["notes"] = list(i.get("notes") or []) + [f"Check: {c}" for c in dict.fromkeys(checks)]
     s = plan.setdefault("summary", {})

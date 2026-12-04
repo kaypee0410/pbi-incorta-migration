@@ -24,6 +24,12 @@ table X reads X's MV, which runs before Y's (run_order). A table
 built with Power Query steps beyond select / rename / filter is a source_mv prerequisite of the tabs that use it
 (HomeEngine.source_mv), never a measure home.
 
+Ignoring a dashboard filter (confirmed in practice): Incorta has no per-measure "ignore this dashboard filter". A
+REMOVEFILTERS / ALL / ALLEXCEPT that clears a column a tab's slicer, page filter or the visual's own filter sets
+takes the tab-context rule ignore_filter (home result_set): a result set grouped by the visual's columns plus the
+removed filtered columns, without those dashboard filters, and an insight over it that applies them and computes the
+total with sum(x, groupBy(...)). Without such a filter the removal stays level_based (tabs.TabAnalyzer).
+
 RULES is the rule table (data). A rule matches a DAX function set (("fn", {...})) or a named shape detector
 (("shape", name), see SHAPES). A measure's home is the latest home among its own matching rules, the measures it
 references and the calculated columns it reads. docs/INCORTA_CAPABILITIES.md explains the table and its sources.
@@ -169,6 +175,11 @@ RULES: tuple[Rule, ...] = (
          ("shape", "running_total")),
     Rule("relatedtable", "RELATEDTABLE in a measure", "result_set", "insight over a result set",
          "an aggregate per row of another table", True, _fn("RELATEDTABLE")),
+    # result_set in a tab context (after the others: a TOPN / per-entity rule keeps its own design): the removal clears a slicer / filter of the tab (tabs.TabAnalyzer)
+    Rule("ignore_filter", "ALL / ALLEXCEPT / REMOVEFILTERS on columns a slicer or filter of the tab sets",
+         "result_set", "result set without those dashboard filters; sum(x, groupBy(...)) in the insight over it",
+         "Incorta has no per-measure 'ignore dashboard filter': the result set leaves the filter out and the insight "
+         "over it applies it", False, ("context", "ignore_filter")),
     # mv
     Rule("many_to_many", "A many-to-many relationship on the aggregated table", "mv", "MV",
          "a many-to-many relationship has no Incorta join: resolve it in an MV", False, ("shape", "many_to_many")),
@@ -696,6 +707,8 @@ class HomeEngine:
                "scanned": self.scanned_tables(ast, home_table) or ([home_table] if column else [])}
         out = []
         for r in RULES:
+            if r.match[0] == "context":         # decided by the tab (ignore_filter), not by the DAX
+                continue
             if column and not (r.match[0] == "shape" and r.match[1] in self.COLUMN_SHAPES or r.id in self.COLUMN_FN_RULES):
                 continue
             if not column and r.match[0] == "shape" and r.match[1] not in self.MEASURE_SHAPES:
@@ -788,11 +801,13 @@ class HomeEngine:
         self._col_homes[key] = h
         return h
 
-    def measure_home(self, name: str, _stack=None, collapse: frozenset = frozenset()) -> Home:
+    def measure_home(self, name: str, _stack=None, collapse: frozenset = frozenset(),
+                     ignore: frozenset = frozenset()) -> Home:
         """The measure's home. `collapse`: measures whose per-entity iterators run over one entity per cell (the
-        visual groups by every key), so per_entity does not apply to them."""
+        visual groups by every key), so per_entity does not apply to them. `ignore`: measures whose filter removal
+        clears a slicer / filter of the tab, so filter_removal becomes ignore_filter (result_set) for them."""
         canon = self.idx.measure(name) or name
-        key = (canon, collapse) if collapse else canon
+        key = (canon, collapse, ignore) if collapse or ignore else canon
         if key in self._homes:
             return self._homes[key]
         stack = _stack or set()
@@ -808,7 +823,11 @@ class HomeEngine:
         ms = self.matches(ast, m.get("table") or "")
         if canon in collapse:
             ms = [x for x in ms if x.rule.id != "per_entity"]
-        dep_homes = [self.measure_home(d, stack, collapse) for d in self.deps.get(canon, [])]
+        if canon in ignore:                      # last, as in the rule table: another result_set rule wins a tie
+            ms = [x for x in ms if x.rule.id != "filter_removal"] + [
+                Match(RULE_BY_ID["ignore_filter"], x.detail, removal=x.removal) for x in ms
+                if x.rule.id == "filter_removal"]
+        dep_homes = [self.measure_home(d, stack, collapse, ignore) for d in self.deps.get(canon, [])]
         col_homes = []
         if not isinstance(ast, DaxSyntaxError):
             for n in ast_walk(ast):
@@ -929,10 +948,27 @@ def _text(n, depth: int = 0) -> str:
     return "..."
 
 
+def removed_filters(removal: dict, grouping: list, filter_cols: list, graph) -> list:
+    """The slicer / filter columns (ordered (table, col)) a removal clears that the visual does not group by: Power
+    BI ignores those filters for the measure, Incorta's groupBy() does not (ALLSELECTED keeps them: none)."""
+    from .ir import Col
+    if removal.get("unresolved") or removal["function"] == "ALLSELECTED":
+        return []
+    removes = graph.removal(removal["tables"], [Col(*c) for c in removal["columns"]], [Col(*c) for c in removal["keep"]])
+    return [f for f in filter_cols if removes(*f) and f not in grouping]
+
+
+def kept_grouping(removal: dict, grouping: list, graph) -> list:
+    """The visual's grouping columns the removal keeps: the groupBy() of sum(x, groupBy(...))."""
+    from .ir import Col
+    removes = graph.removal(removal["tables"], [Col(*c) for c in removal["columns"]], [Col(*c) for c in removal["keep"]])
+    return [g for g in grouping if not removes(*g)]
+
+
 def level_based_check(removal: dict, grouping: list, filter_cols: list, graph) -> str:
     """"" when sum(x, groupBy(kept)) reproduces the removal for a visual grouped by `grouping` (ordered (table, col)):
-    the kept grouping columns must be the leading ones, in order, and no slicer / filter column may be cleared
-    (groupBy() changes the grouping, not the filters). Otherwise the reason."""
+    the kept grouping columns must be the leading ones, in order. A cleared slicer / filter column is not a check
+    here: it makes the measure ignore_filter (a result set) in that visual (removed_filters). Otherwise the reason."""
     from .ir import Col
     if removal.get("unresolved"):
         return f"{removal['text']}: argument(s) not in the model ({', '.join(removal['unresolved'])})"
@@ -940,11 +976,6 @@ def level_based_check(removal: dict, grouping: list, filter_cols: list, graph) -
     cleared = [g for g in grouping if removes(*g)]
     kept = [g for g in grouping if not removes(*g)]
     why = []
-    if removal["function"] != "ALLSELECTED":
-        hit = [f for f in filter_cols if removes(*f) and f not in grouping]
-        if hit:
-            why.append(f"{removal['text']} clears the slicer/filter on {', '.join(f'{t}[{c}]' for t, c in hit)}; "
-                       f"groupBy() keeps filters")
     if cleared and kept and grouping[:len(kept)] != kept:
         why.append(f"{removal['text']} keeps {', '.join(f'{t}[{c}]' for t, c in kept)}, not the leading "
                    f"grouping columns of the visual ({', '.join(f'{t}[{c}]' for t, c in grouping)})")

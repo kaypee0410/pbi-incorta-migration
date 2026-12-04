@@ -34,6 +34,7 @@ inputs. `todo` wins over everything.
 | DIVIDE, IF, SWITCH, arithmetic on measures | insight_formula | formula in the measure tray | |
 | CALCULATE with column filters (=, <>, IN, FILTER on one table) | insight_formula | a conditional inside the aggregate, or an insight filter | |
 | ALL, ALLEXCEPT, REMOVEFILTERS, ALLSELECTED (totals, share of total) | level_based | `sum(x, groupBy(...))` | when the visual's grouping order does not fit (below) |
+| ALL, ALLEXCEPT, REMOVEFILTERS on columns a slicer, page / report filter or the visual's own filter sets (tab context: `ignore_filter`) | result_set | result set without those dashboard filters; `sum(x, groupBy(...))` in the insight over it | always: the total must not change when that filter changes |
 | RANKX | rank | `rank()` / `denseRank()` | |
 | DATEADD, SAMEPERIODLASTYEAR, PARALLELPERIOD, PREVIOUSMONTH / QUARTER / YEAR | time_series | `ago()` | with a fiscal year end or a calendar table |
 | TOTALYTD / QTD / MTD, DATESYTD / QTD / MTD | time_series | `toDate()` | with a fiscal year end or a calendar table |
@@ -59,7 +60,27 @@ When `INCORTA_RESULT_SETS=off`, every `result_set` home becomes `mv`.
 
 **Level-based check.** `groupBy` columns must be the insight's grouping columns, the leading ones, in the same order.
 For each visual that shows the measure, the columns the removal keeps must be the visual's first grouping columns.
-A removal that clears a slicer or filter column is also checked: `groupBy()` changes the grouping, not the filters.
+
+**Ignoring a dashboard filter (`ignore_filter`, confirmed in practice).** Incorta has no per-measure "ignore this
+dashboard filter": `groupBy()` changes the grouping, not the filters. So, per visual, when ALL / REMOVEFILTERS /
+ALLEXCEPT (not ALLSELECTED, which keeps the slicers in Power BI too) clears a column that a slicer, a page or report
+filter, or the visual's own filter sets, and the visual does not group by it, the measure's home there is
+`result_set` (rule `ignore_filter`):
+
+- Result set: group by the visual's columns plus the removed filtered columns; the base measures the formulas need
+  (the leaf measures behind them); the dashboard filters on the removed columns are NOT applied to the result set;
+  all other dashboard filters are.
+- Insight on the result set: group by the visual's columns; apply the removed-column filters here; the total is
+  `sum(x, groupBy(...))` over the columns Power BI keeps. Measures that use the measure (a gap, a value from the
+  share) are computed in the same insight (home `result_set`, rule `inherits`).
+- Check: "the total must not change when the <columns> filter changes".
+
+Each visual has its own result set, so these do not count toward `TAB_MV_REUSE_MIN`. A measure another result-set
+rule already decides (TOPN, per entity) keeps that design and gets a check to leave the filter out of its result
+set. When no slicer or filter of the tab touches the removed columns, the measure stays `level_based`, with no
+manual check. The tab class follows from the homes (result-set). In the build plan the Incorta Measures home is the
+latest home over the tabs, the Result set column of Incorta Insights holds the spec, and manual check "Measures ...
+(insights ...)" lists the steps.
 
 ## Build first: schema prerequisites
 
@@ -135,6 +156,18 @@ measures. Tab-level points (multi-fact, a slicer that misses a fact, unrelated t
 | `INCORTA_RESULT_SETS` | on | Insights over result sets exist (Incorta 2024.1+); off turns result_set homes into mv |
 | `INCORTA_MULTI_FACT` | stitch | stitch: an insight may combine facts that share a dimension (checked); mv: such a tab gets an MV |
 | `TAB_MV_REUSE_MIN` | 3 | A result-set measure used by this many visuals on one tab makes the tab an MV |
+
+## Confirmed in practice
+
+Rules an Incorta practitioner confirmed on real builds (not in the documentation pages below):
+
+- **No per-measure "ignore dashboard filter".** A measure that ignores a slicer in Power BI (ALL / REMOVEFILTERS /
+  ALLEXCEPT on the filtered columns) is built as an insight over a result set that leaves the filter out, with the
+  filter applied in the insight over it (`ignore_filter` above). Without such a slicer, `sum(x, groupBy(...))` alone
+  is right.
+- **Business view formulas may reference other business view formulas.** An aggregate formula in a business view
+  can use another business view formula, so a measure reused by other measures stays in the business view and the
+  others reference it (`IncortaPlanner.compose`); no check is needed for it.
 
 ## Sources and what they confirm
 

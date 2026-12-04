@@ -24,7 +24,7 @@ def model_and_layout():
                                                                          "expression": "DISTINCT(Budget[SKU])"}}]})
     sales = next(t for t in m["model"]["tables"] if t["name"] == "Sales")
     sales["measures"].append({"name": "Listed Sales",
-                              "expression": "CALCULATE([Total Sales], TREATAS(VALUES(SkuList[SKU]), Sales[SKU]))"})
+                              "expression": "CALCULATE([Net Revenue], TREATAS(VALUES(SkuList[SKU]), Sales[SKU]))"})
     lay = layout()
     lay["sections"].append({"name": "s9", "displayName": "Listed", "ordinal": 9, "width": 1280, "height": 720,
                             "filters": "[]", "config": "{}",
@@ -58,8 +58,12 @@ def test_classify_tabs_is_its_own_step(result):
 def test_plan_and_tabs_give_the_same_home(result):
     res, _said, _out = result
     plan = res.data["incorta"]
-    tab_homes = {m["name"]: m["home"] for t in plan["tab_closure"]["tabs"] for m in t["measures"]
-                 if m["kind"] == "measure"}
+    from pbi_insights.analyze.incorta_homes import later
+    tab_homes: dict = {}                     # the latest home over the tabs (a tab context can move it later)
+    for t in plan["tab_closure"]["tabs"]:
+        for m in t["measures"]:
+            if m["kind"] == "measure":
+                tab_homes[m["name"]] = later(tab_homes.get(m["name"], m["tab_home"]), m["tab_home"])
     plan_homes = {m["measure"]: m["home"] for m in plan["measures"]}
     assert tab_homes and set(tab_homes) <= set(plan_homes)
     assert {n: plan_homes[n] for n in tab_homes} == tab_homes

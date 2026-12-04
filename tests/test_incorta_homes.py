@@ -10,7 +10,7 @@ from __future__ import annotations
 import pytest
 
 from pbi_insights.analyze.graph import RelGraph
-from pbi_insights.analyze.incorta_homes import (HOME_ORDER, RULES, HomeEngine, IncortaSettings, level_based_check,
+from pbi_insights.analyze.incorta_homes import (HOME_ORDER, RULES, HomeEngine, IncortaSettings, level_based_check, removed_filters,
                                                 later)
 from pbi_insights.extract.model import from_tmsl
 
@@ -328,7 +328,11 @@ def test_level_based_check_groupby_order():
     bad = level_based_check(rm, [("Product", "Category"), ("PGroup", "Name")], [], graph)
     assert ok == "" and "not the leading grouping columns" in bad
     slicer = level_based_check(rm, [("PGroup", "Name")], [("Product", "Category")], graph)
-    assert "groupBy() keeps filters" in slicer
+    assert slicer == ""                          # a cleared slicer is not a check: the visual gets ignore_filter
+    assert removed_filters(rm, [("PGroup", "Name")], [("Product", "Category")], graph) == [("Product", "Category")]
+    assert removed_filters(rm, [("Product", "Category")], [("Product", "Category")], graph) == []     # grouped by it
+    allsel = e.removals(e.ast("y", "CALCULATE([Total], ALLSELECTED(Product[Category]))"), "Sales")[0]
+    assert removed_filters(allsel, [], [("Product", "Category")], graph) == []      # ALLSELECTED keeps slicers
 
 
 def test_settings_from_env():
@@ -340,5 +344,6 @@ def test_settings_from_env():
 
 
 def test_every_rule_is_tested():
-    tested = {c[1] for c in MEASURE_CASES} | {"parameter_table", "calc_column_row", "calc_column_agg"}
+    tested = {c[1] for c in MEASURE_CASES} | {"parameter_table", "calc_column_row", "calc_column_agg",
+                                              "ignore_filter"}       # tab context: tests/test_ignore_filter.py
     assert {r.id for r in RULES} == tested - {"arithmetic"}           # arithmetic is the default, not a table row

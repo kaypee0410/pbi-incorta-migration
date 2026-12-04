@@ -37,7 +37,7 @@ from collections import Counter
 from .dax_parser import DaxSyntaxError
 from .dax_translate import ModelIndex
 from .incorta_homes import (DIRECT_HOMES, TODO, Home, HomeEngine, IncortaSettings, _snake, later,
-                             level_based_check, rank_of)
+                             RULE_BY_ID, kept_grouping, level_based_check, rank_of, removed_filters)
 from .ir import CorrAgg, aggs_in, walk as ir_walk
 from .planner import measure_dependencies
 
@@ -127,6 +127,38 @@ class TabAnalyzer:
             if not isinstance(ast, DaxSyntaxError):
                 out += self.engine.scanned_tables(ast, m.get("table") or "")
         return [t for t in dict.fromkeys(out) if t]
+
+    def ignore_spec(self, v: dict, ignore: frozenset, homes: dict, by_name: dict) -> dict | None:
+        """The result set of a visual whose measures ignore a slicer / filter (ignore_filter): grouped by the visual's
+        columns plus the removed filtered columns, the base measures the formulas need, the dashboard filters left
+        out of it; the insight over it groups by the visual's columns, applies those filters and computes the totals
+        with sum(x, groupBy(...)). Measures that use an ignore_filter measure are computed in the same insight."""
+        if not ignore:                       # a measure another result-set rule decides keeps its own design
+            return None
+        grouping = [tuple(g) for g in v["grouping"]]
+        removed = list(dict.fromkeys(c for n in ignore for c in v["ignore"][n]["removed"]))
+        moved = [n for n, h in homes.items() if n in ignore or h.home == "result_set" and h.rule == "inherits"
+                 and self._origin_name_in(n, ignore, homes)]
+        base = []
+        for n in ordered_closure(moved, self.deps):
+            if n not in moved and not self.deps.get(n) and n not in base:
+                base.append(n)
+        for n in moved:
+            if not self.deps.get(n):
+                base.append(f"{n} (its aggregate, without the filter removal)")
+        cols = ", ".join(col_text(*c) for c in removed)
+        check = f"the total must not change when the {cols} filter changes"
+        for n in ignore:
+            by_name[n]["checks"].append(f"{v['id']}: {check}")
+            by_name[n]["needs_check"] = True
+        return {"measures": moved, "origins": sorted(ignore), "removed": removed,
+                "result_set_group": list(dict.fromkeys(grouping + removed)), "base_measures": base,
+                "insight_group": grouping, "group_by": {n: v["ignore"][n]["group_by"] for n in sorted(ignore)},
+                "check": check}
+
+    def _origin_name_in(self, name: str, ignore: frozenset, homes: dict) -> bool:
+        """`name` inherits its result_set from a measure in `ignore` (through its dependencies)."""
+        return bool(set(ordered_closure([name], self.deps)) & ignore)
 
     def measure_entry(self, name: str, bound: bool) -> dict:
         m = self.idx.measures.get(name) or {}
@@ -241,7 +273,8 @@ class TabAnalyzer:
             if f["field_kind"] != "Measure" and f["resolved"]:
                 add_grain(f["field"], f"{f['level'].lower()} filter")
         grain_list = [{"table": t, "column": c, "sources": src} for (t, c), src in grain.items()]
-        filter_cols = [k for k, src in grain.items() if any(s != "grouping" for s in src)]
+        # dashboard filters (slicers, page and report filters) apply to every visual; a visual filter to its visual
+        dash_cols = [k for k, src in grain.items() if any(s not in ("grouping", "visual filter") for s in src)]
 
         # measures: closure (dependencies first) + implicit aggregates
         bound = list(dict.fromkeys(m for v in data_visuals for m in v["measures"]))
@@ -258,20 +291,31 @@ class TabAnalyzer:
                                                                                v["implicit_measures"]}
                       for v in data_visuals}
 
-        # level-based checks per visual (groupBy order, filters it would have to clear)
+        # filter removals per visual: a removal that clears a slicer / filter the visual sees -> ignore_filter
+        # (a result set without that filter); otherwise level_based, checked for the groupBy order
+        removals_of = {}
         for m in measures:
-            if m["kind"] != "measure" or "filter_removal" not in m["rules_matched"]:
-                continue
-            dax = (self.idx.measures.get(m["name"]) or {}).get("dax") or ""
-            removals = self.engine.removals(self.engine.ast(m["name"], dax), m["table"] or "")
-            for v in data_visuals:
-                if m["name"] not in closure_of[v["id"]]:
+            if m["kind"] == "measure" and "filter_removal" in m["rules_matched"]:
+                dax = (self.idx.measures.get(m["name"]) or {}).get("dax") or ""
+                removals_of[m["name"]] = self.engine.removals(self.engine.ast(m["name"], dax), m["table"] or "")
+        for v in data_visuals:
+            grouping = [tuple(g) for g in v["grouping"]]
+            own = [tuple(f["field"]) for f in v["filters"] if f["field_kind"] != "Measure" and f["resolved"]]
+            fcols = list(dict.fromkeys(dash_cols + own))
+            v["ignore"] = {}
+            for mname, rms in removals_of.items():
+                if mname not in closure_of[v["id"]]:
                     continue
-                grouping = [tuple(g) for g in v["grouping"]]
-                for r in removals:
-                    why = level_based_check(r, grouping, filter_cols, self.graph)
+                for r in rms:
+                    hit = removed_filters(r, grouping, fcols, self.graph)
+                    if hit:
+                        e = v["ignore"].setdefault(mname, {"removed": [], "group_by": kept_grouping(r, grouping,
+                                                                                                self.graph)})
+                        e["removed"] += [h for h in hit if h not in e["removed"]]
+                    why = level_based_check(r, grouping, fcols, self.graph)
                     if why:
-                        m["checks"].append(f"{v['id']}: {why}")
+                        by_name[mname]["checks"].append(f"{v['id']}: {why}")
+        for m in measures:
             m["checks"] = list(dict.fromkeys(m["checks"]))
             m["needs_check"] = bool(m["checks"])
 
@@ -283,17 +327,32 @@ class TabAnalyzer:
             collapse = frozenset(o for o, keys in keys_of.items() if o in closure_of[v["id"]] and keys
                                  and all(self.covered(k, grouping) for ks in keys for k in ks))
             v["collapsed"] = sorted(collapse)
-            v["measure_homes"] = {m["name"]: (self.engine.measure_home(m["name"], collapse=collapse).home
-                                              if m["kind"] == "measure" else m["home"])
-                                  for m in measures if m["name"] in closure_of[v["id"]]}
+            ignore = frozenset(v["ignore"])
+            vh = {m["name"]: (self.engine.measure_home(m["name"], collapse=collapse, ignore=ignore)
+                              if m["kind"] == "measure" else m["_home"])
+                  for m in measures if m["name"] in closure_of[v["id"]]}
+            v["measure_homes"] = {n: h.home for n, h in vh.items()}
+            v["measure_rules"] = {n: h.rule for n, h in vh.items()}
+            v["ignore_filter"] = self.ignore_spec(v, frozenset(n for n in ignore if vh[n].rule == "ignore_filter"),
+                                                  vh, by_name)
+            for n in ignore:
+                if vh[n].rule != "ignore_filter":     # its own result set (TOPN ...) must leave the filter out too
+                    cols = ", ".join(col_text(*c) for c in v["ignore"][n]["removed"])
+                    by_name[n]["checks"].append(f"{v['id']}: Power BI ignores the {cols} filter here: leave it out "
+                                                f"of the result set and apply it in the insight over it")
+                    by_name[n]["needs_check"] = True
         for m in measures:
-            vh = [v["measure_homes"][m["name"]] for v in data_visuals if m["name"] in v["measure_homes"]]
-            m["tab_home"] = m["home"]
-            if vh:
-                m["tab_home"] = vh[0]
-                for h in vh[1:]:
-                    m["tab_home"] = later(m["tab_home"], h)
+            vis = [v for v in data_visuals if m["name"] in v["measure_homes"]]
+            m["tab_home"], m["tab_rule"] = m["home"], m["rule"]
+            for v in vis:
+                h, r = v["measure_homes"][m["name"]], v["measure_rules"][m["name"]]
+                if v is vis[0] or later(m["tab_home"], h) != m["tab_home"]:      # the latest home over its visuals
+                    m["tab_home"], m["tab_rule"] = h, r
+            if m["tab_rule"] == "ignore_filter":
+                m["tab_reason"] = RULE_BY_ID["ignore_filter"].reason
             m["collapsed_on"] = [v["id"] for v in data_visuals if m["name"] in v["collapsed"]]
+            m["ignore_filter_on"] = [v["id"] for v in data_visuals if (v.get("ignore_filter") or {}).get(
+                "measures") and m["name"] in v["ignore_filter"]["measures"]]
 
         # facts, dimensions
         agg = list(dict.fromkeys(t for v in data_visuals for t in v["agg_tables"]))
@@ -371,6 +430,7 @@ class TabAnalyzer:
             why_mv.append({"rule": ch.rule if ch else "calc_column_agg", "measures": users,
                            "reason": f"{col}: {ch.reason if ch else 'calculated column needs an MV'}"})
         # result-set reuse
+        # (an ignore_filter result set belongs to one visual: it does not count as reuse)
         rs_origins = [m["name"] for m in measures if m["own_home"] == "result_set" and m["rule"] != "inherits"]
         for o in rs_origins:
             n = sum(1 for v in data_visuals if any(h == "result_set" and (x == o or self._origin_name(x) == o)
@@ -534,7 +594,7 @@ def reasons(tab: dict) -> list[str]:
     text = ", ".join(f"{n} {h}" for h, n in sorted(homes.items(), key=lambda x: rank_of(x[0])))
     if k == "result-set":
         rs = [_ref(m["name"]) for m in tab["measures"] if m.get("tab_home", m["home"]) == "result_set"
-              and m["rule"] != "inherits"]
+              and m.get("tab_rule", m["rule"]) != "inherits"]
         return [f"needs an insight over a result set for {', '.join(rs)}", f"homes: {text}"]
     if not tab["measures"]:
         return ["data visuals without measures (listing): build them on the base tables"]
@@ -545,12 +605,13 @@ def todos(tab: dict) -> list[str]:
     """One line at most per measure: its home needs work (todo, mv, result_set from its own DAX) or a check."""
     out = []
     for m in tab["measures"]:
-        own = m["rule"] != "inherits" and m.get("tab_home", m["home"]) in (TODO, "mv", "result_set")
+        rule = m.get("tab_rule", m["rule"])
+        own = rule != "inherits" and m.get("tab_home", m["home"]) in (TODO, "mv", "result_set")
         if not own and not m["needs_check"]:
             continue
         parts = []
         if own:
-            parts.append(f"{m.get('tab_home', m['home'])} via {m['rule']}: {m['reason']}")
+            parts.append(f"{m.get('tab_home', m['home'])} via {rule}: {m.get('tab_reason', m['reason'])}")
         parts += m["checks"]
         out.append(f"{_ref(m['name'])} " + "; ".join(dict.fromkeys(parts)))
     return out
