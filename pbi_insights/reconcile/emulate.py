@@ -16,7 +16,7 @@ import logging
 from ..analyze.ir import Agg, Bin, Col, Fn, InList, IsNull, Lit, Null, Un
 from ..incorta.plan import NEEDS_DESIGN, flag_sql, ident, run_order
 from .compare import _ISO
-from .formula import Compiler, NotRun, parse, sql_str
+from .formula import AGG, AgoFound, Compiler, NotRun, parse, sql_str
 
 log = logging.getLogger(__name__)
 
@@ -152,15 +152,20 @@ class Emulator:
         header = [f"{t}[{c}]" for t, c in dims] + [s.name for s in specs]
         notes: list[str] = []
         rs = ins.get("result_set_spec") or {}
+        topn = vp.get("topn")
+        if topn:
+            topn = dict(topn, formula=self.measure_formula(ins, _Spec(topn["measure"])))
         if rs.get("rs") and rs.get("columns"):
-            rows = self._result_set(ins, rs, dims, specs, filters, slicer, notes)
+            rows = self._result_set(ins, rs, dims, specs, filters, slicer, notes, topn)
         elif ins.get("base_fields"):
+            if topn:
+                raise NotRun("a Top N filter on a Base Field per measure insight is not emulated")
             rows = self._per_measure(ins, dims, specs, filters, slicer, notes)
         else:
             if not base:
                 raise NotRun("no base table")
             forms = [self.measure_formula(ins, s) for s in specs]
-            rows = self._query(base, dims, forms, filters, slicer, notes)
+            rows = self._query(base, dims, forms, filters, slicer, notes, topn=topn)
         return header, rows, notes
 
     def _per_measure(self, ins, dims, specs, filters, slicer, notes):
@@ -178,23 +183,95 @@ class Emulator:
                 merged.setdefault(tuple(r[:len(dims)]), [None] * len(specs))[k] = r[-1]
         return [key + tuple(v) for key, v in merged.items()]
 
-    def _query(self, base, dims, forms, filters, slicer, notes, rs_cte=None):
-        q = _Query(self, base, rs_cte)
-        groups = [q.dim(t, c) for t, c in dims]
-        comp = Compiler(q.ref, groups)
-        exprs = [comp(parse(f)) for f in forms]
+    def _where(self, q, filters, slicer, notes, what) -> list[str]:
         where = [q.filter(f) for f in filters]
         if slicer:
             w = q.slicer(slicer)
             if w is None:
-                notes.append(f"dashboard filter {slicer['table']}[{slicer['column']}] does not reach "
-                             f"{base}: ignored, as in Incorta")
+                note = (f"dashboard filter {slicer['table']}[{slicer['column']}] does not reach {what}: ignored, "
+                        f"as in Incorta")
+                if note not in notes:
+                    notes.append(note)
             else:
                 where.append(w)
+        return where
+
+    def _query(self, base, dims, forms, filters, slicer, notes, topn=None):
+        q = _Query(self, base)
+        groups = [q.dim(t, c) for t, c in dims]
+        comp = Compiler(q.ref, groups)
+        try:
+            exprs = [comp(parse(f)) for f in forms]
+        except AgoFound:
+            if topn:
+                raise NotRun("a Top N filter next to ago() is not emulated") from None
+            return self._query_ago(base, dims, forms, filters, slicer, notes)
+        where = self._where(q, filters, slicer, notes, base)
+        if topn:
+            where.append(self._topn(q, comp, topn, where))
         sql = q.sql(groups, exprs, where)
         return [tuple(r) for r in self.con.execute(sql).fetchall()]
 
-    def _result_set(self, ins, rs, dims, specs, filters, slicer, notes):
+    def _topn(self, q, comp, topn, where) -> str:
+        """The rows of the Top N filter's column whose order measure ranks within N (ties kept, as TOPN keeps them;
+        blank values never rank), under the same filters."""
+        col = q.dim(topn["table"], topn["column"]) if q.rs is None else q.rs_col(self.col(topn["table"],
+                                                                                        topn["column"]))
+        order = comp(parse(topn["formula"]))
+        sub = q.sql([col], [order], list(where))
+        direction = "DESC" if topn.get("desc", True) else "ASC"
+        return (f"{col} IN (SELECT k0 FROM (SELECT k0, RANK() OVER (ORDER BY m0 {direction}) AS __r FROM ({sub}) "
+                f"AS __t WHERE m0 IS NOT NULL) AS __u WHERE __r <= {int(topn['n'])})")
+
+    def _query_ago(self, base, dims, forms, filters, slicer, notes):
+        """A formula with ago(): the aggregates of the current period are columns of one grouped query (c), each
+        ago() aggregate a column of the same query with the base's dates moved forward by the offset before the
+        join to the date object (a<k>: the previous period lands on the current period's grouping values); the
+        rows are every grouping value of either, joined on the grouping values."""
+        qc = _Query(self, base)
+        gc = [qc.dim(t, c) for t, c in dims]
+        parts: list[str] = []
+        agos: list[tuple] = []
+
+        def part(sql):
+            parts.append(sql)
+            return f'c."p{len(parts) - 1}"'
+
+        def ago(name, inner, args):
+            agos.append((name, inner, args))
+            return f'a{len(agos) - 1}."v"'
+        finals = [Compiler(qc.ref, gc, part_hook=part, ago_hook=ago)(parse(f)) for f in forms]
+        keys = [f"k{i}" for i in range(len(dims))]
+        cur = qc.sql(gc, parts, self._where(qc, filters, slicer, notes, base),
+                     names=keys + [f"p{j}" for j in range(len(parts))]) if parts else None
+        prevs = []
+        for name, inner, args in agos:
+            if len(args) < 2 or args[0][0] != "ref" or args[1][0] != "num":
+                raise NotRun("ago() not emulated (date column, offset, date part expected)")
+            ref = args[0][1]
+            unit = (args[2][1] if len(args) > 2 and args[2][0] == "str" else "MONTH").upper()
+            if unit not in ("DAY", "WEEK", "MONTH", "QUARTER", "YEAR"):
+                raise NotRun(f"ago() date part {unit} is not emulated")
+            qs = _Query(self, base, shift=(".".join(ref[:-1]), ref[-1], int(float(args[1][1])), unit))
+            gs = [qs.dim(t, c) for t, c in dims]
+            body = Compiler(qs.ref, gs)(inner)
+            agg = f"COUNT(DISTINCT {body})" if name == "distinct" else f"{AGG[name]}({body})"
+            where = self._where(qs, filters, slicer, notes, base)
+            if not qs.shifted:
+                raise NotRun("ago() without a grouping or filter on its date object is not emulated")
+            prevs.append(qs.sql(gs, [agg], where, names=keys + ["v"]))
+        srcs = ([("c", cur)] if cur else []) + [(f"a{k}", sql) for k, sql in enumerate(prevs)]
+        if not keys:
+            frm = " CROSS JOIN ".join(f"({sql}) AS {al}" for al, sql in srcs)
+            return [tuple(r) for r in self.con.execute(f"SELECT {', '.join(finals)} FROM {frm}").fetchall()]
+        kk = ", ".join(keys)
+        union = " UNION ".join(f"SELECT {kk} FROM ({sql}) AS u{n}" for n, (_, sql) in enumerate(srcs))
+        joins = " ".join(f"LEFT JOIN ({sql}) AS {al} ON " + " AND ".join(f"{al}.{k} IS NOT DISTINCT FROM kk.{k}"
+                                                                          for k in keys) for al, sql in srcs)
+        sel = ", ".join([f"kk.{k}" for k in keys] + finals)
+        return [tuple(r) for r in self.con.execute(f"SELECT {sel} FROM ({union}) AS kk {joins}").fetchall()]
+
+    def _result_set(self, ins, rs, dims, specs, filters, slicer, notes, topn=None):
         base = ins.get("base_table") or ""
         removed = {tuple(x) for x in rs.get("removed") or []}
         group = [tuple(x) for x in rs.get("result_set_group") or []]
@@ -219,18 +296,34 @@ class Emulator:
         exprs = [oc(parse(self.measure_formula(ins, s))) for s in specs]
         ow = []
         if slicer and not inner_slicer:
-            col = self.col(slicer["table"], slicer["column"])
-            ow.append(equals(outer.rs_col(col), slicer["value"]))
+            if rs.get("filters_nowhere"):
+                notes.append(f"dashboard filter {slicer['table']}[{slicer['column']}] applied nowhere (the card shows "
+                             f"totals only), as the plan says")
+            else:
+                col = self.col(slicer["table"], slicer["column"])
+                ow.append(equals(outer.rs_col(col), slicer["value"]))
+        if topn:
+            ow.append(self._topn(outer, oc, topn, ow))
         return [tuple(r) for r in self.con.execute(outer.sql(og, exprs, ow)).fetchall()]
+
+
+class _Spec:
+    """A measure known by name only (the order measure of a Top N filter)."""
+
+    def __init__(self, name: str):
+        self.name, self.ir = name, None
 
 
 class _Query:
     """FROM <base> b LEFT JOIN the parents it reaches (child -> parent), or FROM a result set CTE."""
 
-    def __init__(self, em: Emulator, base: str | None, rs=None):
-        self.em, self.base, self.rs = em, base, rs
+    def __init__(self, em: Emulator, base: str | None, rs=None, shift=None):
+        """shift = (date object, date column, offset, part): the join to that object reads the child's date moved
+        forward by the offset (ago())."""
+        self.em, self.base, self.rs, self.shift = em, base, rs, shift
         self.joins: list[str] = []
         self.alias: dict[tuple, str] = {(): "b"}
+        self.shifted = False
 
     # objects reachable from the base: BFS over the build's joins
     def path(self, obj: str):
@@ -257,10 +350,18 @@ class _Query:
                 a = f"j{len(self.alias)}"
                 prev = self.alias[p[:k - 1]]
                 parent, cc, pc = p[k - 1]
-                on = " AND ".join(f'{prev}."{x}" = {a}."{y}"' for x, y in zip(cc, pc))
+                on = " AND ".join(self._on(prev, x, a, parent, y) for x, y in zip(cc, pc))
                 self.joins.append(f"LEFT JOIN {qname(parent)} AS {a} ON {on}")
                 self.alias[p[:k]] = a
         return self.alias[p]
+
+    def _on(self, prev: str, x: str, a: str, parent: str, y: str) -> str:
+        sh = self.shift
+        if sh and parent.lower() == sh[0].lower() and y.lower() == sh[1].lower():
+            self.shifted = True
+            return (f'CAST(CAST({prev}."{x}" AS DATE) + INTERVAL ({sh[2]}) {sh[3]} AS DATE) = '
+                    f'CAST({a}."{y}" AS DATE)')
+        return f'{prev}."{x}" = {a}."{y}"'
 
     def column(self, obj: str, col: str) -> str | None:
         p = self.path(obj)

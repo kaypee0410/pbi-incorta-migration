@@ -2483,12 +2483,15 @@ class IncortaPlanner:
                          "title": p.get("title") or _auto_title(mnames, dims), "pbi_visual": vt, "visualization": viz,
                          "base_table": base, "dimensions": ", ".join(dim_refs),
                          "measures": ", ".join(self._measure_ref(mn) for mn in mnames),
-                         "filters": "; ".join(_filter_text(f) for f in p.get("filters") or []),
+                         "filters": "; ".join([_filter_text(f) for f in p.get("filters") or []]
+                                              + ([visual_topn_text(p["topn"])] if p.get("topn") else [])),
+                         "topn": p.get("topn"),
                          "sort": _sort_text(p.get("sort_text")), "drill": drill, "objects": ", ".join(sorted(objects)),
                          "formulas": formulas, "notes": ([order_note] if order_note else []) + notes
                          + list(p.get("notes") or [])[:3], "status": status,
                          "expected_rows": run.get("rows", "") if run.get("status") == "Runs" else "",
-                         "reconciled": "Not yet", "result_set_spec": rs_spec, "base_fields": [], "base_text": ""})
+                         "reconciled": "-" if vt == "slicer" else "Not yet", "result_set_spec": rs_spec,
+                         "base_fields": [], "base_text": ""})
         return rows, filters
 
     def _leaf_aggs(self) -> list[tuple]:
@@ -3377,6 +3380,12 @@ def _auto_title(mnames, dims) -> str:
     if mnames:
         return f"{', '.join(mnames)} by {', '.join(d['column'] for d in dims)}"
     return ", ".join(d["column"] for d in dims)
+
+
+def visual_topn_text(t: dict) -> str:
+    """A visual-level Top N filter as the Incorta insight carries it."""
+    word = "Top" if t.get("desc", True) else "Bottom"
+    return f"{word} N {t['n']} by {t['measure']} on {t['table']}[{t['column']}]"
 
 
 def _filter_text(f) -> str:

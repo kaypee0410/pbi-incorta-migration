@@ -11,6 +11,10 @@ class NotRun(Exception):
     """The insight cannot be emulated; the message says why."""
 
 
+class AgoFound(Exception):
+    """An aggregate with ago(): the caller compiles the formula again in parts mode (see Compiler)."""
+
+
 _TOKEN = re.compile(r'\s*(?:(?P<num>\d+(?:\.\d+)?(?:[eE][-+]?\d+)?)|(?P<str>"(?:[^"\\]|\\.)*")'
                     r'|(?P<id>[^\W\d]\w*(?:\.\w+)*)|(?P<op><=|>=|!=|<>|[-+*/=<>(),]))')
 
@@ -124,8 +128,12 @@ class Compiler:
     """Compile a parsed formula in a query context: `ref(parts)` gives the SQL of a column (or a parsed formula to
     expand, for a business view measure); `groups` are the query's grouping expressions (groupBy() keeps some)."""
 
-    def __init__(self, ref, groups: list[str]):
+    def __init__(self, ref, groups: list[str], part_hook=None, ago_hook=None):
+        """part_hook(sql) / ago_hook(agg name, inner node, ago args): parts mode, for formulas with ago(): every
+        aggregate becomes a column of a grouped query (part_hook returns the reference to it) and every aggregate
+        with ago() a column of the shifted query (ago_hook)."""
         self.ref, self.groups = ref, groups
+        self.part_hook, self.ago_hook = part_hook, ago_hook
         self.depth = 0
 
     def __call__(self, node) -> str:
@@ -187,14 +195,22 @@ class Compiler:
             other = self.c(a[2]) if len(a) > 2 else "NULL"
             return f"(CASE WHEN {self.c(a[0])} THEN {self.c(a[1])} ELSE {other} END)"
         if name in AGG or name == "distinct":
+            if len(a) == 2 and a[1][0] == "call" and a[1][1] == "ago":
+                if self.ago_hook is None:
+                    raise AgoFound()
+                return self.ago_hook(name, a[0], a[1][2])
             inner = f"COUNT(DISTINCT {self.c(a[0])})" if name == "distinct" else f"{AGG[name]}({self.c(a[0])})"
             if len(a) == 1:
-                return inner
+                return self.part_hook(inner) if self.part_hook else inner
+            if self.part_hook:
+                raise NotRun("groupBy() next to ago() is not emulated")
             if name in ("distinct", "avg"):
                 raise NotRun(f"{name}() with groupBy() is not emulated")
             outer = {"count": "SUM"}.get(name, AGG[name])
             return f"{outer}({inner}) OVER ({self._partition(a[1])})"
         if name in ("rank", "denserank"):
+            if self.part_hook:
+                raise NotRun("rank next to ago() is not emulated")
             if len(a) != 2 or a[1][0] != "call" or a[1][1] != "orderby":
                 raise NotRun(f"{name}() not emulated (groupBy, orderBy expected)")
             order = a[1][2]

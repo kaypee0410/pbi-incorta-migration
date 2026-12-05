@@ -44,6 +44,8 @@ def _plans(data: dict) -> dict:
 def _blocked(vp: dict) -> str:
     """A visual whose query cannot be rebuilt exactly (a filter the planner skipped): the reason, else ''."""
     for r in vp.get("reviews") or []:
+        if vp.get("topn") and str(r).startswith(("Top N ", "Bottom N ")):
+            continue                                  # carried into the insight and emulated
         low = str(r).lower()
         if "filter" in low and ("top n" in low or "topn" in low or "measure" in low or "not translated" in low
                                 or "manual sql" in low):

@@ -99,14 +99,24 @@ def dax_measure(spec, model_measures: set) -> str:
 
 def dax_query(vp: dict, model_measures: set, slicer: dict | None = None) -> str:
     """The insight's SUMMARIZECOLUMNS: its grouping columns, the visual / page / report filters (not the saved slicer
-    selections), the variant's slicer value, its measures."""
-    args = [dax_col(d.table, d.column) for d in vp["dims"]]
-    args += [dax_filter(f) for f in vp["filters"] if not str(f.text).startswith("Slicer:")]
+    selections), the variant's slicer value, its measures. A visual Top N filter: the N values of its column by its
+    measure under the same filters (TOPN keeps ties; SUMMARIZECOLUMNS drops blank values), applied with TREATAS."""
+    flt = [dax_filter(f) for f in vp["filters"] if not str(f.text).startswith("Slicer:")]
     if slicer:
-        args.append(f"TREATAS({{{dax_lit(slicer['value'])}}}, {dax_col(slicer['table'], slicer['column'])})")
+        flt.append(f"TREATAS({{{dax_lit(slicer['value'])}}}, {dax_col(slicer['table'], slicer['column'])})")
+    head = ""
+    topn = vp.get("topn")
+    if topn:
+        col = dax_col(topn["table"], topn["column"])
+        m = "[" + topn["measure"].replace("]", "]]") + "]"
+        inner = ", ".join([col] + flt + [f'"__v", {m}'])
+        head = (f"DEFINE\n    VAR __topn = TOPN({int(topn['n'])}, SUMMARIZECOLUMNS({inner}), [__v], "
+                f"{'DESC' if topn.get('desc', True) else 'ASC'})\n")
+        flt = flt + [f'TREATAS(SELECTCOLUMNS(__topn, "__k", {col}), {col})']
+    args = [dax_col(d.table, d.column) for d in vp["dims"]] + flt
     for s in vp["measures"]:
         args.append('"' + s.name.replace('"', '""') + '", ' + dax_measure(s, model_measures))
-    return "EVALUATE\nSUMMARIZECOLUMNS(\n    " + ",\n    ".join(args) + "\n)"
+    return head + "EVALUATE\nSUMMARIZECOLUMNS(\n    " + ",\n    ".join(args) + "\n)"
 
 
 def first_value_query(t: str, c: str) -> str:

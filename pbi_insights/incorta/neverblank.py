@@ -7,7 +7,7 @@ turns the matching reconcile differences into "Accepted difference (D#)".
 from __future__ import annotations
 
 from ..analyze.ir import (Agg, Bin, BlankArith, Case, Col, Fn, InList, IsNull, Lit, Null, Rank, SafeDiv, Scalar,
-                          TimeShift, Total, Un, walk)
+                          TimeShift, Total, Un, children, walk)
 
 TOPIC = "{dim} rows without {fact} rows (never-blank measures)"
 CMP = {"=", "==", "<>", "!=", "<", ">", "<=", ">=", "AND", "OR"}
@@ -86,6 +86,19 @@ def _clears(t: Total, dim: str, fixed: set, removal, grouping: set) -> bool:
     return True
 
 
+def ignores(n, dim: str, fixed: set, removal=None, grouping: set | None = None) -> bool:
+    """Does the measure ignore the filters on `dim` (every aggregate of another table sits in a Total that clears
+    them, or in a filter-independent Scalar)? Such a measure shows the same value whatever the member, so a member
+    without fact rows makes no difference (a benchmark card)."""
+    if isinstance(n, Scalar):
+        return True
+    if isinstance(n, Total) and _clears(n, dim, fixed, removal, grouping or set()):
+        return True
+    if isinstance(n, Agg) and n.table != dim:
+        return False
+    return all(ignores(c, dim, fixed, removal, grouping) for c in children(n))
+
+
 def _cond(c, dim: str, fixed: set) -> bool | None:
     """The value of an IF condition for a member of `dim` without fact rows: HASONEVALUE (a distinct count of a fixed
     column of dim = 1) is true; anything else unknown."""
@@ -153,8 +166,8 @@ def find(planner) -> list[dict]:
                 continue
             removal = graph.removal if graph is not None else None
             nbm = [mn for mn, ir in irs.items() if never_blank(ir, dim, fixed, removal, dims) is True]
-            if not nbm:
-                continue
+            if not nbm or all(ignores(ir, dim, fixed, removal, dims) for ir in irs.values()):
+                continue                          # no measure, or every measure ignores dim: no difference
             e = found.setdefault((fact, dim), {"fact": fact, "dim": dim, "measures": [], "insights": [],
                                                "ranks": {}, "cards": []})
             e["measures"] += [m for m in nbm if m not in e["measures"]]

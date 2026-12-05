@@ -165,6 +165,27 @@ def condition(c: dict, aliases: dict) -> tuple[str, dict]:
     return "UNPARSED: " + raw, {"op": "unparsed", "raw": raw}
 
 
+def _topn(flt: dict) -> dict | None:
+    """A Top N filter's subquery -> {n, desc, table, column, by: {kind, table, field, agg?}} (None when the shape
+    is not the one Power BI writes: one selected column, one order-by, a Top count)."""
+    for src in flt.get("From") or []:
+        q = (((src.get("Expression") or {}).get("Subquery") or {}).get("Query")) or {}
+        if not q:
+            continue
+        aliases = {x["Name"]: x.get("Entity") for x in q.get("From", []) if "Name" in x}
+        sel, order, n = q.get("Select") or [], q.get("OrderBy") or [], q.get("Top")
+        if len(sel) != 1 or len(order) != 1 or not isinstance(n, int) or n <= 0:
+            return None
+        col = field_ref(sel[0], aliases)
+        by = field_ref(order[0].get("Expression") or {}, aliases)
+        if col.get("kind") != "Column" or not col.get("table") or not col.get("field") or not by.get("field"):
+            return None
+        return {"n": n, "desc": order[0].get("Direction", 2) == 2, "table": str(col["table"]),
+                "column": str(col["field"]), "by": {k: (str(v) if v is not None and k != "implicit" else v)
+                                                    for k, v in by.items()}}
+    return None
+
+
 def parse_filters(filters, level: str) -> list[dict]:
     out = []
     for f in filters or []:
@@ -172,6 +193,15 @@ def parse_filters(filters, level: str) -> list[dict]:
         fld = field_ref(expr) if expr else {"table": None, "field": None, "kind": None}
         flt = f.get("filter")
         texts, trees = [], []
+        topn = _topn(flt) if flt and f.get("type") == "TopN" else None
+        if topn:
+            by = ref_text(topn["by"]) if topn["by"].get("kind") != "Measure" else f"[{topn['by']['field']}]"
+            word = "Top" if topn["desc"] else "Bottom"
+            out.append({"level": level, "table": topn["table"], "field": topn["column"], "field_kind": "Column",
+                        "filter_type": "TopN", "condition": f"{word} {topn['n']} {topn['table']}[{topn['column']}] by {by}",
+                        "condition_tree": [], "applied": True, "topn": topn,
+                        "hidden_in_view": bool(f.get("isHiddenInViewMode")), "locked": bool(f.get("isLockedInViewMode"))})
+            continue
         if flt:
             aliases = {x["Name"]: x.get("Entity") for x in flt.get("From", []) if "Name" in x}
             for w in flt.get("Where", []):
