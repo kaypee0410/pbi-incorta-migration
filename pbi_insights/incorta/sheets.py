@@ -102,6 +102,13 @@ def add_incorta_sheets(wb, plan: dict, files: dict | None = None) -> None:
              _notes(i["notes"])] for i in plan["insights"]],
            [60, 140, 150, 90, 220, 150, 170, 170, 260, 300, 320, 420, 200, 160, 200, 260, 70, 80, 90, 360],
            wrap=(5, 9, 10, 11, 13, 16, 20), code=(12,), nums={17: "#,##0"})
+    if plan.get("reconciliation"):
+        _sheet(wb, "Reconciliation",
+               ["Insight", "Tab", "Title", "Variant", "Dashboard filter", "Result", "Power BI rows", "Incorta rows",
+                "First keys", "Notes"],
+               [[r["insight"], r["tab"], r["title"], r["variant"], r["filter"], r["result"], r["rows_truth"],
+                 r["rows_incorta"], r["keys"], r["notes"]] for r in plan["reconciliation"]],
+               [60, 150, 220, 140, 220, 260, 80, 80, 260, 360], wrap=(3, 5, 6, 9, 10), nums={7: "#,##0", 8: "#,##0"})
     _sheet(wb, "Decision Log",
            ["ID", "Round", "Topic", "Decision", "Options", "Recommendation", "Reason", "Owner", "Date", "Status",
             "Source"],
@@ -129,6 +136,9 @@ def write_build_plan(plan: dict, path, files: dict | None = None, overview: list
             ("Dashboard filters", s["dashboard_filters"]),
             ("Filter x insight pairs not reached (before / after the fix)",
              f"{s.get('filter_reach_fails_before', 0)} / {s.get('filter_reach_fails', 0)}"),
+            ("Insights reconciled with Power BI",
+             ", ".join(f"{k} {v}" for k, v in sorted((s.get("reconciled") or {}).items(), key=lambda kv: -kv[1]))
+             + (f" (truth: {s['reconcile_truth']})" if s.get("reconcile_truth") else "") or "not run (--reconcile)"),
             ("Decisions to settle", s["decisions"]),
             ("Manual checks", s["manual_checks"]), ("Complexity", s["complexity"]),
             ("Tabs by Incorta class", ", ".join(f"{k} {v}" for k, v in (s.get("tab_classes") or {}).items()) or "-"),

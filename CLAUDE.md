@@ -8,7 +8,9 @@ This file is a starter: grow it as the project grows (decisions, conventions, go
 ## Commands (Windows, from the project folder with .venv active)
 - Set up: `python -m venv .venv`, `.venv\Scripts\activate`, `pip install -r requirements.txt -r requirements-dev.txt`
 - Web app: `python app.py` then open http://127.0.0.1:5001 (or double-click `run.bat`)
-- CLI: `python -m pbi_insights samples\MyReport.pbix --out outputs [--data] [--incorta]`
+- CLI: `python -m pbi_insights samples\MyReport.pbix --out outputs [--data] [--incorta [--reconcile [saved]]]`
+  (`--reconcile` needs the report open in Power BI Desktop and `PBI_CHECK_MCP_CMD` / `PBI_CHECK_MCP_ARGS` in `.env`,
+  see `.env.example`; `--reconcile saved` reuses the truth CSVs of an earlier run)
 - Tests: `python -m pytest -q` (put real files in `samples/` to also run the sample test)
 
 ## How it works
@@ -40,6 +42,16 @@ This file is a starter: grow it as the project grows (decisions, conventions, go
    "Incorta Tabs" and "Schema Prereqs" sheets; key / scope flags (TREATAS over a key set) become 0/1 columns on Y's
    source MV (`_flag_columns`, `flag_sql`, checked on saved rows by `check_flags`); the package gets `tabs/`
    (tab-closure.json, one brief.md per tab). Rules: docs/INCORTA_CAPABILITIES.md.
+10. Reconcile (with `--incorta --reconcile`, after "Classify tabs"): `reconcile/truth.py` asks the open Power BI
+   Desktop (stdio MCP client, no extra dependency) one `SUMMARIZECOLUMNS` per insight and variant (no slicer, then
+   each dashboard filter of the tab at its first value) and saves `outputs/<stem>_truth/<insight>__<variant>.csv`;
+   `reconcile/emulate.py` runs the Incorta build in DuckDB on the saved rows (derived MVs in run order, then each
+   insight: base + joins child -> parent, filters, the Incorta formula through `reconcile/formula.py`; result set =
+   CTE, Base Field per measure = one query per fact); `reconcile/compare.py` joins on the grouping values (0.01 abs
+   or 1e-6 rel) -> Match / Match (blank shown as 0) / Extra rows in Incorta / Differs / Missing rows / Not run. The
+   insight's "Reconciled" cell is its worst variant; "Reconciliation" sheet; Overview counts. Rows stay in the CSV
+   files and the workbook: summary, warnings and logs carry counts only (the AI layer reads the summary).
+   Details: docs/RECONCILE.md.
 
 ## Conventions
 - Robustness (any legal .pbix must produce a workbook): every model leaves the readers through
@@ -103,4 +115,5 @@ This file is a starter: grow it as the project grows (decisions, conventions, go
 - Incorta plan round trip: read an edited build-plan workbook back (approved rows) and regenerate the package.
 - TOPN-style measures (Top N share) have no automatic Incorta home: Decision Log + manual design.
 - Thin reports (live connection) have no model inside: export a .pbit or use the model's own .pbix.
-- Compare test-run results with Power BI's rendered visuals for sign-off.
+- Reconcile does not emulate yet: ago() / toDate() / lookup(), hand-built tab MVs, listing tables without a
+  measure, visuals with a Top N or measure filter (all reported as Not run with the reason).

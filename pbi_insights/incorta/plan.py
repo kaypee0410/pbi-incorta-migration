@@ -3238,7 +3238,8 @@ class IncortaPlanner:
                 "filter_reach": {"before": self.reach_before, "after": self.reach_after},
                 "pq_lineage": self._lineage(), "tab_closure": self.tab_closure, "flags": self.flags,
                 "names": {"schema": self.names.schema, "business_schema": self.names.bs,
-                          "objects": self.names.objects, "raw": self.names.raw}}
+                          "objects": self.names.objects, "raw": self.names.raw,
+                          "columns": {f"{t}[{c}]": self.names.column(t, c) for (t, c) in self.cols}}}
 
 
 # ---------------------------------------------------------------------------------------------- utilities

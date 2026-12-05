@@ -21,12 +21,18 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--incorta-schema", default="", help="Incorta physical schema name (default: report name)")
     ap.add_argument("--no-incorta-check", action="store_true",
                     help="skip running the Power Query MVs on the rows saved in the .pbix (needs duckdb)")
+    ap.add_argument("--reconcile", nargs="?", const="desktop", choices=["desktop", "saved"], default="",
+                    help="with --incorta: compare every insight with Power BI (desktop: the open Power BI Desktop "
+                         "through PBI_CHECK_MCP_CMD; saved: the truth CSVs of an earlier run) against the Incorta "
+                         "build emulated on the saved rows")
     ap.add_argument("--explain-llm", action="store_true",
                     help="add a business meaning per measure and a Glossary sheet, written by the Claude API "
                          "(sends the report's names and DAX; needs LLM_PROVIDER=anthropic and ANTHROPIC_API_KEY)")
     ap.add_argument("--quiet", action="store_true")
     args = ap.parse_args(argv)
 
+    if args.reconcile and not args.incorta:
+        ap.error("--reconcile needs --incorta")
     path = Path(args.file)
     if not path.is_file():
         print(f"File not found: {path}", file=sys.stderr)
@@ -45,7 +51,7 @@ def main(argv: list[str] | None = None) -> int:
                                       view_prefix=args.view_prefix, incorta=args.incorta,
                                       incorta_schema=args.incorta_schema,
                                       incorta_check=not args.no_incorta_check,
-                                      explain_llm=args.explain_llm), progress)
+                                      explain_llm=args.explain_llm, reconcile=args.reconcile), progress)
     s = res.summary
     print(f"\n{s['tabs']} tabs, {s['data_insights']} data insights, {s['tables']} tables, {s['measures']} measures "
           f"({s['measures_translated']} translated, {s['measures_review']} to review), {s['findings']} findings "
@@ -62,6 +68,9 @@ def main(argv: list[str] | None = None) -> int:
         inc = s.get("incorta") or {}
         print(f"Incorta:  {res.incorta_zip}  (schema {inc.get('schema')}, {inc.get('mvs')} MVs, {inc.get('joins')} "
               f"joins, {inc.get('measures_needing_design')} measure(s) needing a decision)")
+        if inc.get("reconciled"):
+            print("          Reconciled with Power BI: "
+                  + ", ".join(f"{k} {n}" for k, n in sorted(inc["reconciled"].items(), key=lambda kv: -kv[1])))
         if inc.get("checks"):
             print("          Power Query MVs run on the saved rows: "
                   + ", ".join(f"{n} {k.lower()}" for k, n in sorted(inc["checks"].items(), key=lambda kv: -kv[1])))

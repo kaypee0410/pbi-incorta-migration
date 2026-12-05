@@ -52,6 +52,28 @@ class Options:
     incorta_schema: str = ""         # physical schema name (default: the report name in capitals)
     incorta_check: bool = True       # run each Power Query MV on the rows saved in the .pbix (DuckDB, local)
     explain_llm: bool = False        # glossary + business meaning per measure from the Claude API (pbi_insights.llm)
+    reconcile: str = ""              # with incorta: "desktop" (Power BI Desktop via MCP) or "saved" (earlier truth CSVs)
+
+
+def _reconcile(plan: dict, data: dict, out: Path, stem: str, mode: str) -> None:
+    """Power BI truth vs the emulated Incorta build; warnings carry counts only (rows stay in the CSV files and the
+    workbook)."""
+    from .reconcile import run_reconcile
+    from .reconcile.compare import MATCH, NOT_RUN
+    try:
+        counts = run_reconcile(plan, data, out, stem, mode=mode)
+    except Exception as ex:  # noqa: BLE001 - the package is still written
+        log.exception("Reconcile failed")
+        data["summary"].setdefault("warnings", []).append(f"Reconcile with Power BI not run ({type(ex).__name__}).")
+        return
+    off = sum(n for k, n in counts.items() if not k.startswith(MATCH) and k != NOT_RUN)
+    warns = data["summary"].setdefault("warnings", [])
+    if off:
+        warns.append(f"Reconcile: {off} insight(s) do not match Power BI (Reconciliation sheet).")
+    if counts.get(NOT_RUN):
+        why = plan["summary"].get("reconcile_truth") or ""
+        warns.append(f"Reconcile: {counts[NOT_RUN]} insight(s) not run"
+                     + (f" ({why})." if why.startswith(NOT_RUN) else "."))
 
 
 @dataclass
@@ -205,6 +227,9 @@ def run(path: str | Path, out_dir: str | Path, options: Options | None = None, p
             say(8, "Classifying tabs for Incorta")
             classify_tabs(plan)
             data["summary"].setdefault("warnings", []).extend((plan.get("tab_closure") or {}).get("warnings") or [])
+            if options.reconcile:
+                say(8, "Reconciling every insight with Power BI")
+                _reconcile(plan, data, out, stem, options.reconcile)
             say(8, "Writing the Incorta build package")
             pkg = write_package(plan, data, out, stem=stem)
             plan["files"], plan["build_steps"] = pkg["sql_files"], pkg["build_steps"]
@@ -217,6 +242,7 @@ def run(path: str | Path, out_dir: str | Path, options: Options | None = None, p
                                           "tab_classes": s.get("tab_classes", {}),
                                           "measures_by_home": s.get("measures_by_home", {}),
                                           "schema_prereqs": s.get("schema_prereqs", {}),
+                                          "reconciled": s.get("reconciled", {}),
                                           "checks": dict(collections.Counter(c["status"] for c in plan.get("pq_checks") or []))}
             data["summary"].setdefault("warnings", []).extend(pkg["warnings"])
         except Exception as ex:  # noqa: BLE001 - the workbook is still written
