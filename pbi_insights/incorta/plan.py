@@ -368,6 +368,10 @@ class IncortaPlanner:
         self.measure_rows = self._measures()
         self._insight_mvs()
         self.insight_rows, self.filters = self._insights()
+        self.reach_before = self._filter_reach()
+        self._fix_filter_reach(self.reach_before)
+        self.reach_after = self._filter_reach()
+        self._reach_checks(self.reach_after)
         self.bs_rows = self._business_schema()
         self._model_decisions()
         return self._result()
@@ -1306,13 +1310,12 @@ class IncortaPlanner:
     def _insight_mvs(self):
         """Insights that show a mixed-grain measure get an MV at their grain (one per grain), built from the
         insight's two-step reference SQL re-generated in Spark SQL with the Incorta names."""
+        self._mv_plans: dict[str, dict] = {}
         mixed = {m["measure"] for m in self.measure_rows if m.get("placement") == "MV at the insight grain"}
         if not mixed:
             return
         from ..analyze.planner import Planner
         from ..analyze.querygen import Naming
-        import sqlglot
-        from sqlglot import exp as sx
 
         names = self.names
 
@@ -1326,7 +1329,8 @@ class IncortaPlanner:
         pl.naming = IncortaNaming()
         pl.qb.naming = pl.naming
         spark_plans = {p["id"]: p for p in pl.plan_report()}
-        rev = {IncortaNaming().view(t).lower(): t for t in self.tables}
+        self._mv_pl = pl
+        self._mv_rev = {IncortaNaming().view(t).lower(): t for t in self.tables}
         by_grain: dict[tuple, dict] = {}
         for p in self.plans:
             ms = [x["name"] if isinstance(x, dict) else x for x in p.get("measures") or []]
@@ -1335,23 +1339,7 @@ class IncortaPlanner:
             if not hit or not sp or not sp.get("sql"):
                 continue
             grain = tuple((d["table"], d["column"]) for d in p.get("dims") or [])
-            try:
-                tree = sqlglot.parse_one(sp["sql"], read="spark")
-                alias = {}
-                for t in tree.find_all(sx.Table):
-                    full = (f"{t.db}.{t.name}" if t.db else t.name).lower()
-                    if full in rev:
-                        alias[t.alias_or_name] = rev[full]
-                formula_cols = set()
-                for c in tree.find_all(sx.Column):
-                    if c.table in alias:
-                        t = alias[c.table]
-                        if self.is_calc(t, c.name) and t not in names.mv_only:
-                            formula_cols.add(f"{names.object(t)}.{names.column(t, c.name)}")
-                        c.set("this", sx.to_identifier(names.column(t, c.name)))
-                sql = tree.sql(dialect="spark", pretty=True)
-            except Exception as ex:  # noqa: BLE001
-                sql = f"-- [MANUAL CHECK REQUIRED] could not convert the reference SQL ({ex})\n" + sp["sql"]
+            sql, formula_cols, alias = self._mv_reference_sql(sp["sql"])
             mv = by_grain.get(grain)
             if mv is None:
                 dims = [d["column"] for d in p.get("dims") or []] or ["total"]
@@ -1370,6 +1358,7 @@ class IncortaPlanner:
                       "reviews": [], "decision": "", "status": PROPOSED, "measures": hit}
                 self.mvs.append(mv)
                 by_grain[grain] = mv
+                self._mv_plans[name] = p
             if formula_cols:
                 why = (f"reads physical formula column(s) {', '.join(sorted(formula_cols))}: check that your Incorta "
                        f"version lets MVs read formula columns, otherwise repeat their logic in the MV")
@@ -1382,6 +1371,262 @@ class IncortaPlanner:
                           f"{', '.join(sorted(mixed))}", "(a) one MV per insight grain from the reference SQL; "
                           "(b) level-based measures when the levels are exactly the insight's grouping columns",
                           "(a)", "a formula over the fact join would repeat the dimension values per fact row")
+
+    def _mv_reference_sql(self, ref_sql: str) -> tuple[str, set, dict]:
+        """The insight's reference SQL (Spark, Incorta object names) with the Incorta column names: (sql, physical
+        formula columns it reads, alias -> Power BI table)."""
+        import sqlglot
+        from sqlglot import exp as sx
+        names, rev = self.names, self._mv_rev
+        alias: dict = {}
+        formula_cols: set = set()
+        try:
+            tree = sqlglot.parse_one(ref_sql, read="spark")
+            for t in tree.find_all(sx.Table):
+                full = (f"{t.db}.{t.name}" if t.db else t.name).lower()
+                if full in rev:
+                    alias[t.alias_or_name] = rev[full]
+            for c in tree.find_all(sx.Column):
+                if c.table in alias:
+                    t = alias[c.table]
+                    if self.is_calc(t, c.name) and t not in names.mv_only:
+                        formula_cols.add(f"{names.object(t)}.{names.column(t, c.name)}")
+                    c.set("this", sx.to_identifier(names.column(t, c.name)))
+            sql = tree.sql(dialect="spark", pretty=True)
+        except Exception as ex:  # noqa: BLE001
+            sql = f"-- [MANUAL CHECK REQUIRED] could not convert the reference SQL ({ex})\n" + ref_sql
+        return sql, formula_cols, alias
+
+    # ---- step 5b: every dashboard filter reaches every insight of its tab -----------------------------------
+    def _reach(self, start: str) -> set[str]:
+        """The Incorta objects an insight based on `start` can filter on: itself and every parent through the joins
+        (child -> parent, recursively)."""
+        up: dict[str, set] = {}
+        for j in self.joins:
+            if j["status"] != NOT_NEEDED and j.get("child"):
+                up.setdefault(j["child"], set()).add(j["parent"])
+        seen, todo = {start}, [start]
+        while todo:
+            for p in up.get(todo.pop(), ()):
+                if p not in seen:
+                    seen.add(p)
+                    todo.append(p)
+        return seen
+
+    def _filter_reach(self) -> list[dict]:
+        """(dashboard filter, insight) pairs of a tab where the filter's object is neither the insight's base object
+        nor reachable from it through the joins (child -> parent): Incorta would ignore that slicer for the insight.
+        An insight with no base table is checked from the objects its measures read."""
+        out = []
+        for f in self.filters:
+            obj = f.get("object") or self.names.object(f["table"])
+            for i in self.insight_rows:
+                if i["tab"] != f["tab"] or i["pbi_visual"] == "slicer":
+                    continue
+                starts = [i["base_table"]] if i["base_table"] else [o for o in (i["objects"] or "").split(", ") if o]
+                if not starts or any(obj in self._reach(s) for s in starts):
+                    continue
+                mv = i["base_table"].split(".")[-1] if i["base_table"] else ""
+                if not any(m["name"] == mv and m["kind"].startswith("Insight-grain") for m in self.mvs):
+                    mv = ""
+                out.append({"tab": f["tab"], "filter": f["pbi_field"], "table": f["table"], "column": f["column"],
+                            "filter_object": obj, "insight": i["id"], "base": i["base_table"] or ", ".join(starts),
+                            "mv": mv})
+        return out
+
+    def _add_join(self, child: str, child_table: str, parent: str, parent_table: str, cols: list[str], why: str):
+        if any(j.get("child") == child and j.get("parent") == parent and j.get("child_columns") == cols
+               for j in self.joins):
+            return
+        n = len([j for j in self.joins if j["status"] != NOT_NEEDED])
+        self.joins.append({"pbi_relationship": "(none: added in Incorta for a dashboard filter)", "child_table": child_table,
+                           "parent_table": parent_table, "child_pbi": cols, "parent_pbi": cols,
+                           "type": "Left outer (child → parent)", "alias": "", "notes": [why], "status": PROPOSED,
+                           "child": child, "parent": parent, "child_columns": cols, "parent_columns": cols,
+                           "key_unique": f"Key on {parent} ({', '.join(cols)})", "types_match": "Yes (same column)",
+                           "id": f"J{n + 1}"})
+
+    def _shared_filter_column(self, t: str, c: str) -> tuple[str, str]:
+        """The (object, column) a dashboard filter on t[c] points at so that MVs carrying c can join to it: t itself
+        when c is t's key, otherwise <t>_<c>_Filter_MV, the list of c's values that t (and the MVs) join to."""
+        col = self.names.column(t, c)
+        if (self.table_rows.get(t) or {}).get("key_cols") == [c]:
+            return self.names.object(t), col
+        name = f"{ident(t)}_{ident(c)}_Filter_MV"
+        obj = f"{self.names.schema}.{name}"
+        if any(m["name"] == name for m in self.mvs):
+            return obj, col
+        src = self.names.object(t)
+        pm = t in (getattr(self, "pm", None) or {})
+        where = f"{col} IS NOT NULL" + (" AND Row_Type = 'current'" if pm else "")
+        self.mvs.append({
+            "name": name, "pbi_table": "", "kind": "Filter values MV", "grain": f"one row per {t}[{c}] value",
+            "language": "Spark SQL", "sql": f"SELECT DISTINCT {col}\nFROM {src}\nWHERE {where}", "reads": [src],
+            "columns": [c], "key": col, "serves": [],
+            "reason": f"the dashboard filter on {t}[{c}] must reach the insights on MVs: {src} and every MV that carries "
+                      f"{col} join to this list of values, and the filter points at it",
+            "rule": "Dashboard filter reach", "notes": [
+                "blank values are left out (a join cannot match null): a (Blank) selection in Power BI has no value "
+                "to pick here"] + ([f"reads the current rows of {src} (Row_Type = 'current'), not the prior-period "
+                                    f"copies"] if pm else []),
+            "reviews": [], "decision": "", "status": PROPOSED, "measures": []})
+        self._add_join(src, t, obj, name, [col], f"{src} joins to {name} so the dashboard filter on {t}[{c}] keeps "
+                                                 f"reaching the insights on {src}")
+        return obj, col
+
+    def _fix_filter_reach(self, fails: list[dict]):
+        """An insight on a mixed-grain MV the filter does not reach: the MV carries the filter column (its reference
+        SQL is planned again with the column in the grain, without the slicer's saved selection), and the filter
+        points at a column the MV shares: the filter table's key, or <table>_<column>_Filter_MV."""
+        self._rebase(fails)
+        by_mv: dict[str, list] = {}
+        for x in fails:
+            if x["mv"]:
+                by_mv.setdefault(x["mv"], []).append(x)
+        for name, xs in by_mv.items():
+            mv = next(m for m in self.mvs if m["name"] == name)
+            p = self._mv_plans.get(name)
+            v = next((v for v in self.report.get("visuals", []) if p and v.get("id") == p["id"]), None)
+            if v is None:
+                continue
+            cols = list(dict.fromkeys((x["table"], x["column"]) for x in xs))
+            dims = [(d["table"], d["column"]) for d in p.get("dims") or []]
+            extra = [tc for tc in cols if tc not in dims]
+            fields = list(v.get("fields") or []) + [{"role": "Dashboard filter", "kind": "Column", "table": t,
+                                                     "field": c, "agg": None, "active": True, "display_name": c}
+                                                    for t, c in extra]
+            page = next((pg for pg in self.report.get("pages", []) if pg.get("name") == v.get("page")), {})
+            try:
+                sp = self._mv_pl.plan_visual(dict(v, fields=fields), page.get("filters", []),
+                                             self.report.get("report_filters", []), [])
+            except Exception:  # noqa: BLE001 - the pairs stay unreached and go to Manual Checks
+                log.exception("filter reach: re-planning %s", name)
+                continue
+            sql, formula_cols, _ = self._mv_reference_sql(sp.get("sql") or "")
+            if not sp.get("sql") or sql.startswith("-- [MANUAL CHECK"):
+                continue
+            mv["sql"] = sql
+            n_dims = len(dims)
+            mv["columns"] = mv["columns"][:n_dims] + [c for _, c in extra] + mv["columns"][n_dims:]
+            if extra:
+                mv["grain"] += "".join(f" × {c} (dashboard filter)" for _, c in extra)
+            tabs = sorted({x["tab"] for x in xs})
+            mv["notes"].append(f"carries {', '.join(f'{t}[{c}]' for t, c in cols)} for the dashboard filter(s) of "
+                               f"{', '.join(tabs)}; the slicer's saved selection is not built in: the dashboard filter "
+                               f"applies it")
+            if extra:
+                ms = ", ".join(mv.get("measures") or [])
+                mv["reviews"].append(
+                    f"the insight adds the MV rows over {', '.join(c for _, c in extra)}: right for one selected value; "
+                    f"with several values or none, check that {ms} adds up over them (a ratio of sums or a distinct "
+                    f"count does not), or make the dashboard filter single-select")
+            for t, c in cols:
+                obj, col = self._shared_filter_column(t, c)
+                self._add_join(f"{self.names.schema}.{name}", name, obj, obj.split(".")[-1], [self.names.column(t, c)],
+                               f"{name} carries {t}[{c}] so the dashboard filter reaches the insights on it")
+                for f in self.filters:
+                    if (f["table"], f["column"]) == (t, c) and f.get("object") != obj:
+                        f["object"] = obj
+                        if obj != self.names.object(t):
+                            f["field"] = f"{obj}.{col}"
+                            f["notes"] = [f"points at {obj}.{col}, the list of values {self.names.object(t)} and the "
+                                          f"MVs that carry {col} join to (the column they share)"]
+            for i in self.insight_rows:
+                if i["id"] in mv["serves"] and extra:
+                    note = (f"{name} carries {', '.join(c for _, c in extra)} so the tab's dashboard filter(s) reach it; "
+                            f"the insight adds the MV rows over them")
+                    if note not in i["notes"]:
+                        i["notes"].append(note)
+
+    def _rebase(self, fails: list[dict]):
+        """An insight not on an MV whose base the filter does not reach: when one of the tables the visual aggregates
+        (tab analysis, also for measures still waiting for a decision) reaches the filter, the insight's columns and
+        every filter that reached the old base, it becomes the base table (Incorta's base is the table the measures
+        aggregate; a dimension or the first fact in name order is not)."""
+        by_ins: dict[str, list] = {}
+        for x in fails:
+            if not x["mv"] and self._pbi_reaches(x["insight"], x["table"]):
+                by_ins.setdefault(x["insight"], []).append(x)
+        for iid, xs in by_ins.items():
+            i = next(r for r in self.insight_rows if r["id"] == iid)
+            p = next((p for p in self.plans if p["id"] == iid), {})
+            old = i["base_table"]
+            tab_objs = {f.get("object") or self.names.object(f["table"]) for f in self.filters if f["tab"] == i["tab"]}
+            kept = {o for o in tab_objs if old and o in self._reach(old)}
+            need = kept | {self.names.object(d["table"]) for d in p.get("dims") or []}
+            best = None
+            for t in self._visual_agg(iid):
+                if t not in self.tables:
+                    continue
+                cand = self.names.object(t)
+                r = self._reach(cand)
+                if cand == old or not need <= r:
+                    continue
+                hit = len([x for x in xs if x["filter_object"] in r])
+                if hit and (best is None or hit > best[0]):
+                    best = (hit, cand)
+            if best is None:
+                continue
+            i["base_table"] = best[1]
+            i["objects"] = ", ".join(sorted({o for o in (i["objects"] or "").split(", ") if o} | {best[1]}))
+            i["notes"].append(f"base table {best[1]} (was {old or 'not set'}): the measures aggregate it, and from it "
+                              f"the dashboard filters and the insight's columns are reachable through the joins")
+
+    def _visual_agg(self, insight_id: str) -> list[str]:
+        """The tables a visual aggregates (tab analysis: measures, dependencies and implicit aggregates)."""
+        for t in self.tab_closure.get("tabs", []):
+            for v in t.get("visuals") or []:
+                if v.get("id") == insight_id:
+                    return list(v.get("agg_tables") or [])
+        return []
+
+    def _pbi_reaches(self, insight_id: str, table: str) -> bool:
+        """Does Power BI apply a filter on `table` to the visual: the table is one the visual aggregates (or groups
+        by, with no measure) or in its expanded table (many -> one)."""
+        graph = self.translator.graph or RelGraph(self.model.get("relationships", []))
+        p = next((p for p in self.plans if p["id"] == insight_id), None)
+        if p is None:
+            return False
+        tables = set(self._visual_agg(insight_id))
+        for x in p.get("measures") or []:
+            mn = x["name"] if isinstance(x, dict) else x
+            m = self.mindex.get(mn)
+            if m and m.get("translation") is not None and m["translation"].ir is not None:
+                tables |= {a.table for a in aggs_in(m["translation"].ir, into_scalar=True)}
+        for ln in p.get("lineage") or []:
+            if ln.get("kind") == "Implicit measure" and ln.get("column"):
+                tables.add(ln["column"][0])
+        if not tables:
+            tables = {d["table"] for d in p.get("dims") or []}
+        return any(table == t or table in graph.expanded(t) for t in tables)
+
+    def _reach_checks(self, fails: list[dict]):
+        """Pairs the joins and the MV fix do not cover: one Manual Check per filter (and Power BI behaviour)."""
+        groups: dict[tuple, list] = {}
+        for x in fails:
+            groups.setdefault((x["tab"], x["filter"], self._pbi_reaches(x["insight"], x["table"])), []).append(x)
+        for (tab, flt, pbi), xs in groups.items():
+            ids = [x["insight"] for x in xs]
+            bases = sorted({x["base"] for x in xs})
+            obj = xs[0]["filter_object"]
+            impact = (f"Power BI filters {'these visuals' if len(ids) > 1 else 'this visual'} with the slicer; the "
+                      f"Incorta insight{'s' if len(ids) > 1 else ''} (base {', '.join(bases)}) "
+                      f"{'have' if len(ids) > 1 else 'has'} no join path to {obj}, so the numbers differ when a value "
+                      f"is selected" if pbi else
+                      f"Power BI ignores this slicer for {'these visuals' if len(ids) > 1 else 'this visual'} too (no "
+                      f"relationship path from what {'they' if len(ids) > 1 else 'it'} aggregate{'' if len(ids) > 1 else 's'} "
+                      f"to {flt.split('[')[0]}): same numbers, but users may expect the filter to apply")
+            cid = self.check(f"{tab}: {', '.join(ids)}",
+                             f"filter {flt} does not reach {', '.join(ids)}: in Incorta it would ignore this slicer",
+                             impact, f"join {', '.join(bases)} (child) to {obj} (parent) on a shared key, or set a base "
+                                     f"table that reaches {obj}; otherwise tell users the filter does not apply here",
+                             risk="High" if pbi else "Low")
+            for f in self.filters:
+                if f["tab"] == tab and f["pbi_field"] == flt:
+                    f.setdefault("notes", []).append(f"does not reach {', '.join(ids)} ({cid})")
+            for i in self.insight_rows:
+                if i["id"] in ids:
+                    i["notes"].append(f"{MANUAL} dashboard filter {flt} does not reach this insight ({cid})")
 
     def compose(self, text: str, own=None) -> str:
         """Replace the expanded text of business-view measures by a reference to them (readable formulas).
@@ -1421,6 +1666,8 @@ class IncortaPlanner:
                 for d in dims:
                     filters.append({"tab": p.get("page"), "field": self._bv_col(d["table"], d["column"]),
                                     "pbi_field": f"{d['table']}[{d['column']}]", "visual": p["id"],
+                                    "table": d["table"], "column": d["column"], "object": self.names.object(d["table"]),
+                                    "notes": [],
                                     "type": "Dashboard filter (prompt)", "applies_to": "all insights of the tab"})
             formulas, notes, status, objects = [], [], PROPOSED, set()
             rs_spec = self._result_set(p, self._ignore_specs.get(p["id"])) or self._topn_set(p, mnames)
@@ -2195,6 +2442,7 @@ class IncortaPlanner:
             "flag_columns": len(self.flags),
             "measures": len(self.measure_rows), "measures_needing_design": len(needs),
             "insights": len(self.plans), "dashboard_filters": len(self.filters), "decisions": len(self.decisions),
+            "filter_reach_fails_before": len(self.reach_before), "filter_reach_fails": len(self.reach_after),
             "manual_checks": len(self.checks),
             "excluded_tables": [f"{t['pbi_table']} ({t.get('reason', '')})" for t in self.table_rows.values() if not t["include"]],
             "fact_rows": max([t.get("rows") or 0 for t in included] or [0]),
@@ -2206,6 +2454,7 @@ class IncortaPlanner:
                 "source_map": source_map, "joins": self.joins, "formula_columns": self.formula_cols, "mvs": self.mvs,
                 "business_schema": self.bs_rows, "measures": self.measure_rows, "insights": self.insight_rows,
                 "dashboard_filters": self.filters, "decisions": self.decisions, "manual_checks": self.checks,
+                "filter_reach": {"before": self.reach_before, "after": self.reach_after},
                 "pq_lineage": self._lineage(), "tab_closure": self.tab_closure, "flags": self.flags,
                 "names": {"schema": self.names.schema, "business_schema": self.names.bs,
                           "objects": self.names.objects, "raw": self.names.raw}}

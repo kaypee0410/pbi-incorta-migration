@@ -495,7 +495,9 @@ def doc_markdown(plan: dict, data: dict, files: dict) -> str:
         L += [f"### {tab}", "", _md_table(["ID", "Incorta", "Title", "Dimensions", "Measures"], rows), ""]
     if plan.get("dashboard_filters"):
         L += ["### Dashboard filters", "", _md_table(
-            ["Tab", "Filter", "From"], [[f["tab"], f["field"], f["visual"]] for f in plan["dashboard_filters"]]), ""]
+            ["Tab", "Filter", "From", "Reach"], [[f["tab"], f["field"], f["visual"],
+                                                 "; ".join(f.get("notes") or []) or "every insight of the tab"]
+                                                for f in plan["dashboard_filters"]]), ""]
     L += ["## Appendix 3: SQL", ""]
     shown = [m for m in plan["mvs"] if m["kind"] != "Power Query MV" or m["serves"]]
     if len(shown) < len(plan["mvs"]):
