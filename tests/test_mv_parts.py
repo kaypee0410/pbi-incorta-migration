@@ -222,16 +222,16 @@ def test_a_column_power_bi_does_not_propagate_is_not_joined(plan):
     assert any("repeats its total on every Sales Channel row" in n for n in by_channel["notes"])
 
 
-def test_one_measure_over_two_facts_makes_the_tab_a_tab_mv(plan):
-    """Net = SUM(Sales) - SUM(Returns): one measure pill has one Base Field, so the facts are combined in the tab MV
-    (Needs design) and the tab is tab-mv."""
+def test_one_measure_over_two_facts_is_based_on_the_stacked_fact_mv(plan):
+    """Net = SUM(Sales) - SUM(Returns): one measure pill has one Base Field, so the facts' rows are stacked
+    (Returns_Sales_STACK_MV) and the measure reads each fact's part."""
     ins = next(i for i in plan["insights"] if i["tab"] == "Net")
-    assert ins["base_table"] == "PARTS_DEMO.NET_TAB_MV" and not ins["base_fields"]
-    assert ins["tab_class"] == "tab-mv" and ins["status"] == "Needs design"
-    mv = next(m for m in plan["mvs"] if m["name"] == "NET_TAB_MV")
-    assert mv["serves"] == [ins["id"]] and mv["status"] == "Needs design" and mv["measures"] == ["Net"]
-    assert mv["reads"] == ["PARTS_DEMO.Returns", "PARTS_DEMO.Sales"]
-    assert any("Net aggregates" in n and "one Base Field" in n for n in ins["notes"])
+    obj = "PARTS_DEMO.Returns_Sales_STACK_MV"
+    assert ins["base_table"] == obj and not ins["base_fields"] and ins["tab_class"] != "tab-mv"
+    (f,) = [f["formula"] for f in ins["formulas"] if f["measure"] == "Net"]
+    assert f == f"(sum({obj}.Sales_Amount) - sum({obj}.Returns_Amount))"
+    mv = next(m for m in plan["mvs"] if m["name"] == "Returns_Sales_STACK_MV")
+    assert mv["serves"] == [ins["id"]] and mv["measures"] == ["Net"] and mv["status"] == "Proposed"
 
 
 def test_every_data_insight_has_a_base(plan):

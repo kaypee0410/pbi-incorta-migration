@@ -69,10 +69,10 @@ def test_plan_and_tabs_give_the_same_home(result):
     assert {n: plan_homes[n] for n in tab_homes} == tab_homes
     assert plan_homes["Avg per Category"] == "result_set" and plan_homes["Share"] == "level_based"
     # Plan vs Actual: Attainment = DIVIDE(Sales, Budget) aggregates two facts in one measure pill (one Base Field),
-    # so the planner bases the insight on the tab MV and the tab is tab-mv (tabs.py alone says direct + check)
-    assert plan["summary"]["tab_classes"] == {"static": 1, "direct": 6, "result-set": 1, "tab-mv": 2}
-    pva = next(t for t in plan["tabs"] if t["tab"] == "Plan vs Actual")
-    assert pva["class"] == "tab-mv" and pva["why_mv"][-1].endswith("[multi_fact_measure]")
+    # so the insight is based on the stacked fact MV of Sales and Budget; the tab stays direct
+    assert plan["summary"]["tab_classes"] == {"static": 1, "direct": 7, "result-set": 1, "tab-mv": 1}
+    pva = next(i for i in plan["insights"] if i["tab"] == "Plan vs Actual")
+    assert pva["base_table"].endswith("_STACK_MV") and pva["tab_class"] == "direct"
 
 
 def test_flag_columns_in_the_source_mv(result):
@@ -117,7 +117,7 @@ def test_sheets_and_tabs_folder(result):
     tabs = {r[0]: r for r in bp["Incorta Tabs"].iter_rows(values_only=True)}
     assert tabs["Totals"][1] == "tab-mv" and "no_shared_dimension" in tabs["Totals"][5]
     overview = {r[0]: r[1] for r in bp["Overview"].iter_rows(values_only=True) if r[0]}
-    assert overview["Tabs by Incorta class"] == "static 1, direct 6, result-set 1, tab-mv 2"
+    assert overview["Tabs by Incorta class"] == "static 1, direct 7, result-set 1, tab-mv 1"
     assert "result_set 1" in overview["Measures by home"]
     insights = list(bp["Incorta Insights"].iter_rows(values_only=True))
     head = insights[0]

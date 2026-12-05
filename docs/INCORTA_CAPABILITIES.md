@@ -144,15 +144,27 @@ does not reach a fact that has a column of the same name, the tab gets the check
 <fact>; joining on <fact>[col] would change the numbers: decide".
 
 **Multi-fact insights (planner, `IncortaPlanner._stitch`).** An insight whose measures aggregate several facts, none
-of which reaches the others through the joins, has no single base table: Incorta sets the base per measure pill, so
-each measure's **Base Field** is the fact it aggregates ("Base Field per measure: <measure> -> <fact>" in Incorta
-Insights) and the insight gets "check: multi-fact insight (stitched): compare one number with Power BI". Every
-grouping column and slicer of the tab must reach every one of those facts: a column of one fact that Power BI also
-applies to the other fact becomes the shared `<table>_<column>_Filter_MV` both facts join to; a slicer Power BI does not
-apply to a fact stays off it (a note). The tab becomes **tab-mv** and the insight's base is `<TAB>_TAB_MV` (Needs
-design) when the facts share no dimension, one measure aggregates several facts (a pill has one Base Field), a
-measure's facts are not known yet, a grouping column Power BI does not apply to a fact (it repeats that fact's total
-on every row), or a column the other fact cannot share. No data insight ends without a base.
+of which reaches the others through the joins, has no single base table.
+- Each measure reads one fact: Incorta sets the base per measure pill, so each measure's **Base Field** is the fact it
+  aggregates ("Base Field per measure: <measure> -> <fact>" in Incorta Insights) and the insight gets "check:
+  multi-fact insight (stitched): compare one number with Power BI". Every grouping column and slicer of the tab must
+  reach every one of those facts: a column of one fact that Power BI also applies to the other fact becomes the shared
+  `<table>_<column>_Filter_MV` both facts join to; a slicer Power BI does not apply to a fact stays off it (a note).
+- A measure combines facts (Total Inventory = SUM(Inventory) + SUM(GIT)): a **stacked fact MV**
+  `<F1>_<F2>..._STACK_MV` (one per set of facts, reused across tabs, `_stack_route`, `incorta/stack.py`). It reads each
+  fact's final MV (the prior-period MV with Row_Type when there is one): UNION ALL of the facts' rows with Source_Fact,
+  the keys to the dimensions the facts share (each fact's foreign key mapped to the dimension's key, one column per
+  set of foreign keys, joined to each dimension), the grouping / slicer columns of a fact (filled by every fact with a
+  column of that name), `<F>_<col>` for each summed column (0 on the other facts' rows) and the other columns the
+  measures read (NULL there). Formulas: a part is sum(<F>_<col>); counts, distinct counts, averages and min / max add
+  Source_Fact = "<F>"; the measure's expression combines them (DIVIDE keeps its blank-on-zero rule); rank, cumulative
+  and measures waiting for a decision get a result set over the stack. A slicer the stack cannot apply to a fact's
+  rows (no key, no column, or Power BI does not apply it): High Manual Check "the stack drops <F> rows when <col> is
+  filtered; Power BI keeps them"; a grouping column like that: the tab MV. `check_stacks` runs each stack on the saved
+  rows (DuckDB): every measure on the stack = the per-fact results combined by the shared keys.
+- The tab is **tab-mv** and the insight's base is `<TAB>_TAB_MV` (Needs design) only when the facts share no
+  dimension used on the tab, or a grouping column cannot be applied to every fact's rows.
+No data insight ends without a base.
 
 A tab whose data visuals have no measures (a listing of columns) is **direct**, not static: it still needs an
 insight. A `todo` home does not change the class; it adds a "decide" check and a TODO.

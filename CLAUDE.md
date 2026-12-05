@@ -74,7 +74,10 @@ This file is a starter: grow it as the project grows (decisions, conventions, go
   fact rules, and the base is never picked by name order (`_choose_base`).
 - Multi-fact insights (no fact reaches the others): a Base Field per measure = the fact it aggregates, with every
   grouping column / slicer reaching every fact (shared `<t>_<c>_Filter_MV` only where Power BI applies the column to
-  that fact); otherwise the tab MV (`_stitch`, `_to_tab_mv`). Every data insight has a base table or Base Fields.
+  that fact). A measure over several facts: the stacked fact MV `<F1>_<F2>_STACK_MV` (`_stack_route`,
+  `incorta/stack.py`: UNION ALL, Source_Fact, shared keys, `<F>_<col>` parts; checked by `check_stacks`). Tab MV only
+  when the facts share no dimension used on the tab or a grouping column misses a fact (`_to_tab_mv`). Every data
+  insight has a base table or Base Fields.
 - Per-row aggregates in calculated columns are `CorrAgg` in the IR (window or grouped subquery); LOOKUPVALUE is
   `Lookup`, time intelligence `TimeShift`, RANKX `Rank`, ALL / REMOVEFILTERS / ALLSELECTED / ALLEXCEPT `Total`. Plain
   SQL still flags TimeShift and Rank for review; the Incorta formulas cover them.

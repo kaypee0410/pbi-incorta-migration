@@ -26,10 +26,12 @@ from ..analyze.ir import (Agg, Bin, Col, CorrAgg, Fn, Lit, Lookup, Rank, Review,
                           Total, aggs_in, conjuncts, context_values, top_aggs, transform, walk)
 from ..extract.mquery import split_top_level
 from . import sparksql
+from .stack import StackFormula, check_stack, col_key, stack_sql
 
 log = logging.getLogger(__name__)
 MANUAL = "[MANUAL CHECK REQUIRED]"
 PROPOSED, NEEDS_DESIGN, NOT_NEEDED = "Proposed", "Needs design", "Not needed"
+_STACK = "\0stack"           # _stitch_one: the insight goes to a stacked fact MV
 FILE_CONNECTORS = {"Csv.Document": "CSV file", "Excel.Workbook": "Excel workbook", "Json.Document": "JSON file",
                    "Xml.Tables": "XML file", "Parquet.Document": "Parquet file", "Folder.Files": "Folder of files"}
 TYPE_MAP = {"text": "string", "whole number": "long", "int64": "long", "decimal number": "double",
@@ -1457,17 +1459,21 @@ class IncortaPlanner:
             tabs[t["name"]] = t
             for m in t.get("measures") or []:
                 mmap.setdefault(m["name"], list(m.get("agg_tables") or []))
-        stitched = []
+        stitched, stacked = [], []
         for i in self.insight_rows:
             p = next((p for p in self.plans if p["id"] == i["id"]), None)
             if not p or not p.get("_multi_facts"):
                 continue
             tab = tabs.get(i["tab"]) or {}
             why = self._stitch_one(i, p, mmap, tab)
-            if why:
+            if why == _STACK:
+                stacked.append((i, p, tab))
+            elif why:
                 self._to_tab_mv(i, p, tab, why)
             elif i.get("base_fields"):
                 stitched.append(i["id"])
+        if stacked:
+            self._stack_route(stacked, mmap)
         if stitched:
             self.check(", ".join(stitched), "multi-fact insight (stitched): compare one number with Power BI",
                        "each measure has its own Base Field and Incorta combines the facts' results on the shared "
@@ -1480,6 +1486,10 @@ class IncortaPlanner:
             if w.get("rule") == "no_shared_dimension" and str(w.get("reason", "")).startswith(f"{i['id']} "):
                 return w["reason"]
         status = {r["measure"]: r.get("status") for r in self.measure_rows}
+        for mn in self._mnames(p):                 # one measure over several facts: the stacked fact MV
+            own = [t for t in mmap.get(mn, []) if t in self.tables and self._is_fact(t)]
+            if len({self.names.object(t) for t in own}) > 1:
+                return _STACK
         fields, facts = [], {}
         for x in p.get("measures") or []:
             mn = x["name"] if isinstance(x, dict) else x
@@ -1551,6 +1561,322 @@ class IncortaPlanner:
             f"{b['measure']} -> {b['fact'] or '(none: reads no table)'}" for b in fields)
         i["notes"].append("Check: multi-fact insight (stitched): compare one number with Power BI")
         return ""
+
+    # ---- step 5b: stacked fact MV for measures that combine facts -------------------------------------------
+    @staticmethod
+    def _mnames(p: dict) -> list[str]:
+        return [x["name"] if isinstance(x, dict) else x for x in p.get("measures") or []]
+
+    def _mir(self, mn: str):
+        """The measure's IR as the insight formulas read it (counts of a prior-period fact keep the current rows)."""
+        m = self.mindex.get(mn) or {}
+        tr = m.get("translation")
+        return current_rows(tr.ir, getattr(self, "pm", None)) if tr is not None and tr.ir is not None else None
+
+    def _same_col(self, t: str, c: str) -> str | None:
+        return next((x for (tt, x) in self.cols if tt == t and ident(x).lower() == ident(c).lower()), None)
+
+    def _stack_route(self, stacked: list, mmap: dict):
+        """Insights with a measure over several facts: one stacked fact MV per set of facts (the facts every measure
+        of the insight aggregates), reused across tabs; the insight is based on it and each measure's formula reads
+        its parts. Facts that share no dimension used on the tab, or a grouping column the stack cannot apply to a
+        fact: the tab MV."""
+        graph = self.translator.graph or RelGraph(self.model.get("relationships", []))
+        specs, todo = {}, []
+        for i, p, tab in stacked:
+            facts = sorted({t for mn in self._mnames(p) for t in mmap.get(mn, [])
+                            if t in self.tables and self._is_fact(t)})
+            need = self._stack_need(i, p, tab, facts, graph)
+            if isinstance(need, str):
+                self._to_tab_mv(i, p, tab, need)
+                continue
+            s = specs.setdefault(tuple(facts), {"facts": facts, "keys": {}, "fcols": {}, "kept": set(),
+                                               "parts": set(), "insights": [], "measures": []})
+            for k, m in need["keys"].items():
+                s["keys"].setdefault(k, {}).update(m)
+            for k, m in need["fcols"].items():
+                s["fcols"].setdefault(k, {"table": m["table"], "column": m["column"], "from": {}})["from"].update(
+                    m["from"])
+            s["kept"] |= need["kept"]
+            s["parts"] |= need["parts"]
+            s["insights"].append(i["id"])
+            s["measures"] += [mn for mn in need["cross"] if mn not in s["measures"]]
+            todo.append((i, p, tab, tuple(facts), need))
+        mvs = {k: self._stack_mv(s) for k, s in specs.items()}
+        for i, p, tab, k, need in todo:
+            self._on_stack(i, p, tab, mvs[k], need)
+
+    def _stack_need(self, i: dict, p: dict, tab: dict, facts: list, graph):
+        """What the insight needs from the stack (keys, columns, parts), or why it needs the tab MV."""
+        common = set.intersection(*[graph.expanded(f) - {f} for f in facts]) if facts else set()
+        cols = [(d["table"], d["column"], "group") for d in p.get("dims") or []]
+        cols += [(f["table"], f["column"], "slicer") for f in self.filters if f["tab"] == i["tab"]]
+        used = ({t for t, _, _ in cols} | {g["table"] for g in tab.get("grain") or []}) - set(facts)
+        if not (common & used if used else common):
+            return (f"{i['id']} combines facts {', '.join(facts)} that share no dimension used on the tab: a stacked "
+                    f"fact MV needs one")
+        need = {"keys": {}, "fcols": {}, "kept": set(), "parts": set(), "issues": [], "cross": []}
+        parents = [{x[0]: x for x in graph.parents.get(f, []) if x[0] in self.tables} for f in facts]
+        for par in sorted(set.intersection(*[set(x) for x in parents])):     # dimensions every fact joins
+            for f, xs in zip(facts, parents):
+                if xs[par][2] == parents[0][par][2]:
+                    need["keys"].setdefault((par, xs[par][2]), {})[f] = xs[par][1]
+        for t, c, kind in cols:
+            if t in facts:
+                have = {F: (c if F == t else self._same_col(F, c)) for F in facts}
+                have = {F: x for F, x in have.items() if x}
+                need["fcols"].setdefault(col_key(t, c), {"table": t, "column": c, "from": {}})["from"].update(have)
+                probs = [(F, "own" if F in have else "drop") for F in facts
+                         if F != t and (F not in have or not self._pbi_filters(t, F))]
+            else:
+                via = {F: [x for x in graph.parents.get(F, []) if x[0] in self.tables and t in graph.expanded(x[0])]
+                       for F in facts}
+                via = {F: xs for F, xs in via.items() if xs}
+                if not via:            # no fact reaches t: Incorta and Power BI both ignore it (filter reach checks)
+                    continue
+                n = Counter(x[0] for xs in via.values() for x in {x[0]: x for x in xs}.values())
+                parent = sorted(n, key=lambda x: (-n[x], x))[0]       # the dimension most facts join (one path)
+                for F, xs in via.items():
+                    x = next((x for x in xs if x[0] == parent), None)
+                    if x:
+                        need["keys"].setdefault((parent, x[2]), {})[F] = x[1]
+                probs = [(F, "drop") for F in facts if not any(x[0] == parent for x in via.get(F, []))]
+            for F, what in probs:
+                pbi = self._pbi_filters(t, F)
+                if kind == "group":
+                    return (f"{t}[{c}] groups the insight but the stack cannot apply it to {F} rows ("
+                            + ((f"they have no {c} column" if t in facts else "they have no key to it")
+                               if what == "drop" else f"they would be split by their own {c}")
+                            + "; Power BI " + ("filters them through its relationships" if pbi else
+                                               f"repeats {F}'s total on every row") + "): the tab MV keeps Power BI's "
+                            "numbers")
+                if what == "own":
+                    text = (f"the stack filters {F} rows by their own {c} when {t}[{c}] is filtered; Power BI keeps "
+                            f"them")
+                else:
+                    text = (f"the stack drops {F} rows when {t}[{c}] is filtered; Power BI "
+                            + ("filters them through its relationships" if pbi else "keeps them"))
+                need["issues"].append(text)
+        for mn in self._mnames(p):
+            ir = self._mir(mn)
+            if ir is None:
+                continue
+            tables = set()
+            for a in walk(ir):
+                if not isinstance(a, Agg) or a.table not in facts:
+                    continue
+                tables.add(a.table)
+                if a.func == "SUM" and not a.distinct and isinstance(a.arg, Col) and a.arg.table == a.table:
+                    need["parts"].add((a.table, a.arg.column))
+                else:
+                    need["kept"] |= {(x.table, x.column) for x in walk(a.arg) if isinstance(x, Col) and x.table in facts}
+                if a.pred is not None:
+                    need["kept"] |= {(x.table, x.column) for x in walk(a.pred)
+                                     if isinstance(x, Col) and x.table in facts and x.column != "Row_Type"}
+            if len(tables) > 1:
+                need["cross"].append(mn)
+        return need
+
+    def _stack_mv(self, s: dict) -> dict:
+        """The stacked fact MV of one set of facts: its columns, Spark SQL, joins to the shared dimensions."""
+        facts, schema = s["facts"], self.names.schema
+        name = "_".join(ident(f) for f in facts) + "_STACK_MV"
+        obj = f"{schema}.{name}"
+        pm = getattr(self, "pm", None) or {}
+        src = {f: (f"{schema}.{pm[f]['name']}" if f in pm else self.names.object(f)) for f in facts}
+        taken, columns, colmap, parts, incorta = {"source_fact"}, [], {}, {}, {}
+
+        def take(n: str, alt: str) -> str:
+            for cand in [n, alt] + [f"{alt}_{k}" for k in range(2, 99)]:
+                if cand.lower() not in taken:
+                    taken.add(cand.lower())
+                    return cand
+            raise ValueError(n)
+
+        def typ(t, c):
+            return SPARK_TYPE.get(self.ctype(t, c), "STRING")
+
+        row_type = any(f in pm for f in facts)
+        if row_type:
+            taken.add("row_type")
+            columns.append({"name": "Row_Type", "type": "STRING", "kind": "row_type",
+                            "from": {f: "Row_Type" for f in facts if f in pm}})
+        for (par, pk), m in sorted(s["keys"].items()):
+            frm = {f: self.names.column(f, fk) for f, fk in m.items()}
+            same = next((c for c in columns if c["kind"] == "key" and c["from"] == frm), None)
+            if same:                                   # the same foreign keys: one column, one more join
+                same["parents"].append((par, pk))
+                continue
+            n = take(self.names.column(par, pk), f"{ident(par)}_{self.names.column(par, pk)}")
+            columns.append({"name": n, "type": typ(par, pk), "kind": "key", "group": True, "parents": [(par, pk)],
+                            "from": frm})
+            for f, fk in m.items():
+                colmap.setdefault(col_key(f, fk), n)
+                incorta[col_key(f, fk)] = self.names.column(f, fk)
+        for k, m in sorted(s["fcols"].items()):
+            t, c = m["table"], m["column"]
+            n = take(self.names.column(t, c), f"{ident(t)}_{self.names.column(t, c)}")
+            columns.append({"name": n, "type": typ(t, c), "kind": "col", "group": True, "source": k,
+                            "from": {f: self.names.column(f, x) for f, x in m["from"].items()}})
+            for f, x in m["from"].items():
+                colmap[col_key(f, x)] = n
+                incorta[col_key(f, x)] = self.names.column(f, x)
+        for f, c in sorted(s["kept"]):
+            incorta[col_key(f, c)] = self.names.column(f, c)
+            if col_key(f, c) in colmap:
+                continue
+            n0 = self.names.column(f, c)
+            same = next((x for x in columns if x["kind"] == "col" and not x.get("group") and x["name"] == n0
+                         and x["type"] == typ(f, c) and f not in x["from"]), None)
+            if same:
+                same["from"][f] = n0
+                colmap[col_key(f, c)] = n0
+                continue
+            n = take(n0, f"{ident(f)}_{n0}")
+            columns.append({"name": n, "type": typ(f, c), "kind": "col", "from": {f: n0}})
+            colmap[col_key(f, c)] = n
+        for f, c in sorted(s["parts"]):
+            incorta[col_key(f, c)] = self.names.column(f, c)
+            n = take(f"{ident(f)}_{self.names.column(f, c)}", f"{ident(f)}_{self.names.column(f, c)}_part")
+            t = typ(f, c)
+            columns.append({"name": n, "type": t if t in ("DOUBLE", "BIGINT") else "DOUBLE", "kind": "part",
+                            "from": {f: self.names.column(f, c)}})
+            parts[col_key(f, c)] = n
+        spec = {"facts": [{"table": f, "value": ident(f), "source": src[f]} for f in facts], "columns": columns,
+                "colmap": colmap, "parts": parts, "incorta": incorta, "row_type": row_type}
+        fcols = {(x["table"], x["column"]) for x in self.formula_cols if x.get("home") == "Physical formula column"}
+        used = sorted({(f, k.split("[", 1)[1][:-1]) for k in incorta for f in facts if k.startswith(f + "[")} & fcols)
+        notes = [f"one row per row of {', '.join(facts)}: <fact>_<column> holds the fact's value on its rows and 0 on "
+                 f"the other facts' rows; other fact columns are NULL there; Source_Fact names the fact",
+                 "a measure part is sum(<fact>_<column>); counts, distinct counts, averages and min / max add "
+                 "Source_Fact = '<fact>'"]
+        if row_type:
+            notes.append(f"reads the prior-period MV of {', '.join(f for f in facts if f in pm)} (Row_Type kept; "
+                         f"'current' on the other facts' rows)")
+        if used:
+            notes.append(f"{MANUAL} reads physical formula column(s) {', '.join(f'{t}[{c}]' for t, c in used)}: check "
+                         f"the MV sees them, else repeat their logic in the SQL")
+        mv = {"name": name, "pbi_table": "", "kind": "Stacked fact MV",
+              "grain": f"one row per row of {', '.join(facts)} (UNION ALL; Source_Fact names the fact)",
+              "language": "Spark SQL", "sql": stack_sql(spec), "reads": [src[f] for f in facts],
+              "columns": ["Source_Fact"] + [c["name"] for c in columns], "key": "", "serves": list(s["insights"]),
+              "reason": f"{', '.join(s['measures']) or 'the measures'} combine the facts {', '.join(facts)}: one base "
+                        f"table for Incorta, each fact's part a column",
+              "rule": "Stacked fact MV (multi-fact measures)", "notes": notes, "reviews": [], "decision": "",
+              "status": PROPOSED, "measures": list(s["measures"]), "stack": spec}
+        self.mvs.append(mv)
+        for c in columns:
+            for par, pk in c.get("parents") or []:
+                self._add_join(obj, name, self.names.object(par), par, [c["name"]],
+                               f"{name} joins {par} on the facts' keys "
+                               f"({', '.join(f'{f}.{k}' for f, k in c['from'].items())})",
+                               parent_cols=[self.names.column(par, pk)], source="a stacked fact MV")
+        return mv
+
+    def _on_stack(self, i: dict, p: dict, tab: dict, mv: dict, need: dict):
+        """Base the insight on the stacked fact MV: its formulas read the stack's parts, its fact columns read the
+        stack's columns, slicers on a fact column point at the shared filter list the stack joins."""
+        spec, name = mv["stack"], mv["name"]
+        obj = f"{self.names.schema}.{name}"
+        facts = [f["table"] for f in spec["facts"]]
+        mnames = self._mnames(p)
+        i.update({"base_table": obj, "base_fields": [], "base_text": "", "_stack": name})
+        for k, m in need["fcols"].items():
+            t, c = m["table"], m["column"]
+            n = spec["colmap"][col_key(t, c)]
+            if any((d["table"], d["column"]) == (t, c) for d in p.get("dims") or []):
+                i["dimensions"] = i["dimensions"].replace(self._bv_col(t, c), f"{obj}.{n}")
+            for f in self.filters:
+                if f["tab"] == i["tab"] and (f["table"], f["column"]) == (t, c):
+                    fo, fc = self._shared_filter_column(t, c)
+                    if fo != obj:
+                        self._add_join(obj, name, fo, fo.split(".")[-1], [n], f"{name}[{n}] joins {fo.split('.')[-1]}"
+                                       f" so the dashboard filter on {t}[{c}] reaches the stack", parent_cols=[fc],
+                                       source="a stacked fact MV")
+                    if f.get("object") != fo:
+                        f["object"], f["field"] = fo, f"{fo}.{fc}"
+                        f.setdefault("notes", []).append(f"points at {fo}.{fc}, the column {t} and {name} share")
+        v = next((v for v in tab.get("visuals") or [] if v.get("id") == i["id"]), {})
+        homes = v.get("measure_homes") or {}
+        status = {r["measure"]: r for r in self.measure_rows}
+        formulas, rs = [], []
+        for mn in mnames:
+            r = status.get(mn)
+            ir = self._mir(mn)
+            if r is None or r.get("status") == NEEDS_DESIGN or ir is None:
+                if homes.get(mn) == "result_set" or (r and r.get("status") == NEEDS_DESIGN):
+                    rs.append(mn)
+                continue
+            sf = StackFormula(obj, spec, self.names.full, key_of=self.key_of, typer=self.ctype,
+                              level_dims=lambda n: self._dims_except(p, n.tables, n.columns, n.keep),
+                              rank_dims=lambda n: self._dims_except(
+                                  p, [x for x in n.over if isinstance(x, str)], [x for x in n.over if isinstance(x, Col)]))
+            try:
+                text = sf.r(ir)
+            except _Unsupported:
+                text = None
+            if text is None:
+                i["notes"].append(f"{MANUAL} {mn}: no formula over {name} (it reads a table the stack does not hold)")
+                i["status"] = NEEDS_DESIGN
+                continue
+            formulas.append({"measure": mn, "formula": text})
+            if homes.get(mn) == "result_set" or any(isinstance(x, Rank) for x in walk(ir)):
+                rs.append(mn)
+            if mn in mv["measures"] and r is not None:
+                note = f"over the stacked fact MV {name}: {text}"
+                if note not in r["notes"]:
+                    r["notes"].append(note)
+        i["formulas"] = [f for f in i["formulas"] if f["measure"] not in mnames] + formulas
+        i["measures"] = ", ".join(mnames) + f" (insight formulas over {name})"
+        fobjs = {self.names.object(f) for f in facts}
+        i["objects"] = ", ".join(sorted({o for o in (i["objects"] or "").split(", ") if o and o not in fobjs} | {obj}))
+        i["notes"].append(f"base table {obj}: {', '.join(need['cross']) or 'the measures'} combine "
+                          f"{', '.join(facts)} (stacked fact MV)")
+        if rs:
+            i["notes"].append(f"result set over {name}: {', '.join(rs)} (rank, cumulative or a measure waiting for a "
+                              f"decision)")
+        for text in dict.fromkeys(need["issues"]):
+            i["notes"].append(f"{MANUAL} {text}")
+            ck = self.__dict__.setdefault("_stack_checks", {})
+            c = ck.get((name, text))
+            if c is None:
+                self.check(f"{name} ({i['id']})", text,
+                           "the dashboard filter selects stack rows: the other fact's rows have no value for it, so "
+                           "they leave the measure, while Power BI keeps the other fact's numbers whole",
+                           "compare one number with Power BI under the filter; if it differs, give the fact the column "
+                           "(or a key to the filtered table) in its MV, or base the insight on a tab MV", risk="High")
+                ck[(name, text)] = self.checks[-1]
+            else:
+                ids = c["object"].split(" (", 1)[1].rstrip(")").split(", ")
+                if i["id"] not in ids:
+                    c["object"] = f"{name} ({', '.join(ids + [i['id']])})"
+
+    def check_stacks(self, plan: dict, frames: dict | None = None) -> list[dict]:
+        """Each stacked fact MV in DuckDB on the facts' rows saved in the .pbix: every measure over several facts
+        on the stack = the per-fact results combined, by the key columns every fact fills."""
+        import duckdb
+
+        from ..analyze.profile import load_frames
+        out = []
+        for mv in [m for m in plan["mvs"] if m.get("stack")]:
+            facts = [f["table"] for f in mv["stack"]["facts"]]
+            fr = frames
+            if fr is None:
+                raw, _ = load_frames(self.model, set(facts))
+                fr = {t: df.rename(columns={c: self.names.column(t, c) for c in df.columns})
+                      for t, df in raw.items() if df is not None}
+            measures = {mn: self._mir(mn) for mn in mv["measures"] if self._mir(mn) is not None}
+            con = duckdb.connect()
+            try:
+                res = check_stack(con, mv, measures, fr, self.names.schema)
+            except Exception as ex:  # noqa: BLE001 - reported, not raised
+                res = {"mv": mv["name"], "status": "SQL error", "detail": str(ex).splitlines()[0][:300]}
+            finally:
+                con.close()
+            out.append(res)
+            mv["check"], mv["check_detail"] = res["status"], res["detail"]
+            mv["notes"].append(f"check on the rows saved in the .pbix: {res['status']} ({res['detail']})")
+        return out
 
     def _pbi_filters(self, t: str, ft: str) -> bool:
         """Does a filter on table t reach table ft in Power BI: from the one side to the many side of active
@@ -1940,7 +2266,7 @@ class IncortaPlanner:
                 by_ins.setdefault(x["insight"], []).append(x)
         for iid, xs in by_ins.items():
             i = next(r for r in self.insight_rows if r["id"] == iid)
-            if i.get("base_fields"):                 # a stitched insight keeps its Base Field per measure
+            if i.get("base_fields") or i.get("_stack"):   # Base Field per measure / stacked fact MV: kept
                 continue
             p = next((p for p in self.plans if p["id"] == iid), {})
             old = i["base_table"]
@@ -2795,6 +3121,11 @@ class IncortaPlanner:
         except Exception as ex:  # noqa: BLE001 - a bonus check
             log.exception("flag checks failed")
             plan["flag_checks_note"] = f"not run: {type(ex).__name__}: {ex}"
+        try:
+            plan["stack_checks"] = self.check_stacks(plan)
+        except Exception as ex:  # noqa: BLE001 - a bonus check
+            log.exception("stack checks failed")
+            plan["stack_checks_note"] = f"not run: {type(ex).__name__}: {ex}"
         return rows
 
     def check_flags(self, plan: dict) -> list[dict]:
