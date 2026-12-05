@@ -96,7 +96,7 @@ def add_incorta_sheets(wb, plan: dict, files: dict | None = None) -> None:
             "Dimensions", "Measures", "Result set", "Insight formulas", "Filters", "Sort", "Drill", "Objects used",
             "Expected rows", "Reconciled", "Status", "Notes"],
            [[i["id"], i["dashboard"], i["tab"], i.get("tab_class", ""), i["title"], i["pbi_visual"], i["visualization"],
-             i["base_table"], i["dimensions"], i["measures"], i.get("result_set", ""),
+             i["base_table"] or i.get("base_text", ""), i["dimensions"], i["measures"], i.get("result_set", ""),
              "\n".join(f"{f['measure']} = {f['formula']}" for f in i["formulas"]),
              i["filters"], i["sort"], i["drill"], i["objects"], i["expected_rows"], i["reconciled"], i["status"],
              _notes(i["notes"])] for i in plan["insights"]],

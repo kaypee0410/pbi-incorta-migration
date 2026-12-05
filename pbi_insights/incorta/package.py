@@ -212,7 +212,7 @@ def build_steps(plan: dict, files: dict) -> list[str]:
         for d in sorted(by_depth):
             steps.append(f"Power Query MVs, level {d} ({'read the physical tables' if d == 0 else 'read the level-' + str(d - 1) + ' objects and below'}): "
                          + ", ".join(by_depth[d]) + " (paste each .sql file; same schema, so one load runs them in order).")
-    tab_mvs = [m for m in plan["mvs"] if m["kind"].startswith("Insight-grain")]
+    tab_mvs = [m for m in plan["mvs"] if m["kind"].startswith(("Insight-grain", "Tab MV"))]
     for m in plan["mvs"]:                 # source MVs (with their flag columns), in run order
         if (m["name"] not in pq_names or m["name"] in deferred) and m not in tab_mvs:
             steps.append(f"Source MV {schema}.{m['name']}: new MV ({m['language']}), paste "

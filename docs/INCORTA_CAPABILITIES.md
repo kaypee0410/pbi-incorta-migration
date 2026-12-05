@@ -143,6 +143,17 @@ A slicer's saved selection is a **default filter value** (users change it), not 
 does not reach a fact that has a column of the same name, the tab gets the check "Power BI ignores this slicer for
 <fact>; joining on <fact>[col] would change the numbers: decide".
 
+**Multi-fact insights (planner, `IncortaPlanner._stitch`).** An insight whose measures aggregate several facts, none
+of which reaches the others through the joins, has no single base table: Incorta sets the base per measure pill, so
+each measure's **Base Field** is the fact it aggregates ("Base Field per measure: <measure> -> <fact>" in Incorta
+Insights) and the insight gets "check: multi-fact insight (stitched): compare one number with Power BI". Every
+grouping column and slicer of the tab must reach every one of those facts: a column of one fact that Power BI also
+applies to the other fact becomes the shared `<table>_<column>_Filter_MV` both facts join to; a slicer Power BI does not
+apply to a fact stays off it (a note). The tab becomes **tab-mv** and the insight's base is `<TAB>_TAB_MV` (Needs
+design) when the facts share no dimension, one measure aggregates several facts (a pill has one Base Field), a
+measure's facts are not known yet, a grouping column Power BI does not apply to a fact (it repeats that fact's total
+on every row), or a column the other fact cannot share. No data insight ends without a base.
+
 A tab whose data visuals have no measures (a listing of columns) is **direct**, not static: it still needs an
 insight. A `todo` home does not change the class; it adds a "decide" check and a TODO.
 

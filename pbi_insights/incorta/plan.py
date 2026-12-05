@@ -410,6 +410,7 @@ class IncortaPlanner:
         self.measure_rows = self._measures()
         self._insight_mvs()
         self.insight_rows, self.filters = self._insights()
+        self._stitch()
         self.reach_before = self._filter_reach()
         self._fix_filter_reach(self.reach_before)
         self.reach_after = self._filter_reach()
@@ -1442,6 +1443,178 @@ class IncortaPlanner:
             sql = f"-- [MANUAL CHECK REQUIRED] could not convert the reference SQL ({ex})\n" + ref_sql
         return sql, formula_cols, alias
 
+    # ---- step 5a: insights whose measures aggregate several facts ------------------------------------------
+    def _stitch(self):
+        """Multi-fact insights (no fact reaches the others): Incorta sets the base per measure pill (Base Field), so
+        each measure's Base Field is the fact it aggregates, provided every grouping column of the insight and every
+        slicer of its tab reaches every one of those facts (a column of one fact only becomes the shared
+        <table>_<column>_Filter_MV both facts join to). Otherwise (no shared dimension, a measure over several facts,
+        a measure whose facts are not known yet, a column a fact cannot share) the tab is tab-mv and the base is the
+        tab MV."""
+        mmap: dict[str, list] = {}
+        tabs = {}
+        for t in self.tab_closure.get("tabs", []):
+            tabs[t["name"]] = t
+            for m in t.get("measures") or []:
+                mmap.setdefault(m["name"], list(m.get("agg_tables") or []))
+        stitched = []
+        for i in self.insight_rows:
+            p = next((p for p in self.plans if p["id"] == i["id"]), None)
+            if not p or not p.get("_multi_facts"):
+                continue
+            tab = tabs.get(i["tab"]) or {}
+            why = self._stitch_one(i, p, mmap, tab)
+            if why:
+                self._to_tab_mv(i, p, tab, why)
+            elif i.get("base_fields"):
+                stitched.append(i["id"])
+        if stitched:
+            self.check(", ".join(stitched), "multi-fact insight (stitched): compare one number with Power BI",
+                       "each measure has its own Base Field and Incorta combines the facts' results on the shared "
+                       "grouping columns: a missing join or a value only one fact has shows as a different number",
+                       "pick one cell of each insight and compare it with Power BI under the same slicers")
+
+    def _stitch_one(self, i: dict, p: dict, mmap: dict, tab: dict) -> str:
+        """Give the insight a Base Field per measure; '' when done, else why it needs the tab MV."""
+        for w in tab.get("why_mv") or []:
+            if w.get("rule") == "no_shared_dimension" and str(w.get("reason", "")).startswith(f"{i['id']} "):
+                return w["reason"]
+        status = {r["measure"]: r.get("status") for r in self.measure_rows}
+        fields, facts = [], {}
+        for x in p.get("measures") or []:
+            mn = x["name"] if isinstance(x, dict) else x
+            tables = [t for t in mmap.get(mn, []) if t in self.tables]
+            own = [t for t in tables if self._is_fact(t)] or tables
+            objs = list(dict.fromkeys(self.names.object(t) for t in own))
+            if len(objs) > 1:
+                return (f"{mn} aggregates {', '.join(own)} in one measure: a measure pill has one Base Field, so the "
+                        f"facts are combined in the tab MV")
+            if not objs:
+                if status.get(mn) == NEEDS_DESIGN:
+                    return f"{mn} waits for a decision: the facts it reads are not known yet"
+                fields.append({"measure": mn, "fact": "", "table": ""})
+                continue
+            fields.append({"measure": mn, "fact": objs[0], "table": own[0]})
+            facts[objs[0]] = own[0]
+        if len(facts) < 2:                        # one fact after all: a plain base table
+            i["base_table"] = next(iter(facts), "") or i["base_table"]
+            return ""
+        cols = [(d["table"], d["column"], "group", self.names.object(d["table"])) for d in p.get("dims") or []]
+        cols += [(f["table"], f["column"], "slicer", f.get("object") or self.names.object(f["table"]))
+                 for f in self.filters if f["tab"] == i["tab"]]
+        fixes, unfiltered = [], []
+        for t, c, kind, target in cols:
+            for fobj, ft in facts.items():
+                if target in self._reach(fobj):
+                    continue
+                if not self._pbi_filters(t, ft):
+                    # Power BI does not filter ft by t[c] either: a join would change its numbers
+                    ms = [b["measure"] for b in fields if b["table"] == ft]
+                    if kind == "group":
+                        return (f"{t}[{c}] groups the insight but does not filter {ft} in Power BI ({', '.join(ms)} "
+                                f"repeats its total on every {c} row): a join would split it, the tab MV keeps "
+                                f"Power BI's numbers")
+                    unfiltered.append(f"slicer {t}[{c}] does not filter {', '.join(ms)} ({ft}), in Power BI either: "
+                                      f"no join added")
+                    continue
+                cf = next((x for (tt, x) in self.cols if tt == ft and ident(x).lower() == ident(c).lower()), None)
+                if cf is None:
+                    return (f"{t}[{c}] ({'grouping column' if kind == 'group' else 'slicer'}) does not reach {ft} and "
+                            f"{ft} has no {c} column to share")
+                fixes.append((t, c, kind, fobj, ft, cf))
+        for t, c, kind, fobj, ft, cf in fixes:
+            obj, col = self._shared_filter_column(t, c)
+            self._add_join(fobj, ft, obj, obj.split(".")[-1], [self.names.column(ft, cf)],
+                           f"{ft}[{cf}] joins {obj.split('.')[-1]} so {t}[{c}] reaches {ft} in {i['id']} (multi-fact "
+                           f"insight)", parent_cols=[col], source="a multi-fact insight")
+            if kind == "group":
+                i["dimensions"] = i["dimensions"].replace(self._bv_col(t, c), f"{obj}.{col}")
+                note = (f"grouping column {t}[{c}] reads {obj}.{col}, the column {', '.join(facts.values())} share "
+                        f"(a column of one fact only)")
+            else:
+                for f in self.filters:
+                    if f["tab"] == i["tab"] and (f["table"], f["column"]) == (t, c) and f.get("object") != obj:
+                        f["object"] = obj
+                        if obj != self.names.object(t):
+                            f["field"] = f"{obj}.{col}"
+                            f.setdefault("notes", []).append(f"points at {obj}.{col}, the column the facts of "
+                                                             f"{i['id']} share")
+                note = f"slicer {t}[{c}] reaches {ft} through {obj}"
+            note += (f"; check: Power BI filters {ft} through the relationships, Incorta by {ft}[{cf}] values: compare "
+                     f"one number")
+            if note not in i["notes"]:
+                i["notes"].append(note)
+        i["notes"] += [n for n in unfiltered if n not in i["notes"]]
+        i["base_table"] = ""
+        i["base_fields"] = fields
+        i["base_text"] = "Base Field per measure: " + "; ".join(
+            f"{b['measure']} -> {b['fact'] or '(none: reads no table)'}" for b in fields)
+        i["notes"].append("Check: multi-fact insight (stitched): compare one number with Power BI")
+        return ""
+
+    def _pbi_filters(self, t: str, ft: str) -> bool:
+        """Does a filter on table t reach table ft in Power BI: from the one side to the many side of active
+        relationships, and back over bidirectional, one-to-one and many-to-many ones."""
+        if t == ft:
+            return True
+        graph = self.translator.graph or RelGraph(self.model.get("relationships", []))
+        nxt: dict[str, set] = {}
+        for many, ps in graph.parents.items():
+            for one, _, _ in ps:
+                nxt.setdefault(one, set()).add(many)
+        for one, other, _ in graph._reverse:
+            nxt.setdefault(other, set()).add(one)
+        seen, q = {t}, [t]
+        while q:
+            for y in nxt.get(q.pop(), ()):
+                if y not in seen:
+                    seen.add(y)
+                    q.append(y)
+        return ft in seen
+
+    def _to_tab_mv(self, i: dict, p: dict, tab: dict, why: str):
+        """The multi-fact insight cannot be stitched: the tab is tab-mv and the insight's base is the tab MV, designed
+        by hand (spec step 2: derived objects stay in the schema of the tables they read)."""
+        name = f"{ident(i['tab'])}_TAB_MV".upper()[:60]
+        obj = f"{self.names.schema}.{name}"
+        mv = next((m for m in self.mvs if m["name"] == name), None)
+        if mv is None:
+            grain = " × ".join(f"{g['table']}[{g['column']}]" for g in tab.get("grain") or []) or "the tab's grouping"
+            sl = [f"{f['table']}[{f['column']}]" for f in self.filters if f["tab"] == i["tab"]]
+            if sl:
+                grain += " (+ dashboard filter columns " + ", ".join(dict.fromkeys(sl)) + ")"
+            mv = {"name": name, "pbi_table": "", "kind": "Tab MV (multi-fact)", "grain": grain, "language": "Spark SQL",
+                  "sql": "", "reads": [], "columns": [], "key": "", "serves": [], "reason": "",
+                  "rule": "Tab MV (multi-fact, spec step 2)", "notes": [], "reviews": [], "decision": "",
+                  "status": NEEDS_DESIGN, "measures": [], "_refs": []}
+            self.mvs.append(mv)
+        ms = [x["name"] if isinstance(x, dict) else x for x in p.get("measures") or []]
+        mv["serves"].append(i["id"])
+        mv["measures"] += [m for m in ms if m not in mv["measures"]]
+        mv["reads"] = sorted(set(mv["reads"]) | set(p.get("_multi_facts") or []))
+        mv["notes"].append(f"{i['id']}: {why}")
+        mv["reason"] = (f"insights {', '.join(mv['serves'])} combine facts that one insight cannot stitch (a Base Field "
+                        f"per measure needs one fact per measure and shared grouping columns)")
+        mv["_refs"].append((i["id"], p.get("sql") or ""))
+        mv["sql"] = "\n".join(
+            [f"-- [MANUAL CHECK REQUIRED] design {name} by hand: one row per {mv['grain']} with the measures "
+             f"{', '.join(mv['measures'])} computed per fact and joined on the shared columns; the insights "
+             f"{', '.join(mv['serves'])} read it.", "-- Reference queries (Power BI semantics, generic view names):"]
+            + [f"-- {rid}:\n" + "\n".join(f"--   {ln}" for ln in sql.splitlines()) for rid, sql in mv["_refs"]])
+        i["base_table"] = obj
+        i["_tab_mv"] = name
+        i["status"] = NEEDS_DESIGN
+        i["notes"].append(f"base table {obj}: {why}")
+        if tab:
+            if tab.get("class") != "tab-mv":
+                counts = self.tab_closure.get("counts") or {}
+                if tab.get("class") in counts:
+                    counts[tab["class"]] -= 1
+                    counts["tab-mv"] = counts.get("tab-mv", 0) + 1
+                tab["class"] = "tab-mv"
+            if not any(str(w.get("reason", "")).startswith(f"{i['id']}") for w in tab.setdefault("why_mv", [])):
+                tab["why_mv"].append({"rule": "multi_fact_measure", "measures": ms, "reason": f"{i['id']}: {why}"})
+
     def _mv_parts(self, measures: list[str], dims: list, filters: list, insight_dims: set):
         """The additive parts of the measures at the grain `dims` (+ the keys of their distinct counts): (query plan,
         parts by repr(aggregate), key dims), or None when a measure has no additive form (a total, rank, time shift,
@@ -1649,11 +1822,19 @@ class IncortaPlanner:
         for f in self.filters:
             obj = f.get("object") or self.names.object(f["table"])
             for i in self.insight_rows:
-                if i["tab"] != f["tab"] or i["pbi_visual"] == "slicer":
-                    continue
-                starts = [i["base_table"]] if i["base_table"] else [o for o in (i["objects"] or "").split(", ") if o]
-                if not starts or any(obj in self._reach(s) for s in starts):
-                    continue
+                if i["tab"] != f["tab"] or i["pbi_visual"] == "slicer" or i.get("_tab_mv"):
+                    continue                    # a tab MV carries the tab's slicer columns (its design says so)
+                fields = [b["fact"] for b in i.get("base_fields") or []
+                          if b["fact"] and self._pbi_filters(f["table"], b["table"])]
+                if i.get("base_fields"):
+                    if all(obj in self._reach(s) for s in fields):
+                        continue
+                    starts = fields
+                else:
+                    starts = [i["base_table"]] if i["base_table"] else [o for o in (i["objects"] or "").split(", ")
+                                                                         if o]
+                    if not starts or any(obj in self._reach(s) for s in starts):
+                        continue
                 mv = i["base_table"].split(".")[-1] if i["base_table"] else ""
                 if not any(m["name"] == mv and m["kind"].startswith("Insight-grain") for m in self.mvs):
                     mv = ""
@@ -1662,16 +1843,19 @@ class IncortaPlanner:
                             "mv": mv})
         return out
 
-    def _add_join(self, child: str, child_table: str, parent: str, parent_table: str, cols: list[str], why: str):
+    def _add_join(self, child: str, child_table: str, parent: str, parent_table: str, cols: list[str], why: str,
+                  parent_cols: list[str] | None = None, source: str = "a dashboard filter"):
+        pcols = parent_cols or cols
         if any(j.get("child") == child and j.get("parent") == parent and j.get("child_columns") == cols
                for j in self.joins):
             return
         n = len([j for j in self.joins if j["status"] != NOT_NEEDED])
-        self.joins.append({"pbi_relationship": "(none: added in Incorta for a dashboard filter)", "child_table": child_table,
-                           "parent_table": parent_table, "child_pbi": cols, "parent_pbi": cols,
+        self.joins.append({"pbi_relationship": f"(none: added in Incorta for {source})", "child_table": child_table,
+                           "parent_table": parent_table, "child_pbi": cols, "parent_pbi": pcols,
                            "type": "Left outer (child → parent)", "alias": "", "notes": [why], "status": PROPOSED,
-                           "child": child, "parent": parent, "child_columns": cols, "parent_columns": cols,
-                           "key_unique": f"Key on {parent} ({', '.join(cols)})", "types_match": "Yes (same column)",
+                           "child": child, "parent": parent, "child_columns": cols, "parent_columns": pcols,
+                           "key_unique": f"Key on {parent} ({', '.join(pcols)})",
+                           "types_match": "Yes (same column)" if pcols == cols else "check: same values on both sides",
                            "id": f"J{n + 1}"})
 
     def _shared_filter_column(self, t: str, c: str) -> tuple[str, str]:
@@ -1756,6 +1940,8 @@ class IncortaPlanner:
                 by_ins.setdefault(x["insight"], []).append(x)
         for iid, xs in by_ins.items():
             i = next(r for r in self.insight_rows if r["id"] == iid)
+            if i.get("base_fields"):                 # a stitched insight keeps its Base Field per measure
+                continue
             p = next((p for p in self.plans if p["id"] == iid), {})
             old = i["base_table"]
             tab_objs = {f.get("object") or self.names.object(f["table"]) for f in self.filters if f["tab"] == i["tab"]}
@@ -1938,11 +2124,21 @@ class IncortaPlanner:
                 notes.append(f"base table {base}: the measures count {dim_grain[0]} rows")
             elif mnames and fact_tables:
                 base = self._choose_base(p, fact_tables, objects)
-                if not base:
-                    notes.append(f"{MANUAL} base table not settled: decision {p['_base_decision']}")
             elif dims and not mnames and vt != "slicer":
                 base = self.names.object(dims[0]["table"])
                 notes.append("dimension-only insight: set the base table so Incorta does not count fact rows")
+            if not base and not p.get("_multi_facts") and vt != "slicer" and (mnames or dims):
+                # never no base: the tables the visual aggregates (tab analysis), else its first grouping column
+                agg = [t for t in self._visual_agg(p["id"]) if t in self.tables]
+                objs = list(dict.fromkeys(self.names.object(t) for t in ([t for t in agg if self._is_fact(t)] or agg)))
+                if objs:
+                    base = self._choose_base(p, objs, objects | set(objs))
+                    if base:
+                        notes.append(f"base table {base}: the table the measures aggregate")
+                elif dims:
+                    base = self.names.object(dims[0]["table"])
+                    notes.append(f"base table {base}: the table of the first grouping column (the measures read no "
+                                 f"table)")
             levels = [hier.get((d["table"], d["column"])) for d in dims]
             drill = ""
             if len([x for x in levels if x]) >= 2 and len(set(x for x in levels if x)) == 1:
@@ -1957,7 +2153,7 @@ class IncortaPlanner:
                          "formulas": formulas, "notes": ([order_note] if order_note else []) + notes
                          + list(p.get("notes") or [])[:3], "status": status,
                          "expected_rows": run.get("rows", "") if run.get("status") == "Runs" else "",
-                         "reconciled": "Not yet", "result_set_spec": rs_spec})
+                         "reconciled": "Not yet", "result_set_spec": rs_spec, "base_fields": [], "base_text": ""})
         return rows, filters
 
     def _leaf_aggs(self) -> list[tuple]:
@@ -2342,8 +2538,8 @@ class IncortaPlanner:
 
     def _choose_base(self, p: dict, fact_objs: list, objects) -> str:
         """The insight's base among its fact objects: the ones that reach every other object of the insight through
-        the joins, then the ones its measures aggregate. Still a tie: '' and a Decision Log entry (never name
-        order)."""
+        the joins, then the ones its measures aggregate. Still a tie: a multi-fact insight ('' here, p['_multi_facts']
+        set; _stitch gives it a Base Field per measure or the tab MV), never name order."""
         cands = list(dict.fromkeys(fact_objs))
         if len(cands) > 1:
             cands = [o for o in cands if set(objects) <= self._reach(o)] or cands
@@ -2352,18 +2548,7 @@ class IncortaPlanner:
             cands = [o for o in cands if o in agg] or cands
         if len(cands) == 1:
             return cands[0]
-        ties = self.__dict__.setdefault("_base_ties", {})
-        key = tuple(sorted(cands))
-        if key not in ties:
-            did = self.decision(
-                "Base table", "", "; ".join(f"({chr(97 + k)}) {o}" for k, o in enumerate(key)), "decide per insight",
-                "each candidate reaches the insight's other objects and its measures aggregate them all: the base "
-                "decides which rows Incorta counts and which dashboard filters apply")
-            ties[key] = (next(d for d in self.decisions if d["id"] == did), [])
-        d, ids = ties[key]
-        ids.append(p["id"])
-        d["decision"] = f"{', '.join(ids)}: choose the insight's base table"
-        p["_base_decision"] = d["id"]
+        p["_multi_facts"] = sorted(cands)
         return ""
 
     def insight_formula(self, ir, plan) -> str | None:

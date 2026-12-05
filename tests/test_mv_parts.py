@@ -6,7 +6,8 @@ extra grain columns split, max() of a part they repeat. Then a slicer column car
 numbers with one value, several values or none selected. A measure with no additive form keeps finished values and
 its dashboard filters become single-select (High Manual Check).
 
-Date tables are dimensions: a calendar is never the base of an insight, and a tie is a Decision Log entry.
+Date tables are dimensions: a calendar is never the base of an insight. An insight whose measures aggregate several
+facts gets a Base Field per measure (the fact each one aggregates), or the tab MV when a measure spans facts.
 """
 from __future__ import annotations
 
@@ -23,12 +24,13 @@ MEASURES = {"Total": "SUM(Sales[Amount])",
             "Customers per Store": "DIVIDE(DISTINCTCOUNT(Sales[CustomerID]), COUNTROWS(Store))",
             "Avg Ratio": "DIVIDE(AVERAGE(Sales[Amount]), AVERAGE(Store[Area]))",
             "Net": "SUM(Sales[Amount]) - SUM(Returns[Amount])",
+            "Returned": "SUM(Returns[Amount])",
             "Per Month Area": "DIVIDE(SUM(Sales[Amount]), DISTINCTCOUNT(Calendar[MonthKey]) * SUM(Store[Area]))"}
 COLS = {"Sales": [("StoreID", "int64"), ("CustomerID", "int64"), ("Sales Channel", "string"), ("Day", "dateTime"),
                   ("Amount", "double")],
         "Store": [("StoreID", "int64"), ("Region", "string"), ("Type", "string"), ("Size", "string"),
                   ("Area", "double")],
-        "Returns": [("StoreID", "int64"), ("Amount", "double")],
+        "Returns": [("StoreID", "int64"), ("Sales Channel", "string"), ("Amount", "double")],
         "Calendar": [("Day", "dateTime"), ("MonthKey", "int64")],
         "Axis": [("MonthKey", "int64"), ("Label", "string")]}
 RELS = [("Sales", "StoreID", "Store", "StoreID"), ("Returns", "StoreID", "Store", "StoreID"), ("Sales", "Day", "Calendar", "Day"),
@@ -80,6 +82,11 @@ def layout() -> dict:
         page(2, "Calendar", [
             _visual(1, "tableEx", [("Calendar", "MonthKey", C), ("Sales", "Total", M)])]),
         page(3, "Two facts", [
+            _visual(1, "slicer", [("Sales", "Sales Channel", C)]),
+            _visual(2, "tableEx", [("Store", "Region", C), ("Sales", "Total", M), ("Sales", "Returned", M)], 310),
+            _visual(3, "tableEx", [("Sales", "Sales Channel", C), ("Sales", "Total", M), ("Sales", "Returned", M)],
+                    620)]),
+        page(5, "Net", [
             _visual(1, "tableEx", [("Store", "Region", C), ("Sales", "Net", M)])]),
         page(4, "Months", [
             _visual(1, "slicer", [("Sales", "Sales Channel", C)]),
@@ -186,14 +193,53 @@ def test_a_snowflaked_calendar_is_a_dimension(plan):
     assert not [d for d in plan["decisions"] if d["topic"] == "Base table" and d["decision"].startswith(ins["id"])]
 
 
-def test_a_tie_between_facts_is_a_decision_not_name_order(plan):
-    """Sales and Returns both aggregated, joined only through Store: neither reaches the other, so the base is not
-    picked by name; the insight waits for a Decision Log entry."""
-    ins = next(i for i in plan["insights"] if i["tab"] == "Two facts")
-    (d,) = [d for d in plan["decisions"] if d["topic"] == "Base table"]
-    assert ins["base_table"] == "" and d["decision"] == f"{ins['id']}: choose the insight's base table"
-    assert d["options"] == "(a) PARTS_DEMO.Returns; (b) PARTS_DEMO.Sales"
-    assert any(n.endswith(f"base table not settled: decision {d['id']}") for n in ins["notes"])
+def test_multi_fact_insight_has_a_base_field_per_measure(plan):
+    """Sales and Returns both aggregated, joined only through Store: neither reaches the other, so each measure's
+    Base Field is the fact it aggregates (never a base picked by name, never a Decision Log entry)."""
+    ins = next(i for i in plan["insights"] if i["tab"] == "Two facts" and i["dimensions"].endswith(".Region"))
+    assert ins["base_table"] == ""
+    assert ins["base_fields"] == [{"measure": "Total", "fact": "PARTS_DEMO.Sales", "table": "Sales"},
+                                  {"measure": "Returned", "fact": "PARTS_DEMO.Returns", "table": "Returns"}]
+    assert ins["base_text"] == "Base Field per measure: Total -> PARTS_DEMO.Sales; Returned -> PARTS_DEMO.Returns"
+    assert "Check: multi-fact insight (stitched): compare one number with Power BI" in ins["notes"]
+    assert not [d for d in plan["decisions"] if d["topic"] == "Base table"]
+    (mc,) = [c for c in plan["manual_checks"] if c["issue"].startswith("multi-fact insight (stitched)")]
+    assert mc["object"] == ins["id"]
+
+
+def test_a_column_power_bi_does_not_propagate_is_not_joined(plan):
+    """Sales[Sales Channel] does not filter Returns in Power BI (Sales -> Store is one-way): the slicer leaves Returned
+    alone (a note, no join), and an insight grouped by it repeats Returned's total on every row in Power BI, which a
+    join would split: that insight is based on the tab MV."""
+    ins = next(i for i in plan["insights"] if i["tab"] == "Two facts" and i["dimensions"].endswith(".Region"))
+    assert ("slicer Sales[Sales Channel] does not filter Returned (Returns), in Power BI either: no join added"
+            in ins["notes"])
+    assert not [j for j in plan["joins"] if j["child"] == "PARTS_DEMO.Returns" and "Filter_MV" in j["parent"]]
+    assert not [x for x in plan["filter_reach"]["after"] if x["tab"] == "Two facts"]
+    by_channel = next(i for i in plan["insights"] if i["tab"] == "Two facts" and i["pbi_visual"] != "slicer"
+                      and "Channel" in i["dimensions"])
+    assert by_channel["base_table"] == "PARTS_DEMO.TWO_FACTS_TAB_MV" and by_channel["tab_class"] == "tab-mv"
+    assert any("repeats its total on every Sales Channel row" in n for n in by_channel["notes"])
+
+
+def test_one_measure_over_two_facts_makes_the_tab_a_tab_mv(plan):
+    """Net = SUM(Sales) - SUM(Returns): one measure pill has one Base Field, so the facts are combined in the tab MV
+    (Needs design) and the tab is tab-mv."""
+    ins = next(i for i in plan["insights"] if i["tab"] == "Net")
+    assert ins["base_table"] == "PARTS_DEMO.NET_TAB_MV" and not ins["base_fields"]
+    assert ins["tab_class"] == "tab-mv" and ins["status"] == "Needs design"
+    mv = next(m for m in plan["mvs"] if m["name"] == "NET_TAB_MV")
+    assert mv["serves"] == [ins["id"]] and mv["status"] == "Needs design" and mv["measures"] == ["Net"]
+    assert mv["reads"] == ["PARTS_DEMO.Returns", "PARTS_DEMO.Sales"]
+    assert any("Net aggregates" in n and "one Base Field" in n for n in ins["notes"])
+
+
+def test_every_data_insight_has_a_base(plan):
+    """No insight ends with no base: a base table, or a Base Field for every measure that reads a table."""
+    for i in plan["insights"]:
+        if i["pbi_visual"] == "slicer" or not (i["measures"] or i["dimensions"]):
+            continue
+        assert i["base_table"] or (i["base_fields"] and all(b["fact"] for b in i["base_fields"])), i["id"]
 
 
 def test_a_distinct_count_that_cannot_keep_its_rows_keeps_finished_values(plan):
