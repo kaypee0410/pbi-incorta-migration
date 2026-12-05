@@ -63,8 +63,10 @@ This file is a starter: grow it as the project grows (decisions, conventions, go
    table, function groups, homes, tab classes, every check / note / placement / decision text and the SQL templates
    (`library/sql/`) are data; the engine keeps the detectors, the verification queries and the Power Query texts.
    `library/schema.json` validates it (`tests/test_library.py`). How to add a pattern: docs/PATTERN_LIBRARY.md.
-   Corpus: `python tools/corpus.py golden | check | hits` (planner output of every samples/ file in
-   tests/corpus/_golden/, git-ignored; `tests/corpus/test_corpus.py` compares; hits -> outputs/pattern_hits/).
+   Corpus: `python tools/corpus.py golden | check | hits | reasons | stable` (planner output of every samples/ file
+   in tests/corpus/_golden/, git-ignored; `tests/corpus/test_corpus.py` compares; hits / reasons (todo and MV measures
+   by rule id and DAX functions) -> outputs/pattern_hits/; stable runs two PYTHONHASHSEED values and compares).
+   The corpus tests are marked `corpus` (slow): `python -m pytest -q -m "not corpus"` skips them.
 
 ## Conventions
 - Robustness (any legal .pbix must produce a workbook): every model leaves the readers through
@@ -79,6 +81,8 @@ This file is a starter: grow it as the project grows (decisions, conventions, go
 - Generated SQL targets one view per Power BI table (`vw_<table in snake_case>`), LEFT JOIN from the many side.
 - Keep DAX semantics (filter context, BLANK, one-way filters, grain). See the dax-to-sql skill.
 - Workbook text is data: write cells through `_set`/`_sheet` (strips illegal characters, blocks formulas).
+- Output never follows a set's order (Python orders strings by a per-process hash): sort first, by model order or by
+  name. `python tools/corpus.py stable` and tests/test_stable_output.py catch a set that reaches the output.
 - Python 3.10+, type hints, no new heavy dependencies without a reason.
 - Power Query semantics to keep: joins match nulls (`<=>`), Table.Combine unions by column name, Table.Distinct
   keeps the first row, `null = x` is false, try/otherwise catches errors not nulls, untyped (any) columns are

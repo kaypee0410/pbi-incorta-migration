@@ -268,6 +268,9 @@ class Translator:
             return self.binary(n[1], n[2], n[3], ctx)
         if k == "func":
             return self.func(n[1], n[2], ctx)
+        if k == "datepart":                       # which rows the hidden date table keeps depends on the visual
+            return self.review(f"auto date/time level {n[1][1]}[{n[1][2]}].[{n[2]}]: a column of Power BI's hidden "
+                               f"date table for {n[1][2]}, not of {n[1][1]}")
         return self.review(f"unsupported construct {k}")
 
     # ---- references ----------------------------------------------------------------------------------
@@ -476,6 +479,9 @@ class Translator:
     # ---- functions ---------------------------------------------------------------------------------
     def func(self, name: str, args: list, ctx: _Ctx):
         a = args
+        level = next((x for x in a if isinstance(x, tuple) and x and x[0] == "datepart"), None)
+        if level is not None:                         # MAX(T[Date].[MonthNo]), SELECTEDVALUE(...): the level's reason
+            return self.tr(level, ctx)
         if name in AGG:
             if name in ("MIN", "MAX") and len(a) == 2:
                 return Fn("LEAST" if name == "MIN" else "GREATEST", (self.tr(a[0], ctx), self.tr(a[1], ctx)))
@@ -1143,6 +1149,8 @@ def explain(n, depth: int = 0) -> str:
         return str(n[1]).upper()
     if k == "col":
         return f"{n[1]}[{n[2]}]"
+    if k == "datepart":
+        return f"{n[1][1]}[{n[1][2]}].[{n[2]}]"
     if k == "ref":
         return f"[{n[1]}]"
     if k in ("table", "name"):

@@ -113,6 +113,12 @@ def eval_ir(n, vals: dict):
     raise NotPlain(type(n).__name__)
 
 
+def _key_order(key: tuple) -> list:
+    """Sort key of a row of grouping values (None, numbers and text mixed): stable whatever the hash seed or the
+    order DuckDB returns rows in."""
+    return [(v is None, not isinstance(v, (int, float)), v if isinstance(v, (int, float)) else str(v)) for v in key]
+
+
 def check_stack(con, mv: dict, measures: dict, frames: dict, schema: str) -> dict:
     """Run the stack's SQL in DuckDB on the facts' saved rows (`frames`: fact -> rows with Incorta column names) and
     compare, by the key columns every fact fills, each measure on the stack with the same measure computed fact by
@@ -173,7 +179,7 @@ def check_stack(con, mv: dict, measures: dict, frames: dict, schema: str) -> dic
                  + (" GROUP BY " + ", ".join(c["from"][a.table] for c in keys) if keys else ""))
             for r in con.execute(q).fetchall():
                 want.setdefault(tuple(r[:-1]), [None] * len(aggs))[k] = r[-1]
-        for key in set(got) | set(want):
+        for key in sorted(set(got) | set(want), key=_key_order):     # the first differences, always the same
             g = eval_ir(ir, {repr(a): (got.get(key) or [None] * len(aggs))[k] for k, a in enumerate(aggs)})
             w = eval_ir(ir, {repr(a): (want.get(key) or [None] * len(aggs))[k] for k, a in enumerate(aggs)})
             n += 1

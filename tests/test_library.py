@@ -123,3 +123,22 @@ def test_unquoted_boolean_function_name_is_refused(tmp_path):
     f.write_text(f.read_text(encoding="utf-8").replace('  "TRUE":', "  TRUE:"), encoding="utf-8")
     with pytest.raises(LibraryError, match="quote"):
         Library(root)
+
+
+def test_reasons_report_groups_inherited_homes_under_their_source():
+    from pbi_insights.library.hits import reasons_markdown, reasons_report
+    tab = {"measures": [
+        {"kind": "measure", "name": "Pick", "home": "todo", "rule": "selector", "inherited_from": "",
+         "dax": "IF(HASONEVALUE(Store[Region]), SELECTEDVALUE(Store[Region]), \"All\")"},
+        {"kind": "measure", "name": "Uses Pick", "home": "todo", "rule": "inherits", "inherited_from": "Pick",
+         "dax": "[Pick] & \"!\""},
+        {"kind": "measure", "name": "Uses Uses Pick", "home": "todo", "rule": "inherits",
+         "inherited_from": "Uses Pick", "dax": "[Uses Pick]"},
+        {"kind": "measure", "name": "Total", "home": "insight_formula", "rule": "aggregate", "dax": "SUM(Sales[Amount])"},
+    ]}
+    plan = {"tab_closure": {"tabs": [tab]},
+            "measures": [{"measure": m["name"], "home": m["home"], "rule": m["rule"]} for m in tab["measures"]]}
+    r = reasons_report({"file": "demo.pbix", "status": "runs", "plan": plan})
+    assert r["rows"] == [{"home": "todo", "rule": "selector", "functions": "HASONEVALUE, SELECTEDVALUE",
+                          "own": 1, "inherited": 2, "measures": 3}]
+    assert "| 1 | todo | selector | HASONEVALUE, SELECTEDVALUE | 1 | 2 | 3 | 1 |" in reasons_markdown([r])

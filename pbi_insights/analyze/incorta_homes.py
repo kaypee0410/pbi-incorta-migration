@@ -936,6 +936,8 @@ def _text(n, depth: int = 0) -> str:
     k = n[0]
     if k == "col":
         return f"{n[1]}[{n[2]}]"
+    if k == "datepart":
+        return f"{n[1][1]}[{n[1][2]}].[{n[2]}]"
     if k in ("table", "name"):
         return str(n[1])
     if k == "ref":

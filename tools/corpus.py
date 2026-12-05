@@ -4,6 +4,8 @@
     python tools/corpus.py check           # run again, compare with the golden files (exit 1 on a difference)
     python tools/corpus.py table           # the summary table of the golden files (no data values)
     python tools/corpus.py hits            # pattern hit report (library pattern ids per report)
+    python tools/corpus.py reasons         # todo / MV measures by rule id and DAX functions (outputs/pattern_hits/)
+    python tools/corpus.py stable          # run twice with two PYTHONHASHSEED values, compare (exit 1 on a difference)
 
 The output is the Incorta build plan (homes, tab classes, schema prereqs, Incorta formulas, MV SQL, checks, decisions)
 after build_plan + classify_tabs, as canonical JSON, or the crash (step, error type, message). Volatile values (the
@@ -68,22 +70,32 @@ def run_one(path: str | Path, check_data: bool = True) -> dict:
     return out
 
 
-def _run_all(files, workers: int, check_data: bool) -> list[dict]:
-    """Each file in a worker process started with PYTHONHASHSEED=0: the planner iterates some sets of names, whose
-    order follows Python's per-process string hash, so a fixed seed makes two runs comparable."""
-    os.environ["PYTHONHASHSEED"] = "0"
-    with cf.ProcessPoolExecutor(max_workers=max(1, workers)) as ex:
-        futs = {ex.submit(run_one, str(f), check_data): f for f in files}
-        res = {}
-        for fut in cf.as_completed(futs):
-            f = futs[fut]
-            try:
-                res[f] = fut.result()
-            except Exception as e:  # noqa: BLE001 - the worker died (memory ...)
-                res[f] = {"file": f.name, "status": "crash", "summary": {}, "plan": None,
-                          "crash": {"step": "process", "type": type(e).__name__, "message": str(e)[:500], "where": ""}}
-            print(f"  done {f.name}: {res[f]['status']}", flush=True)
-        return [res[f] for f in files]
+def _run_all(files, workers: int, check_data: bool, seed: str | None = None) -> list[dict]:
+    """Each file in its own worker process. `seed` sets PYTHONHASHSEED for the workers (the `stable` command runs two
+    seeds and compares); None leaves the environment as it is: the output must not depend on the string hash."""
+    old = os.environ.get("PYTHONHASHSEED")
+    if seed is not None:
+        os.environ["PYTHONHASHSEED"] = str(seed)
+    try:
+        with cf.ProcessPoolExecutor(max_workers=max(1, workers)) as ex:
+            futs = {ex.submit(run_one, str(f), check_data): f for f in files}
+            res = {}
+            for fut in cf.as_completed(futs):
+                f = futs[fut]
+                try:
+                    res[f] = fut.result()
+                except Exception as e:  # noqa: BLE001 - the worker died (memory ...)
+                    res[f] = {"file": f.name, "status": "crash", "summary": {}, "plan": None,
+                              "crash": {"step": "process", "type": type(e).__name__, "message": str(e)[:500],
+                                        "where": ""}}
+                print(f"  done {f.name}: {res[f]['status']}", flush=True)
+            return [res[f] for f in files]
+    finally:
+        if seed is not None:
+            if old is None:
+                os.environ.pop("PYTHONHASHSEED", None)
+            else:
+                os.environ["PYTHONHASHSEED"] = old
 
 
 def golden_path(name: str) -> Path:
@@ -155,12 +167,13 @@ def load_golden() -> list[dict]:
 
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    ap.add_argument("command", choices=["golden", "check", "table", "hits"])
+    ap.add_argument("command", choices=["golden", "check", "table", "hits", "reasons", "stable"])
     ap.add_argument("--workers", type=int, default=2)
     ap.add_argument("--no-check-data", action="store_true", help="skip the DuckDB layer checks on the saved rows")
     ap.add_argument("--only", default="", help="only files whose name contains this text")
     ap.add_argument("--samples", default=str(SAMPLES), help="folder of the Power BI files (default: samples/)")
     ap.add_argument("--golden", default="", help="golden folder (default: tests/corpus/_golden/)")
+    ap.add_argument("--seeds", default="1,2", help="stable: the two PYTHONHASHSEED values (default 1,2)")
     args = ap.parse_args(argv)
     global GOLDEN
     if args.golden:
@@ -169,16 +182,23 @@ def main(argv=None) -> int:
     if args.command == "table":
         print_table(load_golden())
         return 0
-    if args.command == "hits":                # from the golden files (a fresh run for a file without one)
-        from pbi_insights.library.hits import hit_report, hits_markdown
+    if args.command in ("hits", "reasons"):    # from the golden files (a fresh run for a file without one)
+        from pbi_insights.library.hits import hit_report, hits_markdown, reasons_markdown, reasons_report
         results = [json.loads(golden_path(f.name).read_text(encoding="utf-8")) if golden_path(f.name).is_file()
                    else None for f in files]
         todo = [f for f, r in zip(files, results) if r is None]
         fresh = iter(_run_all(todo, args.workers, not args.no_check_data) if todo else [])
         results = [r if r is not None else next(fresh) for r in results]
-        reports = [hit_report(r) for r in results]
         out = ROOT / "outputs" / "pattern_hits"
         out.mkdir(parents=True, exist_ok=True)
+        if args.command == "reasons":
+            reports = [reasons_report(r) for r in results]
+            (out / "todo_mv_reasons.md").write_text(reasons_markdown(reports), encoding="utf-8")
+            (out / "todo_mv_reasons.json").write_text(json.dumps(reports, indent=1, ensure_ascii=False),
+                                                      encoding="utf-8")
+            print(f"wrote {out / 'todo_mv_reasons.md'} and todo_mv_reasons.json (outputs/ is git-ignored)")
+            return 0
+        reports = [hit_report(r) for r in results]
         (out / "pattern_hits.md").write_text(hits_markdown(reports), encoding="utf-8")
         (out / "pattern_hits.json").write_text(json.dumps(reports, indent=1, ensure_ascii=False), encoding="utf-8")
         print(f"wrote {out / 'pattern_hits.md'} and pattern_hits.json (client material: outputs/ is git-ignored)")
@@ -186,6 +206,18 @@ def main(argv=None) -> int:
     if not files:
         print("no .pbix / .pbit in samples/")
         return 0
+    if args.command == "stable":
+        s1, s2 = args.seeds.split(",")
+        a = _run_all(files, args.workers, not args.no_check_data, seed=s1)
+        b = _run_all(files, args.workers, not args.no_check_data, seed=s2)
+        bad = 0
+        for x, y in zip(a, b):
+            d = diff(x, y)
+            print(f"{x['file']}: {'stable' if not d else 'DEPENDS ON THE HASH SEED'}")
+            for line in d:
+                print(f"    {line}")
+            bad += bool(d)
+        return 1 if bad else 0
     results = _run_all(files, args.workers, not args.no_check_data)
     if args.command == "golden":
         write_golden(results)

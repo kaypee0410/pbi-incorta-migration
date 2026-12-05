@@ -71,6 +71,8 @@ an experiment); the default is `library/` in the repository.
    python tools/corpus.py check      # a pattern that changes output: every difference is listed per report
    python tools/corpus.py golden     # accept the new output (only after reading the differences)
    python tools/corpus.py hits       # outputs/pattern_hits/: pattern ids per report, DAX that matched nothing
+   python tools/corpus.py reasons    # outputs/pattern_hits/: todo and MV measures by rule id and DAX functions
+   python tools/corpus.py stable     # the same output under two PYTHONHASHSEED values (sort what a set feeds)
    ```
 
    `tests/corpus/_golden/` and `outputs/` are git-ignored: they hold client names and DAX.

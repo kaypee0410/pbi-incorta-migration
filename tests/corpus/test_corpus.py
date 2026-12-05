@@ -1,7 +1,8 @@
 """Corpus golden test: the planner's output for every Power BI file in samples/ must equal its golden file in
 tests/corpus/_golden/ (written by `python tools/corpus.py golden` before a change; git-ignored, client material).
 Crashes are part of the output: a file that crashed must still crash the same way. Skips when samples/ or the golden
-folder is empty. Each file runs in a worker process with PYTHONHASHSEED=0 (see tools/corpus.py)."""
+folder is empty. No hash seed is fixed: the output must not depend on it (tests/test_stable_output.py).
+Rebuild the golden files after a deliberate change: `python tools/corpus.py golden`, once the differences are read."""
 from __future__ import annotations
 
 import importlib.util

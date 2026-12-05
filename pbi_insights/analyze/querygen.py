@@ -282,6 +282,12 @@ class QueryBuilder:
                 self._review(plan, f"[{m.name}] has a value for groups without rows (it uses a total that ignores the "
                                    f"filters): Power BI shows those groups too, the SQL does not")
         if not groups:
+            if dims and any(reviews_in(m.ir) for m in measures):
+                # an untranslated measure is not a constant: Power BI shows the rows where it is not blank, which the
+                # SQL cannot know; list the combinations the data has (not every combination of unrelated tables)
+                plan.notes.append("A measure is not translated (REVIEW): the SQL lists the grouping values that occur "
+                                  "together in the data, Power BI shows the rows where the measure is not blank.")
+                return self._distinct(dims, filters, sorts, plan, values=measures)
             return self._constant(dims, measures, filters, sorts, plan)
         info = {}
         for t, aggs in groups.items():
@@ -575,7 +581,9 @@ class QueryBuilder:
         return base
 
     # ---- no measures: distinct list (slicers) -------------------------------------------------------------
-    def _distinct(self, dims, filters, sorts, plan: QueryPlan) -> QueryPlan:
+    def _distinct(self, dims, filters, sorts, plan: QueryPlan, values=()) -> QueryPlan:
+        """The distinct combinations of the grouping columns, through one table that reaches them all; `values`:
+        measures without an aggregate rendered next to them (an untranslated measure: NULL with its REVIEW mark)."""
         if not dims:
             return plan
         tables = {d.table for d in dims}
@@ -595,6 +603,7 @@ class QueryBuilder:
             cols.append(column(d.column, al(d.table)))
             if d.sort_by:
                 cols.append(column(d.sort_by, al(d.table)))
+        cols += [exp.alias_(rnd.r(m.ir), m.out) for m in values]
         needed = (tables | {c.table for f in flt for c in cols_in(f.ir)}) & reach
         sel = self._from(exp.select(*cols).distinct(), base, needed, al, plan)
         where = self._and([rnd.r(f.ir) for f in flt])

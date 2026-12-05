@@ -2540,7 +2540,9 @@ class IncortaPlanner:
             mv_src = next((m for m in self.mvs if m["pbi_table"] == fact and m["name"] == src_name), None)
             pbi_cols = list(mv_src["columns"]) if mv_src and mv_src.get("columns") else \
                 [c for (t, c) in self.cols if t == fact and ((t, c) in self.used or self.is_calc(t, c))]
-            pbi_cols += [c for c in w["summed"] | {w["date"]} if c not in pbi_cols]
+            at = {c: i for i, (t, c) in enumerate(self.cols) if t == fact}       # model order, never set order
+            pbi_cols += [c for c in sorted(w["summed"] | {w["date"]}, key=lambda c: (at.get(c, len(at)), c))
+                         if c not in pbi_cols]
             pbi_cols += [c for (t, c) in self.names.colmap if t == fact and c in self.names.mv_only.get(fact, set())
                          and c not in pbi_cols]
             col = lambda c, f=fact: self.names.column(f, c)  # noqa: E731
