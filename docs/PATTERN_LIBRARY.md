@@ -1,0 +1,127 @@
+# Pattern library
+
+The rules that turn a Power BI measure, visual or tab into an Incorta design are data in `library/`. The engine
+(`analyze/incorta_homes.py`, `analyze/tabs.py`, `incorta/plan.py`, `incorta/neverblank.py`) reads them through
+`pbi_insights/library` and keeps only the detectors: the Python that recognises a DAX shape or a model situation.
+Which rule applies, which home it gives, which Incorta formula, SQL template, check text, decision text and note the
+output carries: all of that comes from the library.
+
+```
+library/
+  functions.yaml              DAX function -> groups, Incorta template, Spark SQL template, layers, notes, sources
+  incorta_capabilities.yaml   homes (earliest to latest), tab classes, what each Incorta layer supports, sources
+  patterns/<family>.yaml      one file per pattern family; one entry per pattern
+  sql/<name>.sql              SQL templates (lines starting with --! are notes, dropped when loaded)
+  schema.json                 JSON Schema of all of the above
+```
+
+## How the engine reads it
+
+- **Rule table.** Every pattern with an `order` is a row of the measure rule table (`incorta_homes.RULES`), in
+  `order`. Its detector is either `kind: functions` (the measure calls a function of one of the listed
+  `functions.yaml` groups), `kind: shape` (a named Python detector in `HomeEngine.SHAPES`) or `kind: context` (decided
+  by the tab, `ignore_filter`). `applies_to` says whether it runs on measures, calculated columns or both. A measure's
+  home is the latest home among its matching rules and its dependencies (`incorta_capabilities.yaml` `homes`, in
+  order); `todo` (the home with `decide: true`) wins over every other home; a tie goes to the lower `order`.
+- **Other patterns** (`kind: plan`, `tab`, `engine`) document a decision the planner makes in code (prior-period MV,
+  additive parts, stacked fact MV, filter reach, ...): the detector stays in Python, the texts and parameters
+  (`dax_shape.detector.params`) come from the library.
+- **Texts.** `checks` (Manual Check and per-measure check texts) and `texts` (placements, notes, MV names, kinds,
+  reasons, decision options, formula templates) are Python `str.format` templates. Code reads them with
+  `T(pattern_id, key, **fields)`; a missing key or field raises `LibraryError`. `[MANUAL CHECK REQUIRED]` is passed in
+  as `{manual}`.
+- **SQL templates.** `lib().sql(name, **fields)` reads `library/sql/<name>.sql`, drops the `--!` note lines and the
+  last newline, and fills the fields.
+- **Function sets.** `lib().group(name)` is every function whose `groups` list has `name`. `classified: false`
+  keeps a function out of the known set (a measure that calls it is `unclassified`). `implicit` maps a visual's
+  implicit aggregate (Sum, CountDistinct ...) to its Incorta function; `prereq` makes TREATAS / CROSSFILTER /
+  USERELATIONSHIP schema prerequisites.
+
+The library is loaded once per process (`lib()`, cached). `PBI_LIBRARY_DIR` points the engine at another copy (for
+an experiment); the default is `library/` in the repository.
+
+### What stays in code
+
+- Detectors: DAX shapes (`HomeEngine.shape_*`), filter removal (`RelGraph.removal`), the planner's choices (base
+  table, stitch / stack / tab MV, filter reach).
+- Verification: the DuckDB queries of `check_pm`, `check_flags`, `check_stacks`, `check_power_query`, and their
+  result notes.
+- Power Query and source-map texts (`_tables`, `_joins`, `m2sql.py`): they describe the model's tables, not a
+  pattern.
+- Presentation: the tab brief layout (`tabs.brief_md`), workbook sheets.
+
+## Adding a pattern
+
+1. **Find the family.** Pick the file in `library/patterns/` whose description fits, or add a file (`family`,
+   `description`, `patterns`).
+2. **Write the entry.** Required: `id` (snake_case, unique in the library), `title`, `dax_shape` (`description`,
+   `detector`, `applies_to`), `context` (when it applies, in words), `implementations` (one per layer: `layer`,
+   `incorta`, `sql_template`, `result_set`), `known_differences`, `sources` (keys of `incorta_capabilities.yaml`
+   `sources`), `verified` (`tests` that cover it). A rule-table row also needs `order`, `home`, `reason`,
+   `needs_check`.
+3. **Functions.** A new DAX function goes into `functions.yaml` with its `groups`. Quote names YAML would read as
+   something else (`"TRUE"`, `"FALSE"`, `"NULL"`, `"ON"`, `"NO"`); the loader refuses an unquoted one.
+4. **Detector.** Only for a new `shape`: add `shape_<name>` to `HomeEngine` and to `HomeEngine.SHAPES`.
+5. **Texts.** Put every new output text in the pattern's `checks` or `texts` and read it with `T()`. Never write a
+   report name, tab name or insight id into the library or the code: they arrive as fields.
+6. **Test.** A unit test for the shape (`tests/test_incorta_homes.py` style), `python -m pytest -q tests/test_library.py`
+   (schema, references, every `T()` key the code names), then the corpus:
+
+   ```
+   python tools/corpus.py check      # a pattern that changes output: every difference is listed per report
+   python tools/corpus.py golden     # accept the new output (only after reading the differences)
+   python tools/corpus.py hits       # outputs/pattern_hits/: pattern ids per report, DAX that matched nothing
+   ```
+
+   `tests/corpus/_golden/` and `outputs/` are git-ignored: they hold client names and DAX.
+
+## Worked example: a percentile rule
+
+Suppose a model has `P90 Amount = PERCENTILEX.INC(Sales, Sales[Amount], 0.9)` and the hit report lists it under
+"DAX that matched no pattern" with `unknown function(s) PERCENTILEX.INC`. In this example we assume the insight layer
+has no percentile aggregate, so the measure is computed in an MV. (Check the Incorta documentation first and name the
+page in `sources`: the library says what Incorta can do, it does not guess.)
+
+1. `library/functions.yaml`, a new group `percentile`:
+
+   ```yaml
+     PERCENTILEX.INC:
+       groups: [percentile, calc_aggregating]
+       incorta: null
+       spark_sql: "PERCENTILE({expr}, {k})"
+       layers: [mv]
+       notes: "no insight-level percentile: computed in an MV at the insight grain"
+       sources: [incorta-aggregation]
+   ```
+
+2. `library/patterns/mv_only.yaml`, a new rule-table row (its `order` puts it among the other `mv` rules):
+
+   ```yaml
+     - id: percentile
+       order: 245
+       title: "Percentile"
+       dax_shape:
+         description: "PERCENTILEX.INC / PERCENTILE.INC over a table"
+         detector: {kind: functions, groups: [percentile]}
+         applies_to: [measure]
+       context: []
+       home: mv
+       reason: "no insight-level percentile: computed in an MV"
+       needs_check: false
+       implementations:
+         - layer: mv
+           incorta: "MV column PERCENTILE(<expr>, <k>) at the insight grain"
+           sql_template: null
+           result_set: null
+       known_differences:
+         - "PERCENTILE in Spark interpolates like PERCENTILEX.INC; check one value with Power BI."
+       sources: [incorta-aggregation]
+       verified: {tests: [tests/test_incorta_homes.py]}
+   ```
+
+3. `tests/test_incorta_homes.py`: a case with a small neutral model (a `Sales` table with `Amount`) asserting that the
+   measure's home is `mv` and its rule `percentile`.
+4. `python -m pytest -q tests/test_library.py tests/test_incorta_homes.py`, then `python tools/corpus.py check`: only
+   the reports with a percentile measure change (the measure's home and its tab class); read the differences, then
+   `python tools/corpus.py golden`.
+5. `python tools/corpus.py hits`: the measure now counts under `percentile`.

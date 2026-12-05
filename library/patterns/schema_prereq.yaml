@@ -1,0 +1,72 @@
+family: schema_prereq
+description: "What to build in the schema before the insights (a join, a base table, an alias, a table's own MV). A prerequisite never changes a measure's home or the tab class; the relationship function sets needs_check on its measure."
+patterns:
+  - id: schema_join
+    title: "Virtual relationship (TREATAS over several columns)"
+    dax_shape:
+      description: "TREATAS over several columns (SUMMARIZE(...) onto several target columns)"
+      detector: {kind: shape, name: "HomeEngine.relationship_prereqs"}
+      applies_to: [measure]
+    context: ["none when the source table already reaches the target through relationships"]
+    implementations:
+      - layer: physical_formula
+        incorta: "a join between the values' columns and the target columns"
+        sql_template: null
+        result_set: null
+    checks:
+      measure: "{text}: {type} prerequisite ({reason}); check the measure after it"
+    known_differences: []
+    sources: [project-spec]
+    verified: {tests: [tests/test_incorta_tabs.py]}
+
+  - id: base_table
+    title: "CROSSFILTER(..., Both)"
+    dax_shape:
+      description: "CROSSFILTER(..., Both)"
+      detector: {kind: shape, name: "HomeEngine.relationship_prereqs"}
+      applies_to: [measure]
+    context: ["CROSSFILTER with None or OneWay has no prerequisite: relationship_unmapped (todo)"]
+    implementations:
+      - layer: insight
+        incorta: "a base table on the insight (the many side)"
+        sql_template: null
+        result_set: null
+    known_differences: []
+    sources: [incorta-base-table]
+    verified: {tests: [tests/test_incorta_tabs.py]}
+
+  - id: alias_table
+    title: "USERELATIONSHIP"
+    dax_shape:
+      description: "USERELATIONSHIP(a, b)"
+      detector: {kind: shape, name: "HomeEngine.relationship_prereqs"}
+      applies_to: [measure]
+    context: []
+    implementations:
+      - layer: physical_formula
+        incorta: "an alias of the one-side table joined on the inactive relationship's columns"
+        sql_template: null
+        result_set: null
+    known_differences: []
+    sources: [project-spec]
+    verified: {tests: [tests/test_incorta_tabs.py]}
+
+  - id: source_mv
+    title: "Table built with Power Query steps"
+    dax_shape:
+      description: "A table built with Power Query steps beyond select / rename / filter"
+      detector: {kind: shape, name: "HomeEngine.source_mv", params: {simple_steps: [Table.SelectRows]}}
+      applies_to: [table]
+    context: ["mquery.SIMPLE_STEPS and the simple_steps above are load-time steps (no MV)"]
+    implementations:
+      - layer: mv
+        incorta: "the table's own MV (<query>_MV in the source map), before the insights that use it"
+        sql_template: null
+        result_set: null
+    texts:
+      detail: "Power Query steps {steps}{more}"
+      more: " ..."
+      reason: "build the {table} MV first ({why}); its measures keep their homes"
+    known_differences: []
+    sources: [project-spec]
+    verified: {tests: [tests/test_incorta_tabs.py, tests/test_m2sql.py]}

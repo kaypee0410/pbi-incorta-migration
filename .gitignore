@@ -39,3 +39,6 @@ decisions/
 
 # client data used by local tests (never commit)
 tests/private/
+
+# corpus golden outputs (planner output of the client samples: client material)
+tests/corpus/_golden/

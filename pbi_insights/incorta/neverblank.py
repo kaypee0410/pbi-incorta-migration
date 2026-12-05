@@ -8,8 +8,9 @@ from __future__ import annotations
 
 from ..analyze.ir import (Agg, Bin, BlankArith, Case, Col, Fn, InList, IsNull, Lit, Null, Rank, SafeDiv, Scalar,
                           TimeShift, Total, Un, children, walk)
+from ..library import T, lib
 
-TOPIC = "{dim} rows without {fact} rows (never-blank measures)"
+TOPIC = lib().template("never_blank", "topic")     # "{dim} rows without {fact} rows (never-blank measures)"
 CMP = {"=", "==", "<>", "!=", "<", ">", "<=", ">=", "AND", "OR"}
 
 
@@ -188,22 +189,20 @@ def add_decisions(planner) -> list[dict]:
         fact, dim = e["fact"], e["dim"]
         n = count_without(planner.model, fact, dim)
         ms = ", ".join(f"[{m}]" for m in e["measures"])
-        text = (f"Incorta lists only {dim} values with {fact} rows; Power BI also lists the "
-                f"{f'{n:,} ' if n is not None else ''}{dim} rows without, because {ms} "
-                f"{'are' if len(e['measures']) > 1 else 'is'} never blank.")
+        text = T("never_blank", "text", dim=dim, fact=fact, measures=ms,
+                 count=T("never_blank", "count", n=n) if n is not None else "",
+                 verb=T("never_blank", "verb_many" if len(e["measures"]) > 1 else "verb_one"))
         orders = sorted({o for o in e["ranks"].values() if o})
         if e["ranks"]:
-            text += (f" Ranks of rows with zero or negative {' / '.join(f'[{o}]' for o in orders) or 'ranked value'} "
-                     f"differ for the same reason.")
+            text += T("never_blank", "ranks",
+                      orders=" / ".join(f"[{o}]" for o in orders) or T("never_blank", "ranks_default"))
         if e["cards"]:
-            text += (f" Cards ({', '.join(e['cards'])}) show blank in Incorta when the slicers select only {dim} "
-                     f"values without {fact} rows.")
-        text += f" Insights: {', '.join(e['insights'])}."
+            text += T("never_blank", "cards", cards=", ".join(e["cards"]), dim=dim, fact=fact)
+        text += T("never_blank", "insights", insights=", ".join(e["insights"]))
         did = planner.decision(
-            TOPIC.format(dim=dim, fact=fact), text,
-            f"(a) accept and document; (b) build the result set on the {dim} list instead of {fact} to copy Power BI",
-            "(a)", "never-blank rule: these measures have a value for a member without fact rows (rank, ALL() "
-            "benchmark, HASONEVALUE, blank-as-0 arithmetic), so Power BI keeps the row")
+            T("never_blank", "topic", dim=dim, fact=fact), text,
+            T("never_blank", "options", dim=dim, fact=fact),
+            T("never_blank", "recommendation"), T("never_blank", "reason"))
         d = next(x for x in planner.decisions if x["id"] == did)
         d["accepts"] = {"choice": "a", "fact": fact, "dim": dim, "measures": list(e["measures"]),
                         "insights": list(e["insights"]), "ranks": dict(e["ranks"])}

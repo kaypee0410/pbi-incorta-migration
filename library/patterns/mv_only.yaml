@@ -1,0 +1,89 @@
+family: mv_only
+description: "Logic an insight cannot express: the measure's home is a materialized view."
+patterns:
+  - id: many_to_many
+    order: 220
+    title: "Many-to-many relationship"
+    dax_shape:
+      description: "A many-to-many relationship on the aggregated table"
+      detector: {kind: shape, name: many_to_many}
+      applies_to: [measure]
+    context: []
+    home: mv
+    reason: "a many-to-many relationship has no Incorta join: resolve it in an MV"
+    needs_check: false
+    implementations:
+      - layer: mv
+        incorta: "MV"
+        sql_template: null
+        result_set: null
+    texts:
+      detail: "many-to-many {from_table} - {to_table}"
+    known_differences:
+      - "A base table can handle a many-to-many join (Incorta docs); the library keeps the MV (safer)."
+    sources: [incorta-base-table]
+    verified: {tests: [tests/test_incorta_homes.py]}
+
+  - id: calculated_table
+    order: 230
+    title: "Aggregates a DAX calculated table"
+    dax_shape:
+      description: "Aggregates a DAX calculated table"
+      detector: {kind: shape, name: calculated_table}
+      applies_to: [measure]
+    context: []
+    home: mv
+    reason: "a DAX calculated table is rebuilt as an MV"
+    needs_check: false
+    implementations:
+      - layer: mv
+        incorta: "MV"
+        sql_template: null
+        result_set: null
+    texts:
+      detail: "aggregates calculated table {tables}"
+    known_differences: []
+    sources: [project-spec]
+    verified: {tests: [tests/test_incorta_homes.py]}
+
+  - id: table_build
+    order: 240
+    title: "Table built inside the measure"
+    dax_shape:
+      description: "UNION / NATURALINNERJOIN / CROSSJOIN / GENERATESERIES / DATATABLE"
+      detector: {kind: functions, groups: [table_build]}
+      applies_to: [measure, column]
+    context: []
+    home: mv
+    reason: "builds a table inside the measure"
+    needs_check: false
+    implementations:
+      - layer: mv
+        incorta: "MV"
+        sql_template: null
+        result_set: null
+    known_differences: []
+    sources: [project-spec]
+    verified: {tests: [tests/test_incorta_homes.py]}
+
+  - id: snapshot
+    order: 250
+    title: "As-of / snapshot"
+    dax_shape:
+      description: "As-of / snapshot logic: FILTER on start <= date <= end"
+      detector: {kind: shape, name: snapshot}
+      applies_to: [measure]
+    context: []
+    home: mv
+    reason: "an as-of join on effective dates"
+    needs_check: false
+    implementations:
+      - layer: mv
+        incorta: "MV"
+        sql_template: null
+        result_set: null
+    texts:
+      detail: "FILTER on {columns} against one value (as-of)"
+    known_differences: []
+    sources: [project-spec]
+    verified: {tests: [tests/test_incorta_homes.py]}

@@ -1,0 +1,175 @@
+"""Pattern hit report: which library pattern ids a report's measures and visuals match, and the DAX that matched no
+pattern (measure name + function names only, never data values).
+
+Input: one planner result as tools/corpus.py writes it ({"file", "status", "plan", ...}), so the report can be made
+from the golden files without running the planner again. The report holds measure names: it is client material and
+goes to outputs/ (git-ignored), never into git.
+"""
+from __future__ import annotations
+
+import re
+from collections import Counter
+
+from . import lib
+
+NOT_PATTERNS = {"inherits"}                       # a home taken from a dependency, not a DAX shape
+
+
+_FN = re.compile(r"(?<![\w\[.'\"])([A-Z][A-Z0-9_.]*)\s*\(")
+_CHAR = re.compile(r"Unexpected character (\S+)")
+
+
+def _functions(dax: str) -> tuple[list[str], str]:
+    """(function names, parse note). DAX the parser rejects: the names by a pattern on the text (outside [...] and
+    strings, roughly) and the parser's complaint without the DAX itself."""
+    from ..analyze.dax_parser import parse_dax, walk
+    try:
+        ast = parse_dax(dax or "")
+        return sorted({n[1] for n in walk(ast) if isinstance(n, tuple) and n and n[0] == "func"}), ""
+    except Exception as ex:  # noqa: BLE001 - a report line, never a stop
+        text = re.sub(r"\[[^\]]*\]|\"[^\"]*\"|'[^']*'", " ", dax or "")
+        m = _CHAR.search(str(ex))
+        why = f"does not parse: unexpected {m.group(1)}" if m else f"does not parse ({type(ex).__name__})"
+        return sorted({f.upper() for f in _FN.findall(text.upper())}), why
+
+
+def _kind_ids() -> dict[str, str]:
+    """MV kind text -> pattern id (each MV pattern's `kind` text)."""
+    L, out = lib(), {}
+    for pid in ("prior_period_mv", "additive_parts", "stack", "tab_mv"):
+        out[L.text(pid, "kind")] = pid
+    out[L.text("filter_reach", "filter_mv_kind")] = "filter_reach"
+    out[L.text("scope_flag", "flags_mv_kind")] = "scope_flag"
+    return out
+
+
+def _topic_re(pid: str, key: str) -> re.Pattern:
+    parts = re.split(r"\{[^}]*\}", lib().template(pid, key))
+    return re.compile("^" + ".+".join(map(re.escape, parts)) + "$")
+
+
+def hit_report(result: dict) -> dict:
+    """{"report", "status", "measures": {pattern: n}, "visuals": {pattern: n}, "unmatched": [{measure, functions,
+    why}], "totals": {measures, visuals}}."""
+    out = {"report": result.get("file"), "status": result.get("status"), "measures": {}, "visuals": {},
+           "unmatched": [], "totals": {"measures": 0, "visuals": 0}}
+    plan = result.get("plan")
+    if not plan:
+        out["crash"] = result.get("crash")
+        return out
+    L = lib()
+    default = L.default_pattern()["id"]
+    by_measure: dict[str, set] = {}
+    dax: dict[str, str] = {}
+    tabs = (plan.get("tab_closure") or {}).get("tabs") or []
+    for t in tabs:
+        for m in t.get("measures") or []:
+            if m.get("kind") != "measure":
+                continue
+            ids = set(m.get("rules_matched") or []) | {m.get("rule"), m.get("tab_rule")}
+            by_measure.setdefault(m["name"], set()).update(x for x in ids if x and x not in NOT_PATTERNS)
+            dax.setdefault(m["name"], m.get("dax") or "")
+    for m in plan.get("measures") or []:            # measures on no tab still have a home
+        if m["measure"] not in by_measure:
+            by_measure[m["measure"]] = {m["rule"]} - NOT_PATTERNS
+            dax[m["measure"]] = m.get("dax") or ""
+    # schema prerequisites and flags name the measures that need them (implicit aggregates aside: not model measures)
+    for t in tabs:
+        for pr in t.get("schema_prereqs") or []:
+            for mn in pr.get("measures") or []:
+                if mn in by_measure:
+                    by_measure[mn].add(pr["type"])
+    for f in plan.get("flags") or []:
+        for mn in f.get("measures") or []:
+            if mn in by_measure:
+                by_measure[mn].add(f["type"])
+    mc = Counter()
+    for mn, ids in by_measure.items():
+        own = ids - {default} if ids - {default, "unclassified"} else ids
+        mc.update(own or {default})
+        fns, parse = _functions(dax.get(mn, ""))
+        if "unclassified" in ids:
+            unknown = [f for f in fns if f not in L.known_functions]
+            why = parse or (f"unknown function(s) {', '.join(unknown)}" if unknown
+                            else "no DAX (not in the model)" if not dax.get(mn) else "unclassified")
+            out["unmatched"].append({"measure": mn, "functions": fns, "why": why})
+        elif not own - {default} and fns:
+            out["unmatched"].append({"measure": mn, "functions": fns, "why": "default (no rule matched)"})
+    out["measures"] = dict(mc.most_common())
+    out["totals"]["measures"] = len(by_measure)
+
+    kinds = _kind_ids()
+    mv_kind = {m["name"]: kinds.get(m.get("kind")) for m in plan.get("mvs") or []}
+    schema = (plan.get("names") or {}).get("schema") or ""
+    insights = {i["id"]: i for i in plan.get("insights") or []}
+    reach_ids = {x.get("insight") for x in (plan.get("filter_reach") or {}).get("before") or []}
+    stitched = L.text("multi_fact", "insight_note")
+    vc = Counter()
+    n_vis = 0
+    for t in tabs:
+        for v in t.get("visuals") or []:
+            n_vis += 1
+            ids = set()
+            for mn, rule in (v.get("measure_rules") or {}).items():      # the visual's measures and dependencies
+                if mn in by_measure:                                       # a model measure: its own patterns
+                    own = by_measure[mn]
+                    ids |= own - {default} if own - {default, "unclassified"} else own
+                    if rule == "ignore_filter":                           # this visual clears a slicer of the tab
+                        ids.add(rule)
+                elif rule not in NOT_PATTERNS:                             # an implicit aggregate
+                    ids.add(rule)
+            if v.get("ignore_filter"):
+                ids.add("ignore_filter")
+            i = insights.get(v.get("id")) or {}
+            base = str(i.get("base_table") or "")
+            pid = mv_kind.get(base[len(schema) + 1:] if schema and base.startswith(schema + ".") else base)
+            if pid:
+                ids.add(pid)
+            if stitched in (i.get("notes") or []):
+                ids.add("multi_fact")
+            if v.get("id") in reach_ids:
+                ids.add("filter_reach")
+            vc.update(ids or {"(no measure)"})
+    out["visuals"] = dict(vc.most_common())
+    out["totals"]["visuals"] = n_vis
+    nb = _topic_re("never_blank", "topic")
+    n = sum(1 for d in plan.get("decisions") or [] if nb.match(str(d.get("topic") or "")))
+    if n:
+        out["decisions"] = {"never_blank": n}
+    return out
+
+
+def hits_markdown(reports: list[dict]) -> str:
+    """The hit report as Markdown: one table of pattern ids by report (measures / visuals), then the unmatched DAX."""
+    ids = sorted({p for r in reports for p in list(r["measures"]) + list(r["visuals"])},
+                 key=lambda p: (-sum(r["measures"].get(p, 0) + r["visuals"].get(p, 0) for r in reports), p))
+    L = ["# Pattern hit report", "",
+         "Cells: measures / visuals that matched the pattern id. A measure counts once per pattern it matches; a "
+         "visual counts the patterns of its measures in that visual plus the insight-level ones (MV, result set, "
+         "Base Field per measure, filter reach).", ""]
+    head = ["pattern"] + [r["report"] for r in reports]
+    L += ["| " + " | ".join(head) + " |", "|" + "---|" * len(head)]
+    for p in ids:
+        L.append("| " + " | ".join([p] + [f"{r['measures'].get(p, 0)} / {r['visuals'].get(p, 0)}" for r in reports])
+                 + " |")
+    L.append("| (totals) | " + " | ".join(f"{r['totals']['measures']} / {r['totals']['visuals']}" for r in reports)
+             + " |")
+    L += ["", "## DAX that matched no pattern", "",
+          "Measure name and the DAX functions it calls. `unclassified`: a function the library does not know, DAX that "
+          "does not parse, or a measure missing from the model; `default`: known functions but no rule (arithmetic).",
+          ""]
+    for r in reports:
+        if r.get("crash"):
+            L += [f"### {r['report']}", "", f"crash: {r['crash'].get('type')} in {r['crash'].get('step')}", ""]
+            continue
+        if not r["unmatched"]:
+            continue
+        L += [f"### {r['report']} ({len(r['unmatched'])})", ""]
+        L += [f"- {u['measure']}: {', '.join(u['functions']) or '(no function)'} ({u['why']})"
+              for u in sorted(r["unmatched"], key=lambda u: (u["why"], u["measure"]))]
+        L.append("")
+    fn = Counter(f for r in reports for u in r["unmatched"] for f in u["functions"])
+    if fn:
+        L += ["## Functions in unmatched DAX (all reports)", "",
+              ", ".join(f"{f} {n}" for f, n in fn.most_common()), ""]
+    return "\n".join(L)

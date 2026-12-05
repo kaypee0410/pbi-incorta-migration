@@ -1,0 +1,135 @@
+# What each Incorta layer supports, the homes a measure can take (earliest to latest), the tab classes, and the
+# sources behind them. The engine reads `homes` (order, direct, decide) and `tab_classes`; the rest is the reference
+# the patterns point to (docs/INCORTA_CAPABILITIES.md says the same in prose).
+version: 1
+
+# A measure's home is the earliest layer that can compute it; a measure that uses others takes the latest home
+# among its own rules and its inputs. Order matters: earliest first. `decide: true` wins over every other home.
+homes:
+  - id: schema_formula
+    layer: physical_formula
+    direct: true
+    description: "A physical schema formula column: row-level logic only"
+  - id: insight_formula
+    layer: insight
+    direct: true
+    description: "A formula in the insight's measure tray: sum(), count(), distinct(), average(), min(), max(), median(), ratios, conditions"
+  - id: lookup
+    layer: insight
+    direct: true
+    description: "lookup(result, key, value); descendantOf(field, value[, depth]) for parent-child paths"
+  - id: level_based
+    layer: insight
+    direct: true
+    description: "sum(x, groupBy(...)): a level-based measure (a total at a coarser grain)"
+  - id: rank
+    layer: insight
+    direct: true
+    description: "rank(groupBy, orderBy) / denseRank(groupBy, orderBy)"
+  - id: time_series
+    layer: insight
+    direct: true
+    description: "ago(date, n, datePart) / toDate(date, datePart)"
+  - id: result_set
+    layer: result_set
+    description: "An insight over a result set (a two-step query); INCORTA_RESULT_SETS=off turns it into mv"
+  - id: mv
+    layer: mv
+    description: "A materialized view"
+  - id: todo
+    layer: null
+    decide: true
+    description: "A person decides; wins over every other home"
+
+tab_classes:
+  - id: static
+    when: "No measures (text, images, slicers only): 0 measures, 0 TODOs"
+  - id: direct
+    when: "Every home is direct (schema_formula, insight_formula, lookup, level_based, rank, time_series); facts combined in one visual share a dimension used on the tab"
+  - id: result-set
+    when: "Direct except measures that need a result set"
+  - id: tab-mv
+    when: "A measure with home mv, facts in one visual with no shared dimension, or one result-set measure used by TAB_MV_REUSE_MIN visuals or more"
+
+# What each layer supports (yes / no, with the source).
+layers:
+  physical_formula:
+    name: "Physical schema formula column"
+    supports: ["row-level arithmetic, IF, text and date functions", "a column of a parent table through one join",
+               "lookup(result, key, value)"]
+    does_not_support: ["aggregation functions (sum, count, distinct ...)",
+                       "another formula column of the same table"]
+    sources: [incorta-formula-column, project-spec]
+  business_view:
+    name: "Business view formula"
+    supports: ["aggregate formulas over the view's columns",
+               "another business view formula (confirmed in practice)"]
+    does_not_support: ["a per-insight groupBy() or rank() (they read the insight's grouping columns)"]
+    sources: [practice]
+  insight:
+    name: "Insight formula (measure tray)"
+    supports: ["sum, count, distinct, average, min, max, median",
+               "sum(x, groupBy(...)): groupBy columns are the insight's leading grouping columns, in order",
+               "rank(groupBy, orderBy), denseRank", "ago(date, n, datePart), toDate(date, datePart)",
+               "lookup(), descendantOf()", "one Base Field per measure pill (a multi-fact insight)"]
+    does_not_support: ["ignoring one dashboard filter for one measure (confirmed in practice)",
+                       "a two-step query (Top N, a measure per entity, a running total)"]
+    sources: [incorta-aggregation, incorta-analytic, incorta-misc, practice]
+  result_set:
+    name: "Insight over a result set"
+    supports: ["a two-step query: Top N, level of detail, running totals, moving averages, rank analysis",
+               "a result set without some dashboard filters, the insight over it applying them"]
+    does_not_support: ["one result set for several insights (a result set is limited to its insight)"]
+    requires: "Incorta 2024.1+ (INCORTA_RESULT_SETS=on)"
+    sources: [incorta-result-sets, practice]
+  mv:
+    name: "Materialized view (Spark SQL)"
+    supports: ["anything Spark SQL computes: aggregates at any grain, unions, as-of joins, window functions"]
+    does_not_support: ["dashboard filters inside the MV (an MV is built before the query)"]
+    sources: [incorta-formula-column, incorta-base-table]
+
+# Rules an Incorta practitioner confirmed on real builds (not in the documentation pages).
+confirmed_in_practice:
+  - id: no_ignore_dashboard_filter
+    text: "No per-measure 'ignore dashboard filter'. A measure that ignores a slicer in Power BI (ALL / REMOVEFILTERS / ALLEXCEPT on the filtered columns) is built as an insight over a result set that leaves the filter out, with the filter applied in the insight over it. Without such a slicer, sum(x, groupBy(...)) alone is right."
+    patterns: [ignore_filter, filter_removal]
+  - id: bv_formula_references
+    text: "Business view formulas may reference other business view formulas: a measure reused by other measures stays in the business view and the others reference it; no check is needed."
+    patterns: [ratio_logic]
+
+# What the documentation pages do not state (each becomes a check).
+not_in_docs:
+  - "Fiscal years and custom calendars for ago() / toDate(): hence the time-series check."
+  - "The base-table page names many-to-many joins as something a base table can handle; the library still sends many-to-many to an MV (safer)."
+
+sources:
+  incorta-formula-column:
+    url: "https://docs.incorta.com/latest/concepts-physical-schema-table-formula-column"
+    confirms: "No aggregation in a physical schema formula column: aggregate in an Analyzer table or an MV."
+  incorta-aggregation:
+    url: "https://docs.incorta.com/latest/references-built-in-functions-aggregation"
+    confirms: "average, median, min, max, sum, count, distinct; sum(exp, groupBy): the groupBy sequence must match the insight's grouping sequence."
+  incorta-analytic:
+    url: "https://docs.incorta.com/latest/references-built-in-functions-analytic"
+    confirms: "ago(date, rollBack, datePart), toDate(date, datePart), rank(groupBy, orderBy), denseRank, index."
+  incorta-misc:
+    url: "https://docs.incorta.com/latest/references-built-in-functions-miscellaneous"
+    confirms: "lookup(result, key, value), descendantOf(field, value[, depth]), rowNumber()."
+  incorta-result-sets:
+    url: "https://docs.incorta.com/latest/references-visualizations-insights-over-result-sets"
+    confirms: "A two-step query (Top N, level of detail, running totals, moving averages, rank); a result set is limited to its insight."
+  incorta-date:
+    url: "https://docs.incorta.com/cloud/references-built-in-functions-date"
+    confirms: "Row-level date functions (addMonths, dateTrunc, year, month ...) usable in formula columns."
+  incorta-base-table:
+    url: "https://docs.incorta.com/6.0/concepts-base-table"
+    confirms: "A base table fixes the join path of a query and allows queries across dimensions with no direct join."
+  practice:
+    url: null
+    confirms: "Confirmed by an Incorta practitioner on real builds (confirmed_in_practice above)."
+  project-spec:
+    url: "pbi_insights/incorta/spec.md"
+    confirms: "The project's Power BI to Incorta build spec (joins child to parent, one MV per grain, no aggregation in a physical formula column)."
+  dax-semantics:
+    url: "docs/plan_a_logic.md"
+    confirms: "DAX filter-removal semantics (expanded tables, rules F0-F8) as RelGraph.removal implements them."

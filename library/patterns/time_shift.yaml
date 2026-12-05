@@ -1,0 +1,96 @@
+family: time_shift
+description: "Time intelligence: ago() for a value a period back, toDate() for period-to-date; moving windows and other date logic need a check."
+patterns:
+  - id: time_shift
+    order: 100
+    title: "A value a period back"
+    dax_shape:
+      description: "DATEADD / SAMEPERIODLASTYEAR / PARALLELPERIOD / PREVIOUSMONTH / QUARTER / YEAR"
+      detector: {kind: functions, groups: [time_shift]}
+      applies_to: [measure]
+    context: ["an insight with no date grouping reads the prior-period MV instead (prior_period_mv)"]
+    home: time_series
+    reason: "a value a period back"
+    needs_check: false
+    implementations:
+      - layer: insight
+        incorta: "ago(date, n, datePart)"
+        sql_template: null
+        result_set: null
+    checks:
+      fiscal: "{function} has a year-end argument (fiscal year)"
+      calendar: "{function} uses calendar table {table}: check its join to the fact and any fiscal periods"
+      no_date_grouping: "{manual} {measures} use ago(): Incorta compares with the previous period of the date grouping. With no date column in the insight, add Date.Date (Date Part = Month) as a grouping or filter the tab to one month"
+      kpi_object: "Insights {insights}"
+      kpi_issue: "time-series measures in an insight without a date grouping that the prior-period MV does not cover (toDate: YTD / QTD, an offset with no date join on the fact, or a count inside the shift)"
+      kpi_impact: "the period-to-date or previous-period value is computed for the wrong period or is empty"
+      kpi_action: "add Date.Date with Date Part = Month as a grouping, or show one month only{covered}"
+      kpi_covered: " ({mvs} covers the other ago() measures)"
+      kpi_risk: "Medium"
+    texts:
+      note: "time series: add it to the Measure tray of an insight grouped by Date.Date (Date Part = Month)"
+    known_differences:
+      - "Fiscal years and custom calendars are not in the Incorta docs for ago() / toDate(): check."
+    sources: [incorta-analytic]
+    verified: {tests: [tests/test_prior_period.py, tests/test_incorta_homes.py]}
+
+  - id: period_to_date
+    order: 110
+    title: "Period to date"
+    dax_shape:
+      description: "TOTALYTD / TOTALQTD / TOTALMTD / DATESYTD / DATESQTD / DATESMTD"
+      detector: {kind: functions, groups: [to_date]}
+      applies_to: [measure]
+    context: []
+    home: time_series
+    reason: "a period-to-date value"
+    needs_check: false
+    implementations:
+      - layer: insight
+        incorta: "toDate(date, datePart)"
+        sql_template: null
+        result_set: null
+    known_differences:
+      - "A fiscal year end (TOTALYTD(..., \"6/30\")) has no toDate() argument: check."
+    sources: [incorta-analytic]
+    verified: {tests: [tests/test_incorta_homes.py]}
+
+  - id: moving_window
+    order: 120
+    title: "Moving window"
+    dax_shape:
+      description: "DATESINPERIOD / DATESBETWEEN (moving windows)"
+      detector: {kind: functions, groups: [window]}
+      applies_to: [measure]
+    context: []
+    home: time_series
+    reason: "a moving window has no direct Incorta function: check it can be written with ago()/toDate()"
+    needs_check: true
+    implementations:
+      - layer: insight
+        incorta: "ago() / toDate()"
+        sql_template: null
+        result_set: null
+    known_differences: []
+    sources: [incorta-analytic]
+    verified: {tests: [tests/test_incorta_homes.py]}
+
+  - id: other_time
+    order: 130
+    title: "Other date logic"
+    dax_shape:
+      description: "STARTOF* / ENDOF* / FIRSTDATE / LASTDATE / OPENINGBALANCE* / CLOSINGBALANCE*"
+      detector: {kind: functions, groups: [other_time]}
+      applies_to: [measure]
+    context: []
+    home: time_series
+    reason: "no direct Incorta function: check the date logic"
+    needs_check: true
+    implementations:
+      - layer: insight
+        incorta: "ago() / toDate() or a date filter"
+        sql_template: null
+        result_set: null
+    known_differences: []
+    sources: [incorta-analytic]
+    verified: {tests: [tests/test_incorta_homes.py]}

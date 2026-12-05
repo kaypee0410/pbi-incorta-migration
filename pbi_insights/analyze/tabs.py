@@ -34,6 +34,7 @@ import logging
 import re
 from collections import Counter
 
+from ..library import T, lib
 from .dax_parser import DaxSyntaxError
 from .dax_translate import ModelIndex
 from .incorta_homes import (DIRECT_HOMES, TODO, Home, HomeEngine, IncortaSettings, _snake, later,
@@ -43,10 +44,8 @@ from .planner import measure_dependencies
 
 log = logging.getLogger(__name__)
 
-IMPLICIT_FN = {"Sum": ("SUM", "sum()"), "Average": ("AVERAGE", "average()"), "Min": ("MIN", "min()"),
-               "Max": ("MAX", "max()"), "Count": ("COUNT", "count()"), "CountDistinct": ("DISTINCTCOUNT", "distinct()"),
-               "Median": ("MEDIAN", "median()")}
-CLASSES = ("static", "direct", "result-set", "tab-mv")
+IMPLICIT_FN = lib().implicit                 # visual aggregate -> (DAX function, Incorta function): functions.yaml
+CLASSES = lib().tab_classes                  # incorta_capabilities.yaml
 
 
 # ------------------------------------------------------------------------------------------ small helpers
@@ -93,7 +92,7 @@ def filter_entry(f: dict, idx: ModelIndex) -> dict:
         field, resolved = (list(res) if res else [f.get("table"), f.get("field")]), bool(res)
     return {"level": f.get("level") or "", "field": field, "field_kind": kind, "resolved": resolved,
             "filter_type": f.get("filter_type") or "", "applied": bool(f.get("applied")),
-            "condition": f.get("condition") or "(no condition set)"}
+            "condition": f.get("condition") or T("tab_class", "no_condition")}
 
 
 def _ref(name: str) -> str:
@@ -160,11 +159,11 @@ class TabAnalyzer:
                 base.append(n)
         for n in moved:
             if not self.deps.get(n):
-                base.append(f"{n} (its aggregate, without the filter removal)")
+                base.append(T("ignore_filter", "base_measure", measure=n))
         shown = list(v["measures"]) + [im["name"] for im in v["implicit_measures"]]
         nowhere = all(n in moved for n in shown) and not any(c in grouping for c in removed)
         cols = ", ".join(col_text(*c) for c in removed)
-        check = f"the total must not change when the {cols} filter changes"
+        check = T("ignore_filter", "total_unchanged", columns=cols)
         for n in ignore:
             by_name[n]["checks"].append(f"{v['id']}: {check}")
             by_name[n]["needs_check"] = True
@@ -204,16 +203,18 @@ class TabAnalyzer:
 
     def implicit_entry(self, im: dict) -> dict:
         """Implicit aggregate (a column in Values): sum() / distinct() ..., or later when the column is calculated."""
-        fn, inc = IMPLICIT_FN.get(im["agg"], (str(im["agg"]).upper(), "(decide)"))
+        fn, inc = IMPLICIT_FN.get(im["agg"], (str(im["agg"]).upper(), T("unclassified", "implicit_function")))
         known = im["agg"] in IMPLICIT_FN and im["resolved"]
-        h = Home(im["name"], "insight_formula" if known else TODO, "distinct_count" if fn == "DISTINCTCOUNT" else
-                 ("aggregate" if known else "unclassified"), inc,
-                 "implicit aggregate of a column" if known else "implicit aggregate not recognised",
-                 not known, [] if known else ["implicit aggregate not recognised"], own_home="insight_formula")
+        rule = RULE_BY_ID["distinct_count" if fn == "DISTINCTCOUNT" else "aggregate" if known else "unclassified"]
+        h = Home(im["name"], rule.home if known else TODO, rule.id, inc,
+                 T("tab_class", "implicit_reason") if known else T("unclassified", "implicit_reason"),
+                 not known, [] if known else [T("unclassified", "implicit_reason")],
+                 own_home=RULE_BY_ID["aggregate"].home)
         ch = self.engine.column_home(*im["column"]) if im["resolved"] else None
         if ch and rank_of(ch.home) > rank_of(h.home):
             h.home, h.rule, h.inherited_from = ch.home, "inherits", ch.name
-            h.incorta_function, h.reason = f"(see {ch.name})", f"aggregates {ch.name}, whose home is {ch.home}"
+            h.incorta_function = T("inherits", "function", ref=ch.name)
+            h.reason = T("inherits", "implicit_reason", column=ch.name, home=ch.home)
         return {"name": im["name"], "kind": "implicit", "table": im["column"][0], "bound": True,
                 "dax": f"{fn}({col_text(*im['column'])})", "depends_on": [], "agg_tables": im["agg_tables"],
                 "translation": "", **h.as_dict(), "_home": h}
@@ -228,11 +229,11 @@ class TabAnalyzer:
         for f in v.get("fields") or []:
             if f.get("kind") == "Column" and f.get("agg"):
                 res = self.idx.column(f.get("table"), f.get("field"))
-                implicit.append({"name": f.get("display_name") or f"{f['agg']} of {f.get('field')}", "agg": f["agg"],
+                implicit.append({"name": f.get("display_name") or T("tab_class", "implicit_name", agg=f["agg"], field=f.get("field")), "agg": f["agg"],
                                  "column": list(res) if res else [f.get("table"), f.get("field")],
                                  "agg_tables": [res[0]] if res else [], "resolved": bool(res)})
             elif f.get("kind") == "Measure" and not self.idx.measure(f.get("field")):
-                notes.append(f"measure {f.get('field')} is not in the model")
+                notes.append(T("tab_class", "measure_missing", measure=f.get("field")))
         vfilters = []
         for f in v.get("visual_filters") or []:
             if f.get("field_kind") == "Measure":
@@ -257,7 +258,7 @@ class TabAnalyzer:
         out = {"status": "does not reach", "hops": []}
         rev = self.graph.reverse_entry(self.graph.expanded(fact))
         if rev:
-            out["note"] = f"no many -> one path; filters may still flow in through the {rev}"
+            out["note"] = T("filter_reach", "path_note", entry=rev)
         return out
 
     def role(self, t: str) -> str:
@@ -282,7 +283,7 @@ class TabAnalyzer:
                 sel = v.get("slicer_selection") or {}
                 slicers.append({"visual": v.get("id"), "title": v.get("title") or "",
                                 "field": list(res) if res else [f.get("table"), f.get("field")],
-                                "resolved": bool(res), "condition": sel.get("condition") or "(no saved selection)"})
+                                "resolved": bool(res), "condition": sel.get("condition") or T("tab_class", "no_saved_selection")})
         filters = [filter_entry(f, self.idx) for f in page.get("filters") or []]
         filters += [filter_entry(f, self.idx) for f in self.report.get("report_filters") or []]
 
@@ -360,8 +361,8 @@ class TabAnalyzer:
                         continue
                     within = kept_grouping(r, [tuple(g) for g in v["grouping"]], self.graph)
                     if within:
-                        m["checks"].append(f"{v['id']}: ranks within {', '.join(col_text(*c) for c in within)} "
-                                           f"(rank(groupBy(...)) lists them)")
+                        m["checks"].append(T("rank", "within", visual=v["id"],
+                                             columns=", ".join(col_text(*c) for c in within)))
         for m in measures:
             m["checks"] = list(dict.fromkeys(m["checks"]))
             m["needs_check"] = bool(m["checks"])
@@ -385,8 +386,7 @@ class TabAnalyzer:
             for n in ignore:
                 if vh[n].rule != "ignore_filter":     # its own result set (TOPN ...) must leave the filter out too
                     cols = ", ".join(col_text(*c) for c in v["ignore"][n]["removed"])
-                    by_name[n]["checks"].append(f"{v['id']}: Power BI ignores the {cols} filter here: leave it out "
-                                                f"of the result set and apply it in the insight over it")
+                    by_name[n]["checks"].append(T("ignore_filter", "own_result_set", visual=v["id"], columns=cols))
                     by_name[n]["needs_check"] = True
         for m in measures:
             vis = [v for v in data_visuals if m["name"] in v["measure_homes"]]
@@ -416,8 +416,7 @@ class TabAnalyzer:
             vf = [t for t in v["agg_tables"] if t in facts]
             vd = [t for t in v["agg_tables"] if self.role(t) == "dimension"]
             if vf and vd:
-                checks.append(f"mixed grain: {v['id']} aggregates dimension {', '.join(vd)} next to {', '.join(vf)}; "
-                              f"set the base table of those measures")
+                checks.append(T("multi_fact", "mixed_grain", visual=v["id"], dims=", ".join(vd), facts=", ".join(vf)))
             if len(vf) < 2:
                 continue
             common = set.intersection(*[self.graph.expanded(f) - {f} for f in vf])
@@ -426,16 +425,15 @@ class TabAnalyzer:
             vm = sorted(closure_of[v["id"]] & {m["name"] for m in measures if set(m["agg_tables"]) & set(vf)})
             if not shared:
                 why_mv.append({"rule": "no_shared_dimension", "measures": vm,
-                               "reason": f"{v['id']} combines facts {', '.join(vf)} that share no dimension used on "
-                                         f"the tab"})
+                               "reason": T("multi_fact", "no_shared_dimension", visual=v["id"], facts=", ".join(vf))})
             elif self.settings.multi_fact == "mv":
                 why_mv.append({"rule": "multi_fact", "measures": vm,
-                               "reason": f"{v['id']} combines facts {', '.join(vf)} (INCORTA_MULTI_FACT=mv)"})
+                               "reason": T("multi_fact", "multi_fact_mv", visual=v["id"], facts=", ".join(vf))})
             else:
-                checks.append(f"check: multi-fact: {v['id']} combines {', '.join(vf)} on shared dimension(s) "
-                              f"{', '.join(shared)}; check the insight joins each fact through them")
+                checks.append(T("multi_fact", "tab_check", visual=v["id"], facts=", ".join(vf),
+                                shared=", ".join(shared)))
         for t in unrelated:
-            checks.append(f"{t} is aggregated but has no relationship: its measures ignore every slicer and grouping")
+            checks.append(T("tab_class", "unrelated", table=t))
         paths = []
         for kind, items in (("slicer", slicers), ("filter", filters)):
             for it in items:
@@ -447,20 +445,22 @@ class TabAnalyzer:
                     paths.append(p)
                     same = self.idx.column(fact, c) if kind == "slicer" else None
                     if p["status"] == "does not reach" and same:
-                        checks.append(f"slicer on {col_text(t, c)}: Power BI ignores this slicer for {fact}; joining "
-                                      f"on {col_text(*same)} would change the numbers: decide")
+                        checks.append(T("filter_reach", "tab_slicer_ignored", column=col_text(t, c), fact=fact,
+                                        same=col_text(*same)))
                     elif p["status"] == "does not reach":
-                        checks.append(f"{kind} on {col_text(t, c)} does not filter {fact}: in Power BI {fact} values "
-                                      f"ignore it" + (f" ({p['note']})" if p.get("note") else ""))
+                        checks.append(T("filter_reach", "tab_not_filtered", kind=kind, column=col_text(t, c), fact=fact,
+                                        note=T("filter_reach", "tab_not_filtered_note", note=p["note"])
+                                        if p.get("note") else ""))
         for f in filters:
             if not f["resolved"]:
-                checks.append(f"{f['level']} filter field {col_text(*f['field'])} is not in the model")
+                checks.append(T("filter_reach", "tab_filter_unresolved", level=f["level"], column=col_text(*f["field"])))
         for s in slicers:
             if not s["resolved"]:
-                checks.append(f"slicer {s['visual']} field {col_text(*s['field'])} is not in the model")
+                checks.append(T("filter_reach", "tab_slicer_unresolved", visual=s["visual"],
+                                column=col_text(*s["field"])))
         todo_names = [m["name"] for m in measures if m["tab_home"] == TODO]
         if todo_names:
-            checks.append("decide: " + ", ".join(_ref(n) for n in todo_names) + " (home todo, see TODO)")
+            checks.append(T("needs_design", "tab_decide", measures=", ".join(_ref(n) for n in todo_names)))
 
         # MV homes -> why_mv, by origin
         for m in measures:
@@ -475,7 +475,7 @@ class TabAnalyzer:
         for col, users in col_origins.items():
             ch = self.engine.column_home(*col[:-1].split("[", 1))
             why_mv.append({"rule": ch.rule if ch else "calc_column_agg", "measures": users,
-                           "reason": f"{col}: {ch.reason if ch else 'calculated column needs an MV'}"})
+                           "reason": f"{col}: {ch.reason if ch else T('calc_column_agg', 'why_mv_default')}"})
         # result-set reuse
         # (an ignore_filter result set belongs to one visual: it does not count as reuse)
         rs_origins = [m["name"] for m in measures if m["own_home"] == "result_set" and m["rule"] != "inherits"]
@@ -484,8 +484,8 @@ class TabAnalyzer:
                                                   for x, h in v["measure_homes"].items()))
             if self.settings.result_sets and n >= self.settings.reuse_min:
                 why_mv.append({"rule": "result_set_reuse", "measures": [o],
-                               "reason": f"{_ref(o)} needs a result set and {n} visuals use it (TAB_MV_REUSE_MIN="
-                                         f"{self.settings.reuse_min}); one result set feeds one insight"})
+                               "reason": T("result_set_reuse", "reason", measure=_ref(o), n=n,
+                                           reuse_min=self.settings.reuse_min)})
 
         if not measures:
             klass = "static" if not data_visuals else "direct"
@@ -533,7 +533,7 @@ class TabAnalyzer:
             if why:
                 users = [m["name"] for m in measures if t in m["agg_tables"]]
                 add({"type": "source_mv", "tables": [t], "columns": [],
-                     "reason": f"build the {t} MV first ({why}); its measures keep their homes"}, users)
+                     "reason": T("source_mv", "reason", table=t, why=why)}, users)
         return list(out.values())
 
     def own_column(self, table: str, g: tuple):
@@ -563,14 +563,13 @@ class TabAnalyzer:
                 pairs.append(pr)
         if not pairs:
             return p, ""
-        flag = f"in_{_snake(x)}_scope"
+        flag = T("scope_flag", "flag", x=_snake(x))
         cond = " and ".join(f"{a[0]}[{a[1]}] = {b[0]}[{b[1]}]" for a, b in [key] + pairs)
         q = {**p, "type": "scope_flag", "columns": [c for pr in [key] + pairs for c in pr], "pairs": [key] + pairs,
              "column": f"{y}[{flag}]", "scope_from": via,
-             "reason": f"add column {flag} to {y}'s source MV: 1 when a {x} row exists with {cond}, else 0 (EXISTS); "
-                       f"the scope columns come from the tab's slicers, filters and grain ({', '.join(via)})"
-                       + p.get("calc_note", "")}
-        return q, f"{p['text']}: matches Power BI only when a cell is one value of each of {', '.join(via)}"
+             "reason": T("scope_flag", "tab_reason", flag=flag, y=y, x=x, condition=cond, columns=", ".join(via),
+                         calc_note=p.get("calc_note", ""))}
+        return q, T("scope_flag", "tab_scope", text=p["text"], columns=", ".join(via))
 
     def covered(self, key: tuple, grouping: list[tuple]) -> bool:
         """Does the visual's grouping fix this iterator key: the same column, or the other end of a relationship."""
@@ -601,14 +600,15 @@ class TabAnalyzer:
                 tabs.append(self.tab(page, slug))
             except Exception as ex:  # noqa: BLE001 - one tab must not stop the others
                 log.exception("tab %s could not be analysed", page.get("name"))
+                err = f"{type(ex).__name__}: {ex}"
                 tabs.append({"name": page.get("name"), "slug": slug, "prefix": page.get("prefix"), "class": "tab-mv",
                              "visuals": [], "measures": [], "closure_order": [], "facts": [], "dims": [],
                              "schema_prereqs": [],
                              "unrelated": [], "slicers": [], "filters": [], "grain": [], "paths": [],
-                             "checks": [f"not analysed ({type(ex).__name__}: {ex}): analyse this tab by hand"],
-                             "why_mv": [{"rule": "not_analysed", "measures": [],
-                                         "reason": f"the tab closure failed ({type(ex).__name__}: {ex})"}],
-                             "reasons": [f"not analysed ({type(ex).__name__}: {ex})"], "todos": []})
+                             "checks": [T("tab_class", "not_analysed_check", error=err)],
+                             "why_mv": [{"rule": T("tab_class", "not_analysed_rule"), "measures": [],
+                                         "reason": T("tab_class", "not_analysed_reason", error=err)}],
+                             "reasons": [T("tab_class", "not_analysed_short", error=err)], "todos": []})
         homes, checks, prereqs = {}, set(), set()
         for t in tabs:
             for m in t["measures"]:
@@ -634,18 +634,18 @@ class TabAnalyzer:
 def reasons(tab: dict) -> list[str]:
     k = tab["class"]
     if k == "static":
-        return ["no measures: text, images or slicers only"]
+        return [T("tab_class", "reason_static")]
     if k == "tab-mv":
-        return [f"{w['reason']} [{w['rule']}]" for w in tab["why_mv"]]
+        return [T("tab_class", "reason_why_mv", reason=w["reason"], rule=w["rule"]) for w in tab["why_mv"]]
     homes = Counter(m.get("tab_home", m["home"]) for m in tab["measures"])
     text = ", ".join(f"{n} {h}" for h, n in sorted(homes.items(), key=lambda x: rank_of(x[0])))
     if k == "result-set":
         rs = [_ref(m["name"]) for m in tab["measures"] if m.get("tab_home", m["home"]) == "result_set"
               and m.get("tab_rule", m["rule"]) != "inherits"]
-        return [f"needs an insight over a result set for {', '.join(rs)}", f"homes: {text}"]
+        return [T("tab_class", "reason_result_set", measures=", ".join(rs)), T("tab_class", "reason_homes", homes=text)]
     if not tab["measures"]:
-        return ["data visuals without measures (listing): build them on the base tables"]
-    return [f"every measure has a direct Incorta home ({text})"]
+        return [T("tab_class", "reason_listing")]
+    return [T("tab_class", "reason_direct", homes=text)]
 
 
 def todos(tab: dict) -> list[str]:
@@ -658,7 +658,8 @@ def todos(tab: dict) -> list[str]:
             continue
         parts = []
         if own:
-            parts.append(f"{m.get('tab_home', m['home'])} via {rule}: {m.get('tab_reason', m['reason'])}")
+            parts.append(T("tab_class", "todo_own", home=m.get("tab_home", m["home"]), rule=rule,
+                           reason=m.get("tab_reason", m["reason"])))
         parts += m["checks"]
         out.append(f"{_ref(m['name'])} " + "; ".join(dict.fromkeys(parts)))
     return out
@@ -749,7 +750,7 @@ def brief_md(tab: dict, file: str = "") -> str:
 
     L += ["", "## Slicers and filters", ""]
     for s in tab["slicers"]:
-        saved = s["condition"] != "(no saved selection)"
+        saved = s["condition"] != T("tab_class", "no_saved_selection")
         L.append(f"- Slicer {s['visual']} on {col_text(*s['field'])}: "
                  + (f"default filter value {s['condition']} (the selection saved in the file, which users change; "
                     f"not a filter on the data)" if saved else "no default filter value"))

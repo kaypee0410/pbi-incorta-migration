@@ -1,0 +1,72 @@
+family: filter_reach
+description: "Every slicer must reach every insight of its tab: the filter's object is the insight's base or a parent of it through the joins (child -> parent). Power BI's own reach (many -> one, bidirectional) decides whether a miss is a difference."
+patterns:
+  - id: filter_reach
+    title: "Dashboard filter reach"
+    dax_shape:
+      description: "A dashboard filter (slicer, page / report filter) whose object is neither the insight's base nor reachable from it"
+      detector: {kind: plan, name: "IncortaPlanner._filter_reach"}
+      applies_to: [insight]
+    context:
+      - "an insight on a tab MV is skipped (the tab MV carries the tab's slicer columns)"
+      - "a Base Field per measure: every fact Power BI filters must reach the filter"
+      - "fixes, in order: an insight MV carries the column and joins to the filter table's key or <table>_<column>_Filter_MV; else the base becomes a table the visual aggregates that reaches it; else a Manual Check"
+    implementations:
+      - layer: physical_formula
+        incorta: "a join child -> parent on a shared key (Left outer)"
+        sql_template: null
+        result_set: null
+      - layer: mv
+        incorta: "<table>_<column>_Filter_MV: the distinct values of the filter column, which the fact and the MVs join to"
+        sql_template: filter_values_mv
+        result_set: null
+    checks:
+      object: "{tab}: {insights}"
+      issue: "filter {filter} does not reach {insights}: in Incorta it would ignore this slicer"
+      impact_pbi_one: "Power BI filters this visual with the slicer; the Incorta insight (base {bases}) has no join path to {object}, so the numbers differ when a value is selected"
+      impact_pbi_many: "Power BI filters these visuals with the slicer; the Incorta insights (base {bases}) have no join path to {object}, so the numbers differ when a value is selected"
+      impact_ignored_one: "Power BI ignores this slicer for this visual too (no relationship path from what it aggregates to {table}): same numbers, but users may expect the filter to apply"
+      impact_ignored_many: "Power BI ignores this slicer for these visuals too (no relationship path from what they aggregate to {table}): same numbers, but users may expect the filter to apply"
+      action: "join {bases} (child) to {object} (parent) on a shared key, or set a base table that reaches {object}; otherwise tell users the filter does not apply here"
+      risk_pbi: "High"
+      risk_ignored: "Low"
+      filter_note: "does not reach {insights} ({check})"
+      insight_note: "{manual} dashboard filter {filter} does not reach this insight ({check})"
+      tab_slicer_ignored: "slicer on {column}: Power BI ignores this slicer for {fact}; joining on {same} would change the numbers: decide"
+      tab_not_filtered: "{kind} on {column} does not filter {fact}: in Power BI {fact} values ignore it{note}"
+      tab_not_filtered_note: " ({note})"
+      tab_filter_unresolved: "{level} filter field {column} is not in the model"
+      tab_slicer_unresolved: "slicer {visual} field {column} is not in the model"
+    texts:
+      path_note: "no many -> one path; filters may still flow in through the {entry}"
+      filter_mv: "{table}_{column}_Filter_MV"
+      filter_mv_kind: "Filter values MV"
+      filter_mv_grain: "one row per {table}[{column}] value"
+      filter_mv_where: "{column} IS NOT NULL"
+      filter_mv_where_current: " AND Row_Type = 'current'"
+      filter_mv_reason: "the dashboard filter on {table}[{column}] must reach the insights on MVs: {source} and every MV that carries {incorta_column} join to this list of values, and the filter points at it"
+      filter_mv_rule: "Dashboard filter reach"
+      filter_mv_note_blank: "blank values are left out (a join cannot match null): a (Blank) selection in Power BI has no value to pick here"
+      filter_mv_note_current: "reads the current rows of {source} (Row_Type = 'current'), not the prior-period copies"
+      filter_mv_join: "{source} joins to {mv} so the dashboard filter on {table}[{column}] keeps reaching the insights on {source}"
+      join_relationship: "(none: added in Incorta for {source})"
+      join_source_default: "a dashboard filter"
+      join_type: "Left outer (child → parent)"
+      join_key: "Key on {parent} ({columns})"
+      join_types_same: "Yes (same column)"
+      join_types_check: "check: same values on both sides"
+      mv_carries: "carries {columns} for the dashboard filter(s) of {tabs}; the slicer's saved selection is not built in: the dashboard filter applies it"
+      mv_join: "{mv} carries {table}[{column}] so the dashboard filter reaches the insights on it"
+      filter_points: "points at {object}.{column}, the list of values {table_object} and the MVs that carry {column} join to (the column they share)"
+      insight_carries: "{mv} carries {columns} so the tab's dashboard filter(s) reach it; {how}"
+      insight_carries_parts: "the insight formula combines the MV's additive parts over them"
+      insight_carries_single: "the filter is single-select (the MV stores finished values)"
+      rebase_note: "base table {base} (was {old}): the measures aggregate it, and from it the dashboard filters and the insight's columns are reachable through the joins"
+      rebase_not_set: "not set"
+      filter_type: "Dashboard filter (prompt)"
+      filter_applies: "all insights of the tab"
+    known_differences:
+      - "A (Blank) selection in Power BI has no value in the Filter MV (a join cannot match null)."
+      - "A slicer Power BI does not apply to a visual either: same numbers, Low check."
+    sources: [incorta-base-table, project-spec]
+    verified: {tests: [tests/test_filter_reach.py]}

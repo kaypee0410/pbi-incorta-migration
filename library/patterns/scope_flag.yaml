@@ -1,0 +1,76 @@
+family: scope_flag
+description: "TREATAS over a key set: a 0/1 flag column on the target table's source MV (EXISTS), never a join."
+patterns:
+  - id: scope_flag
+    order: 70
+    title: "Scope flag (row-level semi-join)"
+    dax_shape:
+      description: "TREATAS(key set of X filtered by c1..cn, Y[key]) with Y filtered by the same columns"
+      detector: {kind: shape, name: scope_flag}
+      applies_to: [measure]
+    context:
+      - "the key set is CALCULATETABLE(VALUES(X[key]), X[c1] = v1, ...) (or TREATAS(v, X[c]))"
+      - "the TREATAS sits in a CALCULATE that also filters Y[c'1] = v1 ... on the same variables"
+      - "Y is filtered on every scope column (else the TREATAS stays todo)"
+    home: insight_formula
+    reason: "a row-level semi-join: a flag column on Y's source MV replaces the TREATAS"
+    needs_check: false
+    implementations:
+      - layer: insight
+        incorta: "sum(if(in_<x>_scope = 1, col, 0))"
+        sql_template: null
+        result_set: null
+      - layer: mv
+        incorta: "flag column on Y's source MV (or <Y>_FLAGS_MV)"
+        sql_template: flag_column
+        result_set: null
+    checks:
+      whole_context: "the key set is built from the whole filter context, not per combination: matches Power BI only when a cell is one value of each of {columns}"
+      tab_scope: "{text}: matches Power BI only when a cell is one value of each of {columns}"
+    texts:
+      flag: "in_{x}_scope"
+      reason: "add column {flag} to {y}'s source MV: 1 when a {x} row exists with {condition}, else 0 (EXISTS); it replaces the TREATAS over the {x} key set"
+      tab_reason: "add column {flag} to {y}'s source MV: 1 when a {x} row exists with {condition}, else 0 (EXISTS); the scope columns come from the tab's slicers, filters and grain ({columns}){calc_note}"
+      detail: "TREATAS over the {x}[{key}] set scoped by {columns} -> {y}[{flag}]{iterator}"
+      detail_iterator: ", {iterator} over the scope combos"
+      calc_run_order_x: "{x} MV (DAX calculated table)"
+      calc_run_order_y: "{y} source MV"
+      calc_note: "; the flag reads the {x} MV, so it runs before {y}'s"
+      flags_mv: "{y}_FLAGS_MV"
+      flags_mv_kind: "Source MV (flag columns)"
+      flags_mv_grain: "one row per {y} row"
+      flags_mv_reason: "adds the flag column(s) that replace TREATAS over a key set on {y}"
+      flags_mv_rule: "TREATAS over a key set: a flag column on the source MV"
+      flags_mv_note: "insights and joins read {mv}, which adds the flag column(s)"
+      mv_note: "flag {column} ({type}): 1 when a {x} row matches on {pairs}; used by {measures}"
+      formula: "sum(if({object}.{flag} = 1, {object}.{column}, 0))"
+      formula_per_tab: "{tab}: {formula}"
+      placement_one: "Insight formula (flag column)"
+      placement_per_tab: "Insight formula (flag column, per tab)"
+      note_write: "write the formula with the flagged aggregates: {formulas}"
+      note_uses: "uses flag column(s) {columns} (Schema Prereqs sheet)"
+      translator_note_marker: "TREATAS changes how tables relate"
+    known_differences:
+      - "A key set built from the whole filter context matches Power BI only when a cell is one value of each scope column (check)."
+    sources: [project-spec]
+    verified: {tests: [tests/test_incorta_tabs.py, tests/test_incorta_homes.py]}
+
+  - id: key_flag
+    title: "Key flag"
+    dax_shape:
+      description: "TREATAS(VALUES(X[k]), Y[k]) (key only), no tab slicer, filter or grain filtering both X and Y"
+      detector: {kind: shape, name: "HomeEngine.relationship_prereqs (key-only TREATAS)"}
+      applies_to: [measure]
+    context:
+      - "a tab whose slicers, filters or grain filter both X and Y turns it into a scope_flag on k + those columns (with a check)"
+    implementations:
+      - layer: mv
+        incorta: "in_<x>_keys flag column on Y's source MV (exact, no check)"
+        sql_template: flag_column
+        result_set: null
+    texts:
+      flag: "in_{x}_keys"
+      reason: "add column {flag} to {y}'s source MV: 1 when {y}[{y_key}] is among the {x}[{x_key}] values, else 0 (EXISTS); it replaces the TREATAS, never a join"
+    known_differences: []
+    sources: [project-spec]
+    verified: {tests: [tests/test_incorta_tabs.py]}

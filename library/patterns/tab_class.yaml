@@ -1,0 +1,41 @@
+family: tab_class
+description: "A tab's class (static / direct / result-set / tab-mv) from its measures' homes per visual, its reasons and its TODOs (one at most per measure)."
+patterns:
+  - id: tab_class
+    title: "Tab class"
+    dax_shape:
+      description: "Every report page: its data visuals, their measures (with dependencies) and homes"
+      detector: {kind: tab, name: "TabAnalyzer.tab"}
+      applies_to: [tab]
+    context:
+      - "static: no measures and no data visuals"
+      - "tab-mv: a why_mv entry (an mv home, facts with no shared dimension, result-set reuse)"
+      - "result-set: a tab_home result_set"
+      - "direct: everything else (a listing without measures too)"
+    implementations:
+      - layer: insight
+        incorta: "one insight per data visual"
+        sql_template: null
+        result_set: null
+    checks:
+      unrelated: "{table} is aggregated but has no relationship: its measures ignore every slicer and grouping"
+    texts:
+      reason_static: "no measures: text, images or slicers only"
+      reason_result_set: "needs an insight over a result set for {measures}"
+      reason_homes: "homes: {homes}"
+      reason_listing: "data visuals without measures (listing): build them on the base tables"
+      reason_direct: "every measure has a direct Incorta home ({homes})"
+      reason_why_mv: "{reason} [{rule}]"
+      todo_own: "{home} via {rule}: {reason}"
+      not_analysed_check: "not analysed ({error}): analyse this tab by hand"
+      not_analysed_reason: "the tab closure failed ({error})"
+      not_analysed_short: "not analysed ({error})"
+      not_analysed_rule: "not_analysed"
+      measure_missing: "measure {measure} is not in the model"
+      implicit_name: "{agg} of {field}"
+      implicit_reason: "implicit aggregate of a column"
+      no_saved_selection: "(no saved selection)"
+      no_condition: "(no condition set)"
+    known_differences: []
+    sources: [project-spec]
+    verified: {tests: [tests/test_tabs.py, tests/test_incorta_tabs.py]}

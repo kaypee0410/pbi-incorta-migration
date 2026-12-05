@@ -1,0 +1,93 @@
+family: aggregate
+description: "Plain aggregates, distinct counts and aggregates filtered on columns: the insight's measure tray."
+patterns:
+  - id: aggregate
+    order: 30
+    title: "Plain aggregate"
+    dax_shape:
+      description: "SUM / COUNT / COUNTA / COUNTROWS / AVERAGE / MIN / MAX / MEDIAN and X-iterators over a table"
+      detector: {kind: functions, groups: [aggregate, iterator, row_count]}
+      applies_to: [measure]
+    context: []
+    home: insight_formula
+    reason: "a plain aggregate in the insight's measure tray"
+    needs_check: false
+    implementations:
+      - layer: insight
+        incorta: "sum() / count() / average() / min() / max() / median()"
+        sql_template: null
+        result_set: null
+    known_differences:
+      - "COUNTROWS(T) counts rows; Incorta's count() counts a key column: count(<table key>) (formulas.py)."
+    sources: [incorta-aggregation]
+    verified: {tests: [tests/test_incorta_homes.py, tests/test_incorta.py]}
+
+  - id: distinct_count
+    order: 40
+    title: "Distinct count"
+    dax_shape:
+      description: "DISTINCTCOUNT, COUNTROWS(VALUES(col)), COUNTROWS(DISTINCT(col))"
+      detector: {kind: shape, name: distinct_count}
+      applies_to: [measure]
+    context: ["COUNTROWS(VALUES(col)) is a distinct count, not a row count: the aggregate match is dropped"]
+    home: insight_formula
+    reason: "Incorta's distinct() counts distinct values"
+    needs_check: false
+    implementations:
+      - layer: insight
+        incorta: "distinct(col)"
+        sql_template: null
+        result_set: null
+    checks:
+      distinct_null: "{manual} distinct(if(..., x, null)): check that distinct() does not count null"
+      distinct_null_check: "distinct(if(..., x, null)) must not count the null"
+    texts:
+      detail_mapped: "{dax} -> distinct({table}[{column}])"
+      distinct_null_impact: "the count is one higher than Power BI"
+      distinct_null_action: "compare with the Power BI value"
+      distinct_null_risk: "Low"
+      distinct_null_object: "Measures {measures}"
+    known_differences:
+      - "distinct(if(cond, x, null)) may count the null as a value: one higher than Power BI (Low check)."
+    sources: [incorta-aggregation]
+    verified: {tests: [tests/test_incorta_homes.py]}
+
+  - id: simple_filter
+    order: 60
+    title: "Aggregate filtered on columns"
+    dax_shape:
+      description: "CALCULATE with column filters (=, <>, IN, FILTER on one table)"
+      detector: {kind: functions, groups: [filter_context]}
+      applies_to: [measure]
+    context: []
+    home: insight_formula
+    reason: "a filter on columns is a condition on the rows aggregated"
+    needs_check: false
+    implementations:
+      - layer: insight
+        incorta: "a conditional inside the aggregate, or an insight filter"
+        sql_template: null
+        result_set: null
+    known_differences: []
+    sources: [incorta-aggregation]
+    verified: {tests: [tests/test_incorta_homes.py]}
+
+  - id: dimension_grain
+    title: "Aggregate of a dimension table"
+    dax_shape:
+      description: "A measure that aggregates a dimension (one-side) table only"
+      detector: {kind: plan, name: "querygen pattern 'Dimension-grain aggregate'"}
+      applies_to: [measure]
+    context: ["the measure's aggregates read dimension tables only"]
+    implementations:
+      - layer: insight
+        incorta: "insight formula with the dimension table as base table"
+        sql_template: null
+        result_set: null
+    texts:
+      placement: "Insight formula (base table {objects})"
+      note: "aggregates {tables}: set it as the insight's base table so Incorta counts {tables} rows, not fact rows"
+      insight_note: "base table {base}: the measures count {table} rows"
+    known_differences: []
+    sources: [incorta-base-table]
+    verified: {tests: [tests/test_incorta.py]}

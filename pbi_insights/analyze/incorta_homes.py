@@ -30,9 +30,11 @@ takes the tab-context rule ignore_filter (home result_set): a result set grouped
 removed filtered columns, without those dashboard filters, and an insight over it that applies them and computes the
 total with sum(x, groupBy(...)). Without such a filter the removal stays level_based (tabs.TabAnalyzer).
 
-RULES is the rule table (data). A rule matches a DAX function set (("fn", {...})) or a named shape detector
-(("shape", name), see SHAPES). A measure's home is the latest home among its own matching rules, the measures it
-references and the calculated columns it reads. docs/INCORTA_CAPABILITIES.md explains the table and its sources.
+RULES is the rule table, read from the pattern library (library/patterns/*.yaml, the entries with an `order`): a rule
+matches a DAX function set (("fn", {...}), the detector's function groups in library/functions.yaml) or a named shape
+detector (("shape", name), see SHAPES: the detectors stay in Python). A measure's home is the latest home among its own
+matching rules, the measures it references and the calculated columns it reads. Every reason, check and detail text
+comes from the library too. docs/PATTERN_LIBRARY.md says how to add a rule; docs/INCORTA_CAPABILITIES.md explains them.
 """
 from __future__ import annotations
 
@@ -40,14 +42,16 @@ import logging
 import os
 from dataclasses import dataclass, field
 
+from ..library import T, lib
 from .dax_parser import DaxSyntaxError, parse_dax, walk as ast_walk
-from .dax_translate import AGG, ITER, SIMPLE_SCALAR, ModelIndex
+from .dax_translate import ModelIndex
 
 log = logging.getLogger(__name__)
+_L = lib()
 
-HOME_ORDER = ("schema_formula", "insight_formula", "lookup", "level_based", "rank", "time_series", "result_set", "mv")
-DIRECT_HOMES = {"schema_formula", "insight_formula", "lookup", "level_based", "rank", "time_series"}
-TODO = "todo"
+HOME_ORDER = _L.home_order
+DIRECT_HOMES = set(_L.direct_homes)
+TODO = _L.todo_home
 
 
 # ------------------------------------------------------------------------------------------ settings
@@ -92,140 +96,48 @@ class Rule:
     reason: str
     needs_check: bool
     match: tuple                      # ("fn", frozenset of DAX functions) | ("shape", detector name)
+    applies: frozenset = frozenset({"measure"})      # "measure" and / or "column" (dax_shape.applies_to)
 
 
-def _fn(*names) -> tuple:
-    return ("fn", frozenset(names))
+def _rule(p: dict) -> Rule:
+    """A rule-table pattern of the library -> Rule."""
+    shape = p["dax_shape"]
+    det = shape["detector"]
+    if det["kind"] == "functions":
+        match = ("fn", _L.groups(*det["groups"]))
+    elif det["kind"] in ("shape", "context"):
+        match = (det["kind"], det["name"])
+    else:
+        match = ("default",)
+    return Rule(p["id"], shape["description"], p["home"], p["implementations"][0]["incorta"], p["reason"],
+                bool(p["needs_check"]), match, frozenset(shape["applies_to"]))
 
 
-SHIFT_FNS = ("DATEADD", "SAMEPERIODLASTYEAR", "PARALLELPERIOD", "PREVIOUSDAY", "PREVIOUSMONTH", "PREVIOUSQUARTER",
-             "PREVIOUSYEAR", "NEXTDAY", "NEXTMONTH", "NEXTQUARTER", "NEXTYEAR")
-TODATE_FNS = ("TOTALYTD", "TOTALQTD", "TOTALMTD", "DATESYTD", "DATESQTD", "DATESMTD")
-WINDOW_FNS = ("DATESINPERIOD", "DATESBETWEEN")
-OTHER_TI_FNS = ("STARTOFMONTH", "STARTOFQUARTER", "STARTOFYEAR", "ENDOFMONTH", "ENDOFQUARTER", "ENDOFYEAR",
-                "FIRSTDATE", "LASTDATE", "OPENINGBALANCEMONTH", "OPENINGBALANCEQUARTER", "OPENINGBALANCEYEAR",
-                "CLOSINGBALANCEMONTH", "CLOSINGBALANCEQUARTER", "CLOSINGBALANCEYEAR")
-REMOVAL_FNS = ("ALL", "ALLEXCEPT", "ALLSELECTED", "ALLNOBLANKROW", "REMOVEFILTERS", "ALLCROSSFILTERED")
-SELECTOR_FNS = ("SELECTEDVALUE", "ISFILTERED", "ISCROSSFILTERED", "HASONEVALUE", "HASONEFILTER", "ISINSCOPE")
-TABLE_BUILD_FNS = ("UNION", "NATURALINNERJOIN", "NATURALLEFTOUTERJOIN", "CROSSJOIN", "GENERATESERIES", "GENERATE",
-                   "GENERATEALL", "DATATABLE", "EXCEPT", "INTERSECT")
-DISTINCT_FNS = ("DISTINCTCOUNT", "DISTINCTCOUNTNOBLANK", "APPROXIMATEDISTINCTCOUNT")
-TABLE_VALUED_FNS = ("VALUES", "DISTINCT", "FILTERS", "ALLSELECTED", "ALL", "SUMMARIZE", "CALCULATETABLE")
-PATH_FNS = ("PATH", "PATHCONTAINS", "PATHITEM", "PATHITEMREVERSE", "PATHLENGTH")
+# function sets of the detectors (library/functions.yaml groups)
+SHIFT_FNS = tuple(sorted(_L.group("time_shift")))
+TODATE_FNS = tuple(sorted(_L.group("to_date")))
+WINDOW_FNS = tuple(sorted(_L.group("window")))
+OTHER_TI_FNS = tuple(sorted(_L.group("other_time")))
+REMOVAL_FNS = tuple(sorted(_L.group("removal")))
+SELECTOR_FNS = tuple(sorted(_L.group("selector")))
+TABLE_BUILD_FNS = tuple(sorted(_L.group("table_build")))
+DISTINCT_FNS = tuple(sorted(_L.group("distinct_count")))
+TABLE_VALUED_FNS = tuple(sorted(_L.group("table_valued")))
+PATH_FNS = tuple(sorted(_L.group("path")))
+AGG_FNS = _L.groups("aggregate", "iterator")        # = dax_translate AGG | ITER (tests/test_library.py)
+ITER_FNS = _L.group("iterator")
 
-RULES: tuple[Rule, ...] = (
-    # schema_formula / calculated columns
-    Rule("calc_column_row", "Calculated column, row level (arithmetic, IF, text, dates, RELATED over one join)",
-         "schema_formula", "physical schema formula column",
-         "row-level logic; a physical schema formula column may not aggregate", False, ("shape", "calc_row")),
-    Rule("calc_column_agg", "Calculated column that aggregates (CALCULATE, SUM, COUNTROWS, RELATEDTABLE, EARLIER ...)",
-         "mv", "MV column", "Incorta does not allow aggregation functions in a physical schema formula column",
-         False, ("shape", "calc_agg")),
-    # insight_formula
-    Rule("aggregate", "SUM / COUNT / COUNTA / COUNTROWS / AVERAGE / MIN / MAX / MEDIAN and X-iterators over a table",
-         "insight_formula", "sum() / count() / average() / min() / max() / median()",
-         "a plain aggregate in the insight's measure tray", False,
-         _fn(*AGG, *ITER, "COUNTROWS", "COUNTBLANK")),
-    Rule("distinct_count", "DISTINCTCOUNT, COUNTROWS(VALUES(col)), COUNTROWS(DISTINCT(col))", "insight_formula",
-         "distinct(col)", "Incorta's distinct() counts distinct values", False, ("shape", "distinct_count")),
-    Rule("ratio_logic", "DIVIDE, IF, SWITCH and arithmetic on measures", "insight_formula",
-         "formula in the measure tray (x / y, if(), case())", "scalar logic over aggregates", False,
-         _fn("DIVIDE", "IF", "SWITCH", "IFERROR", "AND", "OR", "NOT", "BLANK", "ISBLANK", "COALESCE")),
-    Rule("simple_filter", "CALCULATE with column filters (=, <>, IN, FILTER on one table)", "insight_formula",
-         "a conditional inside the aggregate, or an insight filter",
-         "a filter on columns is a condition on the rows aggregated", False,
-         _fn("CALCULATE", "CALCULATETABLE", "FILTER", "KEEPFILTERS", "VALUES", "DISTINCT", "RELATED")),
-    Rule("scope_flag", "TREATAS(key set of X filtered by c1..cn, Y[key]) with Y filtered by the same columns",
-         "insight_formula", "sum(if(in_<x>_scope = 1, col, 0))",
-         "a row-level semi-join: a flag column on Y's source MV replaces the TREATAS", False, ("shape", "scope_flag")),
-    # level_based
-    Rule("filter_removal", "ALL / ALLEXCEPT / REMOVEFILTERS / ALLSELECTED (totals, share of total)", "level_based",
-         "sum(x, groupBy(...))",
-         "a total at a coarser grain; groupBy columns must be the insight's leading grouping columns, in order",
-         False, _fn(*REMOVAL_FNS)),
-    # rank
-    Rule("rank", "RANKX", "rank", "rank(groupBy, orderBy) / denseRank(groupBy, orderBy)",
-         "Incorta's ranking functions rank grouped values", False, _fn("RANKX")),
-    # time_series
-    Rule("time_shift", "DATEADD / SAMEPERIODLASTYEAR / PARALLELPERIOD / PREVIOUSMONTH / QUARTER / YEAR",
-         "time_series", "ago(date, n, datePart)", "a value a period back", False, _fn(*SHIFT_FNS)),
-    Rule("period_to_date", "TOTALYTD / TOTALQTD / TOTALMTD / DATESYTD / DATESQTD / DATESMTD", "time_series",
-         "toDate(date, datePart)", "a period-to-date value", False, _fn(*TODATE_FNS)),
-    Rule("moving_window", "DATESINPERIOD / DATESBETWEEN (moving windows)", "time_series", "ago() / toDate()",
-         "a moving window has no direct Incorta function: check it can be written with ago()/toDate()", True,
-         _fn(*WINDOW_FNS)),
-    Rule("other_time", "STARTOF* / ENDOF* / FIRSTDATE / LASTDATE / OPENINGBALANCE* / CLOSINGBALANCE*", "time_series",
-         "ago() / toDate() or a date filter", "no direct Incorta function: check the date logic", True,
-         _fn(*OTHER_TI_FNS)),
-    # lookup
-    Rule("lookupvalue", "LOOKUPVALUE", "lookup", "lookup(result, key, value)", "a value by key from another table",
-         False, _fn("LOOKUPVALUE")),
-    Rule("related_far", "RELATED to a table with no direct join", "lookup", "lookup(result, key, value)",
-         "no direct join from the table to the related one", False, ("shape", "related_far")),
-    Rule("path", "PATH / PATHCONTAINS (parent-child hierarchy)", "lookup", "descendantOf(field, value[, depth])",
-         "a parent-child test", True, _fn(*PATH_FNS)),
-    # result_set
-    Rule("per_entity", "SUMX / AVERAGEX / MAXX ... over VALUES / SUMMARIZE of a column with a measure inside",
-         "result_set", "insight over a result set", "a measure evaluated per entity, then aggregated again", False,
-         ("shape", "per_entity")),
-    Rule("topn", "TOPN", "result_set", "insight over a result set (Top N)", "Top N needs a two-step query", False,
-         _fn("TOPN")),
-    Rule("running_total", "CALCULATE with FILTER(ALL(date), date <= MAX(date))", "result_set",
-         "insight over a result set (running total)", "a running total needs a two-step query", False,
-         ("shape", "running_total")),
-    Rule("relatedtable", "RELATEDTABLE in a measure", "result_set", "insight over a result set",
-         "an aggregate per row of another table", True, _fn("RELATEDTABLE")),
-    # result_set in a tab context (after the others: a TOPN / per-entity rule keeps its own design): the removal clears a slicer / filter of the tab (tabs.TabAnalyzer)
-    Rule("ignore_filter", "ALL / ALLEXCEPT / REMOVEFILTERS on columns a slicer or filter of the tab sets",
-         "result_set", "result set without those dashboard filters; sum(x, groupBy(...)) in the insight over it",
-         "Incorta has no per-measure 'ignore dashboard filter': the result set leaves the filter out and the insight "
-         "over it applies it", False, ("context", "ignore_filter")),
-    # mv
-    Rule("many_to_many", "A many-to-many relationship on the aggregated table", "mv", "MV",
-         "a many-to-many relationship has no Incorta join: resolve it in an MV", False, ("shape", "many_to_many")),
-    Rule("calculated_table", "Aggregates a DAX calculated table", "mv", "MV",
-         "a DAX calculated table is rebuilt as an MV", False, ("shape", "calculated_table")),
-    Rule("table_build", "UNION / NATURALINNERJOIN / CROSSJOIN / GENERATESERIES / DATATABLE", "mv", "MV",
-         "builds a table inside the measure", False, _fn(*TABLE_BUILD_FNS)),
-    Rule("snapshot", "As-of / snapshot logic: FILTER on start <= date <= end", "mv", "MV",
-         "an as-of join on effective dates", False, ("shape", "snapshot")),
-    # todo
-    Rule("selector", "SELECTEDVALUE / ISFILTERED / HASONEVALUE / ISINSCOPE", TODO, "presentation variable (check)",
-         "reads the user's selection: decide a presentation variable or a filter", True, _fn(*SELECTOR_FNS)),
-    Rule("parameter_table", "Field parameter or what-if parameter table", TODO, "presentation variable (check)",
-         "a field / what-if parameter has no direct Incorta equivalent", True, ("shape", "parameter_table")),
-    Rule("relationship_unmapped", "CROSSFILTER(..., None / OneWay), or TREATAS / USERELATIONSHIP whose columns or "
-         "relationship cannot be found", TODO, "(decide)", "a filter-path change with no schema prerequisite", True,
-         ("shape", "relationship_unmapped")),
-    Rule("unclassified", "A DAX function this table does not know, or DAX that does not parse", TODO, "(decide)",
-         "not in the rule table", True, ("shape", "unclassified")),
-)
+RULES: tuple[Rule, ...] = tuple(_rule(p) for p in _L.rule_patterns())
 RULE_BY_ID = {r.id: r for r in RULES}
-DEFAULT_RULE = Rule("arithmetic", "Arithmetic on measures and literals", "insight_formula", "formula in the measure tray",
-                    "scalar logic over aggregates", False, ("default",))
+DEFAULT_RULE = _rule(_L.default_pattern())
 # relationship functions -> schema prerequisite (type, what to build). The measure keeps the home of what they wrap.
-PREREQ_FNS = {
-    "TREATAS": ("schema_join", "add a join between {source} and {target} in the schema (a virtual relationship in "
-                               "Power BI)"),
-    "CROSSFILTER": ("base_table", "set {many} as the base table of the insight so the filter on {many} reaches {one} "
-                                  "(CROSSFILTER ... Both)"),
-    "USERELATIONSHIP": ("alias_table", "add an alias of {one} joined on {many_col} = {one_col} (the inactive "
-                                      "relationship) and use the alias in this measure"),
-}
-KNOWN_FNS = ({f for r in RULES if r.match[0] == "fn" for f in r.match[1]} | set(SIMPLE_SCALAR) | set(PREREQ_FNS)
-             | set(DISTINCT_FNS)
-             | {"ROUND", "ROUNDUP", "ROUNDDOWN", "MOD", "POWER", "TRUE", "FALSE", "FORMAT", "CONCATENATE", "LEFT",
-                "RIGHT", "MID", "CONTAINSSTRING", "SEARCH", "FIND", "SUBSTITUTE", "DATE", "TODAY", "NOW", "DATEDIFF",
-                "INT", "TRUNC", "CEILING", "FLOOR", "MAXA", "MINA", "SUMMARIZE", "SUMMARIZECOLUMNS", "ADDCOLUMNS",
-                "SELECTCOLUMNS", "GROUPBY", "EARLIER", "EARLIEST", "CONCATENATEX", "ISNUMBER", "ISTEXT", "ISERROR",
-                "CONTAINS", "IN", "HOUR", "MINUTE", "SECOND", "TIME", "VALUE", "UPPER", "LOWER", "LEN", "TRIM",
-                "REPT", "UNICHAR", "EOMONTH", "EDATE", "WEEKDAY", "WEEKNUM", "CALENDAR", "CALENDARAUTO", "SIGN"})
-ENTITY_TABLE_FNS = {"VALUES", "DISTINCT", "SUMMARIZE", "SUMMARIZECOLUMNS", "GROUPBY", "ADDCOLUMNS", "SELECTCOLUMNS",
-                    "TOPN", "CROSSJOIN", "GENERATE"} | set(TODATE_FNS) | set(WINDOW_FNS)
-COMPUTED_TABLE_FNS = {"SUMMARIZE", "SUMMARIZECOLUMNS", "GROUPBY", "ADDCOLUMNS"}
-CALC_AGG_FNS = set(AGG) | set(ITER) | {"COUNTROWS", "DISTINCTCOUNT", "DISTINCTCOUNTNOBLANK", "CALCULATE",
-                                        "CALCULATETABLE", "RELATEDTABLE", "FILTER", "RANKX", "COUNTBLANK", "TOPN"}
-SIMPLE_PQ = {"Table.SelectRows"}             # besides mquery.SIMPLE_STEPS: a row filter is a load filter in Incorta
+PREREQ_FNS = _L.prereqs
+KNOWN_FNS = set(_L.known_functions)
+ENTITY_TABLE_FNS = set(_L.group("entity_table"))
+COMPUTED_TABLE_FNS = set(_L.group("computed_table"))
+CALC_AGG_FNS = set(_L.group("calc_aggregating"))
+SIMPLE_PQ = set(_L.param("source_mv", "simple_steps"))     # besides mquery.SIMPLE_STEPS: a load filter in Incorta
+PARAM_TABLE_FNS = tuple(_L.param("parameter_table", "table_functions"))
 INEQ = {"<", "<=", ">", ">="}
 
 
@@ -282,7 +194,7 @@ class HomeEngine:
         self.settings = settings or IncortaSettings()
         tables = {t["name"]: t for t in model.get("tables", [])}
         self.param_tables = {n for n, t in tables.items() if t.get("calculated") and any(
-            k in str(t.get("calc_dax") or "").upper() for k in ("NAMEOF", "GENERATESERIES"))}
+            k in str(t.get("calc_dax") or "").upper() for k in PARAM_TABLE_FNS)}
         self.calc_tables = {n for n, t in tables.items() if t.get("calculated")} - self.param_tables
         self._homes: dict[str, Home] = {}
         self._col_homes: dict[tuple, Home] = {}
@@ -323,7 +235,7 @@ class HomeEngine:
                 return scanned(n[2][0])
             return None
         for n in ast_walk(ast):
-            if n[0] == "func" and n[2] and n[1] in set(AGG) | set(ITER) | {"COUNTROWS", "DISTINCTCOUNT",
+            if n[0] == "func" and n[2] and n[1] in AGG_FNS | {"COUNTROWS", "DISTINCTCOUNT",
                                                                            "DISTINCTCOUNTNOBLANK", "COUNTBLANK"}:
                 c = self._col(n[2][0], home)
                 t = c[0] if c else scanned(n[2][0])
@@ -349,7 +261,7 @@ class HomeEngine:
         flags = self.scope_flags(ast, home)
         out = []
         for n in ast_walk(ast):
-            if n[0] != "func" or n[1] not in set(ITER) | {"COUNTROWS"} or not n[2]:
+            if n[0] != "func" or n[1] not in ITER_FNS | {"COUNTROWS"} or not n[2]:
                 continue
             first = n[2][0]
             inner = first
@@ -362,16 +274,18 @@ class HomeEngine:
                           for b in n[2] for x in ast_walk(b))
             if n[1] == "COUNTROWS" and not per_row and not computed:
                 continue                                  # COUNTROWS(VALUES(c)) is a distinct count
-            if computed or var_table or (per_row and (entity or n[1] in ITER)):
+            if computed or var_table or (per_row and (entity or n[1] in ITER_FNS)):
                 scope = next((f for f in flags if f["iter_node"] is n), None)
                 if scope and n[1] == "SUMX":
                     continue
                 if scope:
                     keys = self._table_keys(first, home, _vars(ast))
-                    what = (f"{n[1]} over the {scope['x']} scope combos: a result set grouped by "
-                            f"{', '.join(f'{t}[{c}]' for t, c in keys) if keys else 'the scope columns'}")
+                    what = T("per_entity", "detail_scope", iterator=n[1], x=scope["x"],
+                             keys=", ".join(f"{t}[{c}]" for t, c in keys) if keys
+                             else T("per_entity", "detail_scope_default"))
                 else:
-                    what = f"{n[1]} over {_text(first)}" + (" with a measure per row" if per_row else "")
+                    what = T("per_entity", "detail", iterator=n[1], table=_text(first),
+                             per_row=T("per_entity", "detail_per_row") if per_row else "")
                 out.append((n, what))
         return out
 
@@ -448,19 +362,18 @@ class HomeEngine:
             whole = [src for _v, _c, src in x_bind if src[0] == "func" and src[1] in TABLE_VALUED_FNS]
             ctx_cols = [f"{c[0]}[{c[1]}]" for src in whole for c in [self._col(src[2][0], home) if src[2] else None]
                         if c] or [f"{yc[0]}[{yc[1]}]" for _xc, yc in pairs]
-            it = next((a for a in reversed(up) if a[0] == "func" and a[1] in ITER), None)
-            flag = f"in_{_snake(x)}_scope"
+            it = next((a for a in reversed(up) if a[0] == "func" and a[1] in ITER_FNS), None)
+            flag = T("scope_flag", "flag", x=_snake(x))
             cond = " and ".join(f"{x}[{xc[1]}] = {y}[{yc[1]}]" for xc, yc in [[x_key, y_key]] + pairs)
             out.append({
                 "x": x, "y": y, "flag": flag, "key": [list(x_key), list(y_key)], "pairs": pairs,
                 "iterator": it[1] if it else "", "iter_node": it, "whole_context": bool(whole),
                 "context_columns": ctx_cols, "text": _text(n),
                 "consumed": {_text(n)} | {_text(f) for f in x_filters if f[0] == "func"},
-                "reason": f"add column {flag} to {y}'s source MV: 1 when a {x} row exists with {cond}, else 0 "
-                          f"(EXISTS); it replaces the TREATAS over the {x} key set",
-                "detail": f"TREATAS over the {x}[{x_key[1]}] set scoped by "
-                          f"{', '.join(f'{yc[0]}[{yc[1]}]' for _xc, yc in pairs)} -> {y}[{flag}]"
-                          + (f", {it[1]} over the scope combos" if it else "")})
+                "reason": T("scope_flag", "reason", flag=flag, y=y, x=x, condition=cond),
+                "detail": T("scope_flag", "detail", x=x, key=x_key[1], y=y, flag=flag,
+                            columns=", ".join(f"{yc[0]}[{yc[1]}]" for _xc, yc in pairs),
+                            iterator=T("scope_flag", "detail_iterator", iterator=it[1]) if it else "")})
         self._scope[id(ast)] = (ast, out)
         return out
 
@@ -483,8 +396,7 @@ class HomeEngine:
     def scope_check(self, ast, home: str) -> str:
         whole = [f for f in self.scope_flags(ast, home) if f["whole_context"]]
         cols = list(dict.fromkeys(c for f in whole for c in f["context_columns"]))
-        return (f"the key set is built from the whole filter context, not per combination: matches Power BI only "
-                f"when a cell is one value of each of {', '.join(cols)}") if whole else ""
+        return T("scope_flag", "whole_context", columns=", ".join(cols)) if whole else ""
 
     def _distinct_counts(self, ast, home: str) -> list[tuple]:
         out = []
@@ -499,13 +411,14 @@ class HomeEngine:
         return out
 
     def shape_distinct_count(self, ast, ctx) -> str:
-        return ", ".join(dict.fromkeys(f"{_text(n)} -> distinct({c[0]}[{c[1]}])" if c else _text(n)
+        return ", ".join(dict.fromkeys(T("distinct_count", "detail_mapped", dax=_text(n), table=c[0], column=c[1])
+                                       if c else _text(n)
                                        for n, c in self._distinct_counts(ast, ctx["home"])))
 
     def shape_running_total(self, ast, ctx) -> str:
         for f in self._filters(ast):
             if f["removal"] and len(f["ineq_cols"]) == 1:
-                return f"FILTER({_text(f['table'])}, ...) compares {f['ineq_cols'][0]} with a moving bound"
+                return T("running_total", "detail", table=_text(f["table"]), column=f["ineq_cols"][0])
         return ""
 
     def shape_snapshot(self, ast, ctx) -> str:
@@ -515,7 +428,7 @@ class HomeEngine:
                 by_table.setdefault(c.split("[")[0], set()).add(c)
             hit = next((cs for cs in by_table.values() if len(cs) >= 2), None)
             if hit:
-                return "FILTER on " + " and ".join(sorted(hit)) + " against one value (as-of)"
+                return T("snapshot", "detail", columns=" and ".join(sorted(hit)))
         return ""
 
     def _filters(self, ast) -> list[dict]:
@@ -544,7 +457,7 @@ class HomeEngine:
                     continue
                 bases = ctx.get("scanned") or [ctx["home"]]
                 if not any(c[0] in [p for p, _, _ in self.graph.parents.get(b, [])] or c[0] == b for b in bases):
-                    return f"RELATED({c[0]}[{c[1]}]) from {', '.join(bases)}: no direct join"
+                    return T("related_far", "detail", table=c[0], column=c[1], bases=", ".join(bases))
         return ""
 
     def shape_many_to_many(self, ast, ctx) -> str:
@@ -552,19 +465,20 @@ class HomeEngine:
             ends = {r.get("from_table"), r.get("to_table")}
             hit = ends & set(ctx.get("scanned") or [])
             if hit:
-                return f"many-to-many {r.get('from_table')} - {r.get('to_table')}"
+                return T("many_to_many", "detail", from_table=r.get("from_table"), to_table=r.get("to_table"))
         return ""
 
     def shape_calculated_table(self, ast, ctx) -> str:
         hit = [t for t in ctx.get("scanned") or [] if t in self.calc_tables]
-        return f"aggregates calculated table {', '.join(hit)}" if hit else ""
+        return T("calculated_table", "detail", tables=", ".join(hit)) if hit else ""
 
     def source_mv(self, table: str) -> str:
         """"" unless `table` is built with Power Query steps beyond select / rename / filter: then those steps (the
         table becomes its own MV in the Incorta source map, to build before the insights)."""
         m = (self.sources.get(table) or {}).get("m") or {}
         steps = [s for s in m.get("untranslated_steps") or [] if not any(s.endswith(f"({x})") for x in SIMPLE_PQ)]
-        return f"Power Query steps {', '.join(steps[:4])}{' ...' if len(steps) > 4 else ''}" if steps else ""
+        return T("source_mv", "detail", steps=", ".join(steps[:4]),
+                 more=T("source_mv", "more") if len(steps) > 4 else "") if steps else ""
 
     def relationship_prereqs(self, ast, home: str) -> tuple[list, list]:
         """TREATAS / CROSSFILTER / USERELATIONSHIP in the DAX -> (prerequisites, texts of the calls it cannot map)."""
@@ -592,7 +506,7 @@ class HomeEngine:
                        for c in [self._col(x, home)] if c] if args else []
                 tgt = [self._col(a, home) for a in args[1:]]
                 if not src or len(src) != len(tgt) or not all(tgt):
-                    unmapped.append(f"{_text(n)}: source and target columns do not pair up")
+                    unmapped.append(T("relationship_unmapped", "not_paired", text=_text(n)))
                     continue
                 if all(sc[0] in self.graph.expanded(tc[0]) for sc, tc in zip(src, tgt)):
                     continue                              # the relationships already carry this filter
@@ -610,10 +524,10 @@ class HomeEngine:
                 if fn == "CROSSFILTER" and len(args) > 2 and args[2][0] in ("name", "str"):
                     direction = str(args[2][1]).upper()
                 if rel is None:
-                    unmapped.append(f"{_text(n)}: no relationship joins these columns")
+                    unmapped.append(T("relationship_unmapped", "no_relationship", text=_text(n)))
                     continue
                 if fn == "CROSSFILTER" and direction != "BOTH":
-                    unmapped.append(f"{_text(n)}: direction {direction or '?'} has no schema equivalent")
+                    unmapped.append(T("relationship_unmapped", "direction", text=_text(n), direction=direction or "?"))
                     continue
                 many, one = rel
                 cols = [many, one]
@@ -632,18 +546,17 @@ class HomeEngine:
     def _key_flag(self, xk, yk, text: str) -> dict:
         """TREATAS(VALUES(X[k]), Y[k']) -> a 0/1 column in_<x>_keys on Y's source MV (exact: no check)."""
         x, y = xk[0], yk[0]
-        flag = f"in_{_snake(x)}_keys"
+        flag = T("key_flag", "flag", x=_snake(x))
         return self._reads_calc({
             "type": "key_flag", "function": "TREATAS", "tables": sorted({x, y}), "columns": [list(xk), list(yk)],
             "pairs": [[list(xk), list(yk)]], "column": f"{y}[{flag}]", "x": x, "y": y, "key_only": True,
-            "reason": f"add column {flag} to {y}'s source MV: 1 when {y}[{yk[1]}] is among the {x}[{xk[1]}] values, "
-                      f"else 0 (EXISTS); it replaces the TREATAS, never a join", "text": text})
+            "reason": T("key_flag", "reason", flag=flag, y=y, y_key=yk[1], x=x, x_key=xk[1]), "text": text})
 
     def _reads_calc(self, p: dict) -> dict:
         """A flag over a DAX calculated table reads that table's MV, which must run before Y's source MV."""
         if p["x"] in self.calc_tables | self.param_tables:
-            p["run_order"] = [f"{p['x']} MV (DAX calculated table)", f"{p['y']} source MV"]
-            p["calc_note"] = f"; the flag reads the {p['x']} MV, so it runs before {p['y']}'s"
+            p["run_order"] = [T("scope_flag", "calc_run_order_x", x=p["x"]), T("scope_flag", "calc_run_order_y", y=p["y"])]
+            p["calc_note"] = T("scope_flag", "calc_note", x=p["x"], y=p["y"])
             p["reason"] += p["calc_note"]
         return p
 
@@ -659,7 +572,7 @@ class HomeEngine:
     def shape_relationship_unmapped(self, ast, ctx) -> str:
         if ctx.get("column"):
             fns = sorted({n[1] for n in ast_walk(ast) if n[0] == "func" and n[1] in PREREQ_FNS})
-            return f"{', '.join(fns)} in a calculated column" if fns else ""
+            return T("relationship_unmapped", "detail_column", functions=", ".join(fns)) if fns else ""
         return "; ".join(self.relationship_prereqs(ast, ctx["home"])[1])
 
     def shape_parameter_table(self, ast, ctx) -> str:
@@ -667,41 +580,38 @@ class HomeEngine:
             c = self._col(n, ctx["home"]) if n[0] in ("col",) else None
             t = c[0] if c else self._table(n)
             if t and t in self.param_tables:
-                return f"uses parameter table {t}"
+                return T("parameter_table", "detail", table=t)
         return ""
 
     def shape_unclassified(self, ast, ctx) -> str:
         if isinstance(ast, DaxSyntaxError):
-            return f"DAX does not parse: {ast}"
+            return T("unclassified", "detail_parse", error=ast)
         unknown = sorted({n[1] for n in ast_walk(ast) if n[0] == "func" and n[1] not in KNOWN_FNS})
-        return f"function(s) not in the rule table: {', '.join(unknown)}" if unknown else ""
+        return T("unclassified", "detail_unknown", functions=", ".join(unknown)) if unknown else ""
 
     def shape_calc_agg(self, ast, ctx) -> str:
         fns = sorted({n[1] for n in ast_walk(ast) if n[0] == "func" and n[1] in CALC_AGG_FNS})
         refs = [n[1] for n in ast_walk(ast) if n[0] == "ref" and self.idx.measure(n[1])
                 and not self.idx.column(ctx["home"], n[1])]
         if fns or refs:
-            return "aggregates: " + ", ".join(fns + [f"[{r}]" for r in refs])
+            return T("calc_column_agg", "detail", items=", ".join(fns + [f"[{r}]" for r in refs]))
         return ""
 
     def shape_calc_row(self, ast, ctx) -> str:
-        return "" if self.shape_calc_agg(ast, ctx) else "row-level expression"
+        return "" if self.shape_calc_agg(ast, ctx) else T("calc_column_row", "detail")
 
-    SHAPES = {"distinct_count": shape_distinct_count, "scope_flag": shape_scope_flag, "per_entity": shape_per_entity, "running_total": shape_running_total, "snapshot": shape_snapshot,
+    # the detectors the library's shape rules name (dax_shape.detector.name); tests/test_library.py checks the names
+    SHAPES = {"distinct_count": shape_distinct_count, "scope_flag": shape_scope_flag, "per_entity": shape_per_entity,
+              "running_total": shape_running_total, "snapshot": shape_snapshot,
               "related_far": shape_related_far, "many_to_many": shape_many_to_many,
               "calculated_table": shape_calculated_table, "relationship_unmapped": shape_relationship_unmapped,
               "parameter_table": shape_parameter_table, "unclassified": shape_unclassified,
               "calc_agg": shape_calc_agg, "calc_row": shape_calc_row}
-    MEASURE_SHAPES = {"distinct_count", "scope_flag", "per_entity", "running_total", "snapshot", "related_far", "many_to_many", "calculated_table",
-                      "relationship_unmapped", "parameter_table", "unclassified"}
-    COLUMN_SHAPES = {"calc_agg", "calc_row", "related_far", "parameter_table", "relationship_unmapped",
-                     "unclassified"}
-    COLUMN_FN_RULES = {"lookupvalue", "path", "selector", "table_build"}
 
     # ---- matching ------------------------------------------------------------------------------------
     def matches(self, ast, home_table: str, column: bool = False) -> list[Match]:
         if isinstance(ast, DaxSyntaxError):
-            return [Match(RULE_BY_ID["unclassified"], f"DAX does not parse: {ast}")]
+            return [Match(RULE_BY_ID["unclassified"], T("unclassified", "detail_parse", error=ast))]
         fns = {n[1] for n in ast_walk(ast) if n[0] == "func"}
         ctx = {"home": home_table, "column": column,
                "scanned": self.scanned_tables(ast, home_table) or ([home_table] if column else [])}
@@ -709,9 +619,7 @@ class HomeEngine:
         for r in RULES:
             if r.match[0] == "context":         # decided by the tab (ignore_filter), not by the DAX
                 continue
-            if column and not (r.match[0] == "shape" and r.match[1] in self.COLUMN_SHAPES or r.id in self.COLUMN_FN_RULES):
-                continue
-            if not column and r.match[0] == "shape" and r.match[1] not in self.MEASURE_SHAPES:
+            if ("column" if column else "measure") not in r.applies:      # dax_shape.applies_to
                 continue
             if r.match[0] == "fn":
                 hit = sorted(fns & r.match[1])
@@ -868,11 +776,11 @@ class HomeEngine:
             if n[0] != "func" or n[1] not in hit:
                 continue
             if any(a[0] == "str" for a in n[2]):
-                why.append(f"{n[1]} has a year-end argument (fiscal year)")
+                why.append(T("time_shift", "fiscal", function=n[1]))
             for a in n[2]:
                 c = self._col(a, home_table)
                 if c and self.graph.is_dimension(c[0]):
-                    why.append(f"{n[1]} uses calendar table {c[0]}: check its join to the fact and any fiscal periods")
+                    why.append(T("time_shift", "calendar", function=n[1], table=c[0]))
                     break
         if r.needs_check:
             why.append(r.reason)
@@ -904,11 +812,14 @@ class HomeEngine:
         stack = _stack or set()
         m = self.idx.measures.get(canon)
         if m is None:
-            h = Home(canon, TODO, "unclassified", "(decide)", "measure not in the model", True, ["not in the model"])
+            u = RULE_BY_ID["unclassified"]
+            h = Home(canon, u.home, u.id, u.incorta_function, T("unclassified", "not_in_model_reason"), True,
+                     [T("unclassified", "not_in_model_check")])
             self._homes[canon] = h
             return h
         if canon in stack:                       # a cycle: decided by its own DAX only
-            return Home(canon, "insight_formula", "cycle", "", "dependency cycle", True, ["dependency cycle"])
+            cyc = _L.pattern("cycle")
+            return Home(canon, cyc["home"], cyc["id"], "", cyc["reason"], True, [cyc["reason"]])
         stack = stack | {canon}
         ast = self.ast(canon, m.get("dax") or "")
         ms = self.matches(ast, m.get("table") or "")
@@ -930,7 +841,7 @@ class HomeEngine:
         h.prereqs = self.relationship_prereqs(ast, m.get("table") or "")[0]
         for p in h.prereqs:
             if p["type"] != "key_flag":           # a key flag is exact; its tab adds a check if it scopes it
-                h.checks.append(f"{p['text']}: {p['type']} prerequisite ({p['reason']}); check the measure after it")
+                h.checks.append(T("schema_join", "measure", text=p["text"], type=p["type"], reason=p["reason"]))
         h.needs_check = bool(h.checks)
         self._homes[key] = h
         return h
@@ -943,13 +854,14 @@ class HomeEngine:
         if own_match is not None:
             own_rule, own_home = own_match.rule, self._effective(own_match.rule)
         elif name.endswith("]"):                 # a calculated column always matches calc_row or calc_agg
-            own_rule, own_home = RULE_BY_ID["calc_column_row"], "schema_formula"
+            own_rule = RULE_BY_ID["calc_column_row"]
+            own_home = own_rule.home
         else:
             own_rule, own_home = DEFAULT_RULE, DEFAULT_RULE.home
         checks = [m.check for m in ms if m.check]
         reason = own_rule.reason
-        if own_rule.home == "result_set" and own_home == "mv":
-            reason += " (INCORTA_RESULT_SETS=off: no result sets, so an MV)"
+        if own_rule.home != own_home:            # a result set without result sets: an MV
+            reason += T("inherits", "result_sets_off")
         if own_match is not None and own_match.detail:
             reason = f"{reason} ({own_match.detail})"
         h = Home(name, own_home, own_rule.id, own_rule.incorta_function, reason, bool(checks), checks, ms,
@@ -957,8 +869,8 @@ class HomeEngine:
         for inp in dep_homes + col_homes:
             if rank_of(inp.home) > rank_of(h.home):
                 h.home, h.rule, h.inherited_from = inp.home, "inherits", inp.name
-                h.incorta_function = f"(see {_ref(inp.name)})"
-                h.reason = f"uses {_ref(inp.name)}, whose home is {inp.home}"
+                h.incorta_function = T("inherits", "function", ref=_ref(inp.name))
+                h.reason = T("inherits", "reason", ref=_ref(inp.name), home=inp.home)
         return h
 
     def _effective(self, r: Rule) -> str:
@@ -1062,12 +974,13 @@ def level_based_check(removal: dict, grouping: list, filter_cols: list, graph) -
     here: it makes the measure ignore_filter (a result set) in that visual (removed_filters). Otherwise the reason."""
     from .ir import Col
     if removal.get("unresolved"):
-        return f"{removal['text']}: argument(s) not in the model ({', '.join(removal['unresolved'])})"
+        return T("filter_removal", "unresolved", text=removal["text"], unresolved=", ".join(removal["unresolved"]))
     removes = graph.removal(removal["tables"], [Col(*c) for c in removal["columns"]], [Col(*c) for c in removal["keep"]])
     cleared = [g for g in grouping if removes(*g)]
     kept = [g for g in grouping if not removes(*g)]
     why = []
     if cleared and kept and grouping[:len(kept)] != kept:
-        why.append(f"{removal['text']} keeps {', '.join(f'{t}[{c}]' for t, c in kept)}, not the leading "
-                   f"grouping columns of the visual ({', '.join(f'{t}[{c}]' for t, c in grouping)})")
+        why.append(T("filter_removal", "leading_columns", text=removal["text"],
+                     kept=", ".join(f"{t}[{c}]" for t, c in kept),
+                     grouping=", ".join(f"{t}[{c}]" for t, c in grouping)))
     return "; ".join(why)

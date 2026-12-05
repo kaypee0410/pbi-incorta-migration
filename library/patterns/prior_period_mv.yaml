@@ -1,0 +1,58 @@
+family: prior_period_mv
+description: "ago() needs a date grouping in the insight. Insights with ago() measures and no date grouping read <fact>_PM_MV: the fact's rows UNION ALL a copy moved forward by each offset, with <col>_PM columns."
+patterns:
+  - id: prior_period_mv
+    title: "Prior-period MV"
+    dax_shape:
+      description: "DATEADD / PARALLELPERIOD / PREVIOUSMONTH / SAMEPERIODLASTYEAR (ago(), Month / Quarter / Year) in an insight with no date grouping"
+      detector:
+        kind: plan
+        name: "IncortaPlanner._pm_mvs"
+        params:
+          months: {Month: 1, Quarter: 3, Year: 12}
+      applies_to: [insight]
+    context:
+      - "every ago() of the insight aggregates one fact"
+      - "the fact has exactly one active relationship to the shifted date column"
+      - "the PM MV becomes the fact's Incorta object: every insight, join and business view on the fact reads it"
+    implementations:
+      - layer: mv
+        incorta: "<fact>_PM_MV: Row_Type 'current' rows UNION ALL 'prior_copy' rows moved forward (add_months)"
+        sql_template: prior_period_block
+        result_set: null
+      - layer: insight
+        incorta: "sum(<col>_PM); counts, distinct counts, averages and min / max keep Row_Type = 'current'"
+        sql_template: null
+        result_set: null
+    texts:
+      suffix_one: "P{part}"
+      suffix_n: "P{n}{part}"
+      name: "{fact}_PM_MV"
+      kind: "Prior-period MV"
+      grain: "one row per {fact} row (Row_Type 'current') plus one copy per row and offset (Row_Type 'prior_copy')"
+      rule: "ago() without a date grouping: one fact with prior-period copies"
+      reason: "measures with DATEADD / PARALLELPERIOD / PREVIOUSMONTH in insights with no date grouping ({suffixes} columns over {fact}[{date}]); every insight on {fact} reads it, so a slicer on {fact}'s own columns reaches all of them"
+      note_rows: "Row_Type 'current': the {fact} rows, every <column>_{suffix} = 0; Row_Type 'prior_copy': {fact}[{date}] + the offset (add_months), the summed columns 0"
+      note_counts: "sums need no filter (the copies hold 0); counts, distinct counts, averages and min / max keep Row_Type = 'current' (in their formulas)"
+      note_end: "a moved date past the end of the date table has no Date row: Power BI's DATEADD drops it too"
+      source_note: "source of {mv} only: insights, joins and business views read {mv}"
+      table_note: "insights, joins and business views read {mv} (the {fact} rows with Row_Type 'current' plus the prior-period copies){source}"
+      table_note_source: "; {source} is its source only"
+      join_note: "child is {mv}: the prior-period copies join on the moved date"
+      insight_note: "{measures} read {mv}: the previous-period columns (<column>_PM ...) hold the rows moved forward, so the dashboard's date filter picks the previous period"
+      block_current: "current rows"
+      block_copy: "copies moved forward {n} {part}(s)"
+      move_spark: "add_months({date}, {months})"
+      move_duckdb: "CAST({date} + INTERVAL ({months}) MONTH AS DATE)"
+      move_timestamp: "CAST({moved} AS TIMESTAMP)"
+      select_moved: "{moved} AS {column}"
+      select_zero: "0 AS {column}"
+      select_shifted: "{column} AS {column}_{suffix}"
+      select_zero_shifted: "0 AS {column}_{suffix}"
+      row_type_current: "'current' AS Row_Type"
+      row_type_copy: "'prior_copy' AS Row_Type"
+      union: "\nUNION ALL\n"
+    known_differences:
+      - "A moved date past the end of the date table has no Date row: Power BI's DATEADD drops it too (no difference)."
+    sources: [incorta-analytic, project-spec]
+    verified: {tests: [tests/test_prior_period.py]}

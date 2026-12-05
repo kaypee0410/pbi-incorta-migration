@@ -1,0 +1,72 @@
+family: rank_topn
+description: "RANKX (rank() / denseRank()) and TOPN (an insight over a result set with a rank)."
+patterns:
+  - id: rank
+    order: 90
+    title: "RANKX"
+    dax_shape:
+      description: "RANKX"
+      detector: {kind: functions, groups: [rank]}
+      applies_to: [measure]
+    context: ["RANKX(ALL(col)) in a visual with other grouping columns ranks within them (check per visual)"]
+    home: rank
+    reason: "Incorta's ranking functions rank grouped values"
+    needs_check: false
+    implementations:
+      - layer: insight
+        incorta: "rank(groupBy, orderBy) / denseRank(groupBy, orderBy)"
+        sql_template: null
+        result_set: null
+    checks:
+      within: "{visual}: ranks within {columns} (rank(groupBy(...)) lists them)"
+    texts:
+      note: "rank: groupBy() lists the insight's other grouping columns (rank within them); hide the total row (Power BI shows no rank there)"
+      order_note: "column order changed from Power BI: {columns} first, the rank's groupBy() needs the leading columns"
+    known_differences:
+      - "Power BI shows no rank on the total row: hide the Incorta total row."
+    sources: [incorta-analytic]
+    verified: {tests: [tests/test_rank_topn.py, tests/test_incorta_homes.py]}
+
+  - id: topn
+    order: 180
+    title: "Top N (sum or share)"
+    dax_shape:
+      description: "TOPN"
+      detector: {kind: functions, groups: [topn]}
+      applies_to: [measure]
+    context:
+      - "a known shape (HomeEngine.topn_shape): CALCULATE([m], TOPN(n, ALL/VALUES(col), [order])) alone, or divided by CALCULATE([m2], REMOVEFILTERS / ALL(...)) (a share): Proposed, else Needs design"
+    home: result_set
+    reason: "Top N needs a two-step query"
+    needs_check: false
+    implementations:
+      - layer: result_set
+        incorta: "insight over a result set (Top N)"
+        sql_template: null
+        result_set: "group by the columns the total keeps, the TOPN column and the filtered columns the total ignores; the measure, <m>_All = sum(<m>, groupBy(<kept>)) and Rank = rank(groupBy(<kept>), orderBy(<order measure>)); the insight sums the rows with Rank <= N"
+    checks:
+      rank_before_filter: "Rank is taken in the result set, before the {columns} filter; Power BI ranks the {column} values the filter leaves: the same when no {columns} filter is set, otherwise rank in the insight (a Top {n} filter on {column})"
+      one_row: "one row per {column} in the result set: {columns} must not split one"
+      total_unchanged: "the total must not change when the {columns} filter changes"
+    texts:
+      placement: "Insight over a result set (Top N)"
+      formula: "(per insight: the Result set and Formulas columns of Incorta Insights)"
+      note: "Top {n}: a result set grouped by {table}[{column}] with rank() of [{order_by}]; the insight on it keeps rank <= {n}{share}"
+      note_share: " and divides by the total of [{share_of}]"
+      rank_column: "Rank"
+      total_column: "{measure}_All"
+      rank_formula: "rank(groupBy({group}), orderBy({order}, {ascending}))"
+      top_formula: "sum(if({rs}.Rank <= {n}, {rs}.{measure}, 0))"
+      share_formula: "if(max({rs}.{share}_All) != 0, {top} / max({rs}.{share}_All), null)"
+      spec: "Result set {rs} (Top {n}): group by {group}; columns {columns}; {filters}. Insight on {rs}: group by {insight_group}{where}; keep the rows with {rs}.Rank <= {n} (formula in the Formulas column){checks}"
+      spec_filters_removed: "dashboard filters on {removed} NOT applied to the result set; all other dashboard filters applied"
+      spec_filters: "dashboard filters applied"
+      spec_where: "; apply the {removed} filter here only to choose rows"
+      spec_check: ". Check: {check}"
+      visual_filter: "{word} N {n} by {measure} on {table}[{column}]"
+      word_top: "Top"
+      word_bottom: "Bottom"
+    known_differences:
+      - "Ties at rank N: Power BI's TOPN keeps every tied row, rank() <= N too; denseRank would differ."
+    sources: [incorta-result-sets, incorta-analytic]
+    verified: {tests: [tests/test_rank_topn.py]}

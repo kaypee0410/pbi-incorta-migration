@@ -1,0 +1,136 @@
+family: multi_fact
+description: "Insights whose measures aggregate several facts, none reaching the others: a Base Field per measure (stitched), a stacked fact MV for a measure over several facts, or the tab MV."
+patterns:
+  - id: multi_fact
+    title: "Base Field per measure (stitched)"
+    dax_shape:
+      description: "An insight whose measures aggregate several facts, none of which reaches the others through the joins"
+      detector: {kind: plan, name: "IncortaPlanner._choose_base / _stitch"}
+      applies_to: [insight]
+    context:
+      - "each measure reads one fact"
+      - "every grouping column and slicer of the tab reaches every fact (a column of one fact that Power BI also applies to the other becomes the shared <table>_<column>_Filter_MV)"
+      - "INCORTA_MULTI_FACT=mv makes such a tab tab-mv"
+    implementations:
+      - layer: insight
+        incorta: "one Base Field per measure pill (the fact it aggregates)"
+        sql_template: null
+        result_set: null
+    checks:
+      issue: "multi-fact insight (stitched): compare one number with Power BI"
+      impact: "each measure has its own Base Field and Incorta combines the facts' results on the shared grouping columns: a missing join or a value only one fact has shows as a different number"
+      action: "pick one cell of each insight and compare it with Power BI under the same slicers"
+      insight_note: "Check: multi-fact insight (stitched): compare one number with Power BI"
+      join_check: "; check: Power BI filters {fact} through the relationships, Incorta by {fact}[{column}] values: compare one number"
+      tab_check: "check: multi-fact: {visual} combines {facts} on shared dimension(s) {shared}; check the insight joins each fact through them"
+      mixed_grain: "mixed grain: {visual} aggregates dimension {dims} next to {facts}; set the base table of those measures"
+    texts:
+      one_measure_facts: "{measure} aggregates {facts} in one measure: a measure pill has one Base Field, so the facts are combined in the tab MV"
+      waits: "{measure} waits for a decision: the facts it reads are not known yet"
+      group_not_filtered: "{table}[{column}] groups the insight but does not filter {fact} in Power BI ({measures} repeats its total on every {column} row): a join would split it, the tab MV keeps Power BI's numbers"
+      slicer_not_filtered: "slicer {table}[{column}] does not filter {measures} ({fact}), in Power BI either: no join added"
+      no_column: "{table}[{column}] ({kind}) does not reach {fact} and {fact} has no {column} column to share"
+      kind_group: "grouping column"
+      kind_slicer: "slicer"
+      join_why: "{fact}[{fact_column}] joins {object} so {table}[{column}] reaches {fact} in {insight} (multi-fact insight)"
+      join_source: "a multi-fact insight"
+      group_note: "grouping column {table}[{column}] reads {object}.{shared}, the column {facts} share (a column of one fact only)"
+      filter_note: "points at {object}.{shared}, the column the facts of {insight} share"
+      slicer_note: "slicer {table}[{column}] reaches {fact} through {object}"
+      base_text: "Base Field per measure: {fields}"
+      base_field: "{measure} -> {fact}"
+      base_field_none: "(none: reads no table)"
+      no_shared_dimension: "{visual} combines facts {facts} that share no dimension used on the tab"
+      multi_fact_mv: "{visual} combines facts {facts} (INCORTA_MULTI_FACT=mv)"
+    known_differences:
+      - "Power BI filters a fact through its relationships, Incorta by the fact's own column values (a shared Filter MV): compare one number."
+    sources: [incorta-base-table, project-spec]
+    verified: {tests: [tests/test_multi_fact.py]}
+
+  - id: stack
+    title: "Stacked fact MV (a measure over several facts)"
+    dax_shape:
+      description: "A measure that combines facts (SUM(F1[x]) + SUM(F2[y])), the facts sharing a dimension used on the tab"
+      detector: {kind: plan, name: "IncortaPlanner._stack_route"}
+      applies_to: [insight]
+    context:
+      - "one stack per set of facts, reused across tabs"
+      - "it reads each fact's final MV (the prior-period MV with Row_Type when there is one)"
+      - "a grouping column the stack cannot apply to a fact's rows: the tab MV"
+    implementations:
+      - layer: mv
+        incorta: "<F1>_<F2>_STACK_MV: UNION ALL of the facts' rows with Source_Fact, shared keys, <F>_<col> parts"
+        sql_template: null
+        result_set: null
+      - layer: insight
+        incorta: "a part is sum(<F>_<col>); counts, distinct counts, averages and min / max add Source_Fact = '<F>'"
+        sql_template: null
+        result_set: "rank, cumulative and measures waiting for a decision: a result set over the stack"
+    checks:
+      issue_own: "the stack filters {fact} rows by their own {column} when {table}[{column}] is filtered; Power BI keeps them"
+      issue_drop: "the stack drops {fact} rows when {table}[{column}] is filtered; Power BI {pbi}"
+      pbi_filters: "filters them through its relationships"
+      pbi_keeps: "keeps them"
+      check_object: "{mv} ({insights})"
+      check_impact: "the dashboard filter selects stack rows: the other fact's rows have no value for it, so they leave the measure, while Power BI keeps the other fact's numbers whole"
+      check_action: "compare one number with Power BI under the filter; if it differs, give the fact the column (or a key to the filtered table) in its MV, or base the insight on a tab MV"
+      check_risk: "High"
+      formula_columns: "{manual} reads physical formula column(s) {columns}: check the MV sees them, else repeat their logic in the SQL"
+      no_formula: "{manual} {measure}: no formula over {mv} (it reads a table the stack does not hold)"
+    texts:
+      name: "{facts}_STACK_MV"
+      kind: "Stacked fact MV"
+      rule: "Stacked fact MV (multi-fact measures)"
+      grain: "one row per row of {facts} (UNION ALL; Source_Fact names the fact)"
+      reason: "{measures} combine the facts {facts}: one base table for Incorta, each fact's part a column"
+      reason_default: "the measures"
+      note_rows: "one row per row of {facts}: <fact>_<column> holds the fact's value on its rows and 0 on the other facts' rows; other fact columns are NULL there; Source_Fact names the fact"
+      note_parts: "a measure part is sum(<fact>_<column>); counts, distinct counts, averages and min / max add Source_Fact = '<fact>'"
+      note_row_type: "reads the prior-period MV of {facts} (Row_Type kept; 'current' on the other facts' rows)"
+      join_keys: "{mv} joins {parent} on the facts' keys ({keys})"
+      join_filter: "{mv}[{column}] joins {object} so the dashboard filter on {table}[{pbi_column}] reaches the stack"
+      join_source: "a stacked fact MV"
+      filter_note: "points at {object}.{column}, the column {table} and {mv} share"
+      no_shared_dimension: "{insight} combines facts {facts} that share no dimension used on the tab: a stacked fact MV needs one"
+      group_fail: "{table}[{column}] groups the insight but the stack cannot apply it to {fact} rows ({why}; Power BI {pbi}): the tab MV keeps Power BI's numbers"
+      why_no_column: "they have no {column} column"
+      why_no_key: "they have no key to it"
+      why_split: "they would be split by their own {column}"
+      pbi_repeats: "repeats {fact}'s total on every row"
+      measure_note: "over the stacked fact MV {mv}: {formula}"
+      insight_measures: "{measures} (insight formulas over {mv})"
+      base_note: "base table {object}: {measures} combine {facts} (stacked fact MV)"
+      result_set_note: "result set over {mv}: {measures} (rank, cumulative or a measure waiting for a decision)"
+      issue_note: "{manual} {issue}"
+    known_differences:
+      - "A slicer the stack cannot apply to a fact's rows drops them; Power BI keeps the other fact's numbers whole (High check)."
+    sources: [project-spec]
+    verified: {tests: [tests/test_stack_mv.py]}
+
+  - id: tab_mv
+    title: "Tab MV (facts that cannot be stitched)"
+    dax_shape:
+      description: "Facts in one insight that share no dimension used on the tab, or a grouping column a fact cannot share"
+      detector: {kind: plan, name: "IncortaPlanner._to_tab_mv"}
+      applies_to: [insight, tab]
+    context: ["the tab becomes tab-mv; the insight's base is <TAB>_TAB_MV, Needs design"]
+    implementations:
+      - layer: mv
+        incorta: "<TAB>_TAB_MV designed by hand (one row per the tab's grain, the measures per fact joined on the shared columns)"
+        sql_template: tab_mv_header
+        result_set: null
+    texts:
+      name: "{tab}_TAB_MV"
+      kind: "Tab MV (multi-fact)"
+      rule: "Tab MV (multi-fact, spec step 2)"
+      why_rule: "multi_fact_measure"
+      grain_default: "the tab's grouping"
+      grain_filters: " (+ dashboard filter columns {columns})"
+      note: "{insight}: {why}"
+      reason: "insights {insights} combine facts that one insight cannot stitch (a Base Field per measure needs one fact per measure and shared grouping columns)"
+      reference: "-- {insight}:\n{lines}"
+      reference_line: "--   {line}"
+      base_note: "base table {object}: {why}"
+    known_differences: []
+    sources: [project-spec]
+    verified: {tests: [tests/test_multi_fact.py]}

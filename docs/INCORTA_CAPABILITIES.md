@@ -1,9 +1,10 @@
 # Incorta capabilities: where each DAX pattern lives in Incorta
 
 `tools/build_tabs.py` gives every measure an **Incorta home**: the earliest Incorta layer that can compute it. A tab
-needs its own MV only when one of its measures truly cannot be done in an insight. The rules are data in
-`pbi_insights/analyze/incorta_homes.py` (`RULES`); this page says the same in plain English and names the
-sources.
+needs its own MV only when one of its measures truly cannot be done in an insight. The rules are data in the
+pattern library (`library/patterns/*.yaml`, the entries with an `order`; `library/incorta_capabilities.yaml` holds the
+homes, layers and sources below as data); `incorta_homes.RULES` is read from it. This page says the same in plain
+English and names the sources. How to add a rule: [PATTERN_LIBRARY.md](PATTERN_LIBRARY.md).
 
 ## Homes, earliest to latest
 

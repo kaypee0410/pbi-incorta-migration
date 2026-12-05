@@ -59,6 +59,13 @@ This file is a starter: grow it as the project grows (decisions, conventions, go
    D#): Status "Decided" with owner, date, choice. A decided choice (a) turns the differences it covers into
    "Accepted difference (D#)" in the reconcile; any other difference on the insight still counts.
 
+12. Pattern library (`library/`, read by `pbi_insights/library`: `lib()`, `T(pattern, key, **fields)`): the rule
+   table, function groups, homes, tab classes, every check / note / placement / decision text and the SQL templates
+   (`library/sql/`) are data; the engine keeps the detectors, the verification queries and the Power Query texts.
+   `library/schema.json` validates it (`tests/test_library.py`). How to add a pattern: docs/PATTERN_LIBRARY.md.
+   Corpus: `python tools/corpus.py golden | check | hits` (planner output of every samples/ file in
+   tests/corpus/_golden/, git-ignored; `tests/corpus/test_corpus.py` compares; hits -> outputs/pattern_hits/).
+
 ## Conventions
 - Robustness (any legal .pbix must produce a workbook): every model leaves the readers through
   `extract.model.normalize_model` and every layout through `extract.layout.normalize_report` (names are
