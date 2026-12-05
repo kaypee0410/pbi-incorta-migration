@@ -125,3 +125,8 @@ page in `sources`: the library says what Incorta can do, it does not guess.)
    the reports with a percentile measure change (the measure's home and its tab class); read the differences, then
    `python tools/corpus.py golden`.
 5. `python tools/corpus.py hits`: the measure now counts under `percentile`.
+
+## TODO
+
+- time_shift.ago in reconcile: test_ago_inside_an_aggregate_says_so fails since the reconcile WIP commit; fix when
+  ago() becomes a library implementation.
