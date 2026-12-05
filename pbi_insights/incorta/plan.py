@@ -419,7 +419,16 @@ class IncortaPlanner:
         self._reach_checks(self.reach_after)
         self.bs_rows = self._business_schema()
         self._model_decisions()
+        self._never_blank()
         return self._result()
+
+    def _never_blank(self):
+        """Decision Log entries for measures that keep rows without fact rows in Power BI (incorta/neverblank.py)."""
+        from .neverblank import add_decisions
+        try:
+            add_decisions(self)
+        except Exception as ex:  # noqa: BLE001 - a rule failure never stops the plan
+            log.warning("never-blank rule not applied (%s)", type(ex).__name__)
 
     # ---- step 1: what the report uses -------------------------------------------------------------------
     def _used_by_report(self):

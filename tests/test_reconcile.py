@@ -284,3 +284,24 @@ def test_workbook_reconciled_column_sheet_and_overview(built, tmp_path):
     assert rec.max_row == 1 + 6                                   # 2 insights x 3 variants
     over = {r[0].value: r[1].value for r in wb["Overview"].iter_rows()}
     assert over["Insights reconciled with Power BI"].startswith("Match (blank shown as 0) 1, Extra rows in Incorta 1")
+
+
+def test_a_blank_card_is_a_match_not_an_extra_row():
+    """No grouping column: SUM over no rows is one row of NULLs in SQL, no row in SUMMARIZECOLUMNS; both cards are
+    blank. A card of 0 where Power BI is blank stays 'blank shown as 0'."""
+    assert compare(0, [], [(None, None)])["result"] == "Match"
+    assert compare(0, [], [(0.0, None)])["result"] == "Match (blank shown as 0: 1 rows)"
+    assert compare(1, [], [("S4", None)])["result"] == "Extra rows in Incorta (1)"
+
+
+def test_detail_names_the_measures_that_differ_and_those_on_missing_rows():
+    c = compare(1, [("A", 1.0, 5.0), ("B", 2.0, 5.0), ("C", None, 5.0)], [("A", 1.0, 5.0), ("B", 3.0, 5.0)],
+                ["Sales", "Benchmark"])
+    assert c["result"] == "Differs (1 rows)" and c["missing"] == 1
+    assert c["detail"] == "differs: Sales 1; non-blank on the 1 missing rows: Benchmark 1"
+
+
+def test_ago_inside_an_aggregate_says_so():
+    comp = Compiler(lambda p: "b.x", [])
+    with pytest.raises(NotRun, match=r"ago\(\) in an aggregate is not emulated"):
+        comp(parse('sum(S.T.x, ago(S.D.Date, 1, "MONTH"))'))

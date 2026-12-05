@@ -52,6 +52,12 @@ This file is a starter: grow it as the project grows (decisions, conventions, go
    insight's "Reconciled" cell is its worst variant; "Reconciliation" sheet; Overview counts. Rows stay in the CSV
    files and the workbook: summary, warnings and logs carry counts only (the AI layer reads the summary).
    Details: docs/RECONCILE.md.
+11. Decisions: `incorta/neverblank.py` (end of `build()`) finds measures that keep a value for a dimension member
+   without fact rows (rank, ALL() benchmark, HASONEVALUE, blank-as-0 arithmetic; a Total counts only when it clears
+   that dimension's filter, by `RelGraph.removal`) and writes one Decision Log entry per (fact, dimension) with
+   `accepts`. `incorta/decisions.py` applies `decisions/<stem>.json` (git-ignored, client material; keys = topic or
+   D#): Status "Decided" with owner, date, choice. A decided choice (a) turns the differences it covers into
+   "Accepted difference (D#)" in the reconcile; any other difference on the insight still counts.
 
 ## Conventions
 - Robustness (any legal .pbix must produce a workbook): every model leaves the readers through
@@ -102,6 +108,7 @@ This file is a starter: grow it as the project grows (decisions, conventions, go
 
 ## Data handling
 - `uploads/` and `samples/` hold client files: never commit them, never paste their data into chats or docs.
+- `decisions/` holds recorded decisions per client report (owners, choices): git-ignored, never commit.
 
 ## Claude Code helpers in .claude/
 - Skills: `extract-pbix` (run and summarise a file), `dax-to-sql` (extend the translator),

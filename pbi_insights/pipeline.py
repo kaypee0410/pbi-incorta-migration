@@ -53,20 +53,21 @@ class Options:
     incorta_check: bool = True       # run each Power Query MV on the rows saved in the .pbix (DuckDB, local)
     explain_llm: bool = False        # glossary + business meaning per measure from the Claude API (pbi_insights.llm)
     reconcile: str = ""              # with incorta: "desktop" (Power BI Desktop via MCP) or "saved" (earlier truth CSVs)
+    decisions_dir: str = "decisions"  # recorded decisions per report: <dir>/<file stem>.json (git-ignored)
 
 
 def _reconcile(plan: dict, data: dict, out: Path, stem: str, mode: str) -> None:
     """Power BI truth vs the emulated Incorta build; warnings carry counts only (rows stay in the CSV files and the
     workbook)."""
     from .reconcile import run_reconcile
-    from .reconcile.compare import MATCH, NOT_RUN
+    from .reconcile.compare import ACCEPTED, MATCH, NOT_RUN
     try:
         counts = run_reconcile(plan, data, out, stem, mode=mode)
     except Exception as ex:  # noqa: BLE001 - the package is still written
         log.exception("Reconcile failed")
         data["summary"].setdefault("warnings", []).append(f"Reconcile with Power BI not run ({type(ex).__name__}).")
         return
-    off = sum(n for k, n in counts.items() if not k.startswith(MATCH) and k != NOT_RUN)
+    off = sum(n for k, n in counts.items() if not k.startswith(MATCH) and k not in (NOT_RUN, ACCEPTED))
     warns = data["summary"].setdefault("warnings", [])
     if off:
         warns.append(f"Reconcile: {off} insight(s) do not match Power BI (Reconciliation sheet).")
@@ -226,6 +227,8 @@ def run(path: str | Path, out_dir: str | Path, options: Options | None = None, p
                               check_data=options.incorta_check, classify=False)
             say(8, "Classifying tabs for Incorta")
             classify_tabs(plan)
+            from .incorta.decisions import apply as apply_decisions
+            apply_decisions(plan, Path(options.decisions_dir) / f"{stem}.json")
             data["summary"].setdefault("warnings", []).extend((plan.get("tab_closure") or {}).get("warnings") or [])
             if options.reconcile:
                 say(8, "Reconciling every insight with Power BI")

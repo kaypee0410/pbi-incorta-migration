@@ -167,7 +167,8 @@ class Compiler:
 
     def _partition(self, node) -> str:
         if not (node[0] == "call" and node[1] == "groupby"):
-            raise NotRun("formula not emulated (groupBy() expected)")
+            what = f"{node[1]}()" if node[0] == "call" else "a second argument"
+            raise NotRun(f"{what} in an aggregate is not emulated (only groupBy())")
         cols = [self.c(a) for a in node[2]]
         for x in cols:
             if x not in self.groups:

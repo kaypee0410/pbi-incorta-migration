@@ -19,6 +19,7 @@ import logging
 from collections import Counter
 from pathlib import Path
 
+from ..incorta.decisions import accepted
 from ..incorta.plan import ident
 from .compare import NOT_RUN, compare, kind, read_csv, worst, write_csv
 from .formula import NotRun
@@ -112,8 +113,12 @@ def run_reconcile(plan: dict, data: dict, out_dir, stem: str, mode: str = "deskt
                 log.info("reconcile: emulation failed (%s)", type(ex).__name__)
 
     # ---- per insight and variant ---------------------------------------------------------------------------------
+    accepts = accepted(plan)
     for i in data_ins:
         vp = vplans[i["id"]]
+        acc = accepts.get(i["id"]) or []
+        accept = {"id": ", ".join(a["id"] for a in acc), "measures": [m for a in acc for m in a["measures"]],
+                  "ranks": {k: v for a in acc for k, v in a["ranks"].items()}} if acc else None
         res: list[str] = []
         vlist = [(NO_VARIANT, None)] + [(n, v) for n, v in (variants.get(i["tab"]) or {}).items()]
         if why_not:
@@ -141,9 +146,9 @@ def run_reconcile(plan: dict, data: dict, out_dir, stem: str, mode: str = "deskt
                 else:
                     raise NotRun(f"no saved Power BI truth for this variant ({path.name})")
                 _, cand, notes = emu.run(i, vp, slicer)
-                c = compare(len(vp["dims"]), truth, cand)
+                c = compare(len(vp["dims"]), truth, cand, [m.name for m in vp["measures"]], accept)
                 row.update(result=c["result"], rows_truth=c["rows_truth"], rows_incorta=c["rows_incorta"],
-                           keys="; ".join(c["keys"]), notes="; ".join(notes))
+                           keys="; ".join(c["keys"]), notes="; ".join([c["detail"]] * bool(c["detail"]) + notes))
             except NotRun as ex:
                 row["result"] = f"{NOT_RUN}: {ex}"
             except Exception as ex:  # noqa: BLE001 - one insight never stops the run

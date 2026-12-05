@@ -45,7 +45,19 @@ absolute or 1e-6 relative.
 | Extra rows in Incorta (n) | rows of only blanks in Incorta, which Power BI hides |
 | Missing rows (n) | rows Power BI shows that Incorta has not |
 | Differs (n rows) | values differ, or Incorta has numbers on a row Power BI has not; the first 3 keys are listed |
+| Accepted difference (D#) | every difference is covered by a decided Decision Log entry (choice a) |
 | Not run: reason | truth or candidate could not be computed |
+
+Accepted differences: the never-blank rule (`incorta/neverblank.py`) writes a Decision Log entry "<dimension> rows
+without <fact> rows (never-blank measures)" when a measure keeps a value for a member without fact rows (rank,
+ALL() benchmark, HASONEVALUE, blank-as-0 arithmetic): Power BI lists those members, Incorta does not. Record the choice
+in `decisions/<stem>.json` (git-ignored), keyed by the topic or the D#:
+
+    {"<topic>": {"choice": "a", "owner": "...", "date": "YYYY-MM-DD"}}
+
+With choice (a) the reconcile accepts the rows Power BI shows only because of those measures (every non-blank value
+on the row is one of them) and rank differences on rows whose ranked value is zero, negative or blank. Any other
+difference on the same insight still shows as Differs / Missing rows; the notes count the accepted rows.
 
 The insight's "Reconciled" cell (Incorta Insights) is its worst variant; the "Reconciliation" sheet has one row per
 insight and variant; the Overview counts insights per result.
