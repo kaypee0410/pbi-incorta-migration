@@ -80,6 +80,9 @@ This file is a starter: grow it as the project grows (decisions, conventions, go
   `Review(reason)`, and the insight's approach becomes "Needs review".
 - Generated SQL targets one view per Power BI table (`vw_<table in snake_case>`), LEFT JOIN from the many side.
 - Keep DAX semantics (filter context, BLANK, one-way filters, grain). See the dax-to-sql skill.
+- Manual Checks: `IncortaPlanner.check(..., rule=<pattern id>, cause=<reason without the affected lists>, insights=, measures=)`.
+  The "Manual Checks" sheet is one row per (rule, cause) (`plan.group_checks`, High -> Low, then by count); each check
+  stays in "Manual Check Detail". A new check without a cause groups by its issue text.
 - Workbook text is data: write cells through `_set`/`_sheet` (strips illegal characters, blocks formulas).
 - Output never follows a set's order (Python orders strings by a per-process hash): sort first, by model order or by
   name. `python tools/corpus.py stable` and tests/test_stable_output.py catch a set that reaches the output.

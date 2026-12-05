@@ -25,6 +25,7 @@ patterns:
         sql_template: null
         result_set: null
     checks:
+      single_select_cause: "an insight MV stores finished values (no additive form): its dashboard filters become single-select"
       single_select_issue: "{mv} stores finished values of {measures} (no additive form): they do not add up over {columns}"
       single_select_impact: "with several values (or none) selected the insight would add finished values (a ratio, a distinct count) and show a wrong number"
       single_select_action: "make the dashboard filter(s) on {columns} single-select with a default value, or rewrite the measure so the MV can store additive parts"

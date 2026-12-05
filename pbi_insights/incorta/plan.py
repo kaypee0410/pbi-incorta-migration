@@ -386,9 +386,12 @@ class IncortaPlanner:
         self.decisions.append(d)
         return d["id"]
 
-    def check(self, obj, issue, impact, action, risk="Medium"):
+    def check(self, obj, issue, impact, action, risk="Medium", *, rule="other", cause=None, insights=(), measures=()):
+        """One Manual Check. rule (a pattern id) and cause (its reason without the affected lists) group the checks
+        (group_checks); insights / measures are what it affects."""
         c = {"id": f"MC{len(self.checks) + 1}", "object": obj, "issue": issue, "impact": impact, "risk": risk,
-             "action": action}
+             "action": action, "rule": rule, "cause": cause or issue, "insights": list(dict.fromkeys(insights)),
+             "measures": list(dict.fromkeys(measures))}
         self.checks.append(c)
         return c["id"]
 
@@ -424,8 +427,9 @@ class IncortaPlanner:
                 ms += [m for m in p.get("measures") or [] if m not in ms]
         for (col, rel, fact, kind), ms in seen.items():
             column = f"{col[0]}[{col[1]}]"
-            self.check(column, T("m2m_slicer", "check", manual=MANUAL, kind=kind, column=column, relationship=rel,
-                                 fact=fact), ", ".join(ms), T("m2m_slicer", "action"), "High")
+            issue = T("m2m_slicer", "check", manual=MANUAL, kind=kind, column=column, relationship=rel, fact=fact)
+            self.check(column, issue, ", ".join(ms), T("m2m_slicer", "action"), "High", rule="m2m_slicer",
+                       cause=issue.replace(MANUAL, "").strip(), measures=ms)
 
     def presentation_variables(self) -> list[dict]:
         """The presentation variables the formulas read (selector cases ii / iii); one Manual Check while the syntax
@@ -437,10 +441,11 @@ class IncortaPlanner:
                for (t, c), e in sorted((eng.pvs if eng else {}).items())]
         if out and not lib().pv_confirmed:
             ph = lib().pv_ref("name")
-            self.check(", ".join(p["name"] for p in out), T("selector_filter_pv", "manual_check", manual=MANUAL,
-                                                            placeholder=ph),
-                       ", ".join(dict.fromkeys(m for p in out for m in p["measures"])),
-                       T("selector_filter_pv", "syntax_unconfirmed", placeholder=ph), "High")
+            issue = T("selector_filter_pv", "manual_check", manual=MANUAL, placeholder=ph)
+            ms = list(dict.fromkeys(m for p in out for m in p["measures"]))
+            self.check(", ".join(p["name"] for p in out), issue, ", ".join(ms),
+                       T("selector_filter_pv", "syntax_unconfirmed", placeholder=ph), "High", rule="selector_filter_pv",
+                       cause=issue.replace(MANUAL, "").strip(), measures=ms)
         return out
 
     def key_of(self, table: str) -> str | None:
@@ -983,7 +988,7 @@ class IncortaPlanner:
                 sql = _untranslated_sql(name, r, code)
                 self.check(f"{schema}.{obj}", f"Power Query step not translated: {reviews[0]}",
                            f"{name} and everything built from it", "write the remaining steps in the MV SQL (the M code is "
-                           "in the .sql file)", "High")
+                           "in the .sql file)", "High", rule="power_query", cause="Power Query step not translated")
             else:
                 sql = r.sql
             did = ""
@@ -1383,7 +1388,8 @@ class IncortaPlanner:
         if kind == "finished":
             note = T("mv_read", "note_finished", measure=y, why=T("mv_read", "why_shape"), columns=cols)
             self.check(name, T("mv_read", "finished_check", manual=MANUAL, mv=name, measure=y, columns=cols,
-                               readers=", ".join(readers)), ", ".join(readers), note, "High")
+                               readers=", ".join(readers)), ", ".join(readers), note, "High", rule="mv_read",
+                       cause=T("mv_read", "finished_cause"), measures=[y] + list(readers))
         else:
             note = T("mv_read", "note_parts", measure=y, parts=", ".join(n for n, _ in parts))
         dax = one_line((self.idx.measures.get(self.idx.measure(y) or y) or {}).get("dax") or "", 200)
@@ -1669,7 +1675,7 @@ class IncortaPlanner:
             self._stack_route(stacked, mmap)
         if stitched:
             self.check(", ".join(stitched), T("multi_fact", "issue"), T("multi_fact", "impact"),
-                       T("multi_fact", "action"))
+                       T("multi_fact", "action"), rule="multi_fact", insights=stitched)
 
     def _stitch_one(self, i: dict, p: dict, mmap: dict, tab: dict) -> str:
         """Give the insight a Base Field per measure; '' when done, else why it needs the tab MV."""
@@ -2025,12 +2031,14 @@ class IncortaPlanner:
             c = ck.get((name, text))
             if c is None:
                 self.check(T("stack", "check_object", mv=name, insights=i["id"]), text,
-                           T("stack", "check_impact"), T("stack", "check_action"), risk=T("stack", "check_risk"))
+                           T("stack", "check_impact"), T("stack", "check_action"), risk=T("stack", "check_risk"),
+                           rule="stack", insights=[i["id"]])
                 ck[(name, text)] = self.checks[-1]
             else:
                 ids = c["object"].split(" (", 1)[1].rstrip(")").split(", ")
                 if i["id"] not in ids:
                     c["object"] = T("stack", "check_object", mv=name, insights=", ".join(ids + [i["id"]]))
+                    c["insights"].append(i["id"])
 
     def check_stacks(self, plan: dict, frames: dict | None = None) -> list[dict]:
         """Each stacked fact MV in DuckDB on the facts' rows saved in the .pbix: every measure over several facts
@@ -2304,7 +2312,8 @@ class IncortaPlanner:
                                  measures=", ".join(mv["measures"]), columns=text),
                    T("additive_parts", "single_select_impact"),
                    T("additive_parts", "single_select_action", columns=text),
-                   risk=T("additive_parts", "single_select_risk"))
+                   risk=T("additive_parts", "single_select_risk"), rule="additive_parts",
+                   cause=T("additive_parts", "single_select_cause"), measures=mv["measures"])
 
     # ---- step 5b: every dashboard filter reaches every insight of its tab -----------------------------------
     def _reach(self, start: str) -> set[str]:
@@ -2516,7 +2525,8 @@ class IncortaPlanner:
             cid = self.check(T("filter_reach", "object", tab=tab, insights=", ".join(ids)),
                              T("filter_reach", "issue", filter=flt, insights=", ".join(ids)),
                              impact, T("filter_reach", "action", bases=", ".join(bases), object=obj),
-                             risk=T("filter_reach", "risk_pbi" if pbi else "risk_ignored"))
+                             risk=T("filter_reach", "risk_pbi" if pbi else "risk_ignored"), rule="filter_reach",
+                             cause=T("filter_reach", "cause_pbi" if pbi else "cause_ignored", filter=flt), insights=ids)
             for f in self.filters:
                 if f["tab"] == tab and f["pbi_field"] == flt:
                     f.setdefault("notes", []).append(T("filter_reach", "filter_note", insights=", ".join(ids),
@@ -3172,21 +3182,23 @@ class IncortaPlanner:
                 T("ignore_filter", "manual_action", columns=col_text,
                   own=", ".join(own) or T("ignore_filter", "manual_own_default"),
                   users=T("ignore_filter", "manual_users", users=", ".join(users)) if users else ""),
-                T("ignore_filter", "manual_risk"))
+                T("ignore_filter", "manual_risk"), rule="ignore_filter", insights=ids,
+                measures=[m["measure"] for m in ign])
         if self._kpi_ts:
             pm = ", ".join(m["name"] for m in self.pm.values())
             self.check(T("time_shift", "kpi_object", insights=", ".join(self._kpi_ts)), T("time_shift", "kpi_issue"),
                        T("time_shift", "kpi_impact"),
                        T("time_shift", "kpi_action", covered=T("time_shift", "kpi_covered", mvs=pm) if pm else ""),
-                       T("time_shift", "kpi_risk"))
+                       T("time_shift", "kpi_risk"), rule="time_shift", insights=self._kpi_ts)
         for f in self.formula_cols:
             for n in f["notes"]:
                 if n.startswith(MANUAL):
                     self.check(f"{f['table']}[{f['column']}]", n.replace(MANUAL, "").strip(), "formula may not "
-                               "validate", "check it in the Formula Builder")
+                               "validate", "check it in the Formula Builder", rule="formula_column")
         for mv in self.mvs:
             for r in mv.get("reviews") or []:
-                self.check(f"MV {mv['name']}", r, "SQL may not match Power BI", "review the marked lines")
+                self.check(f"MV {mv['name']}", r, "SQL may not match Power BI", "review the marked lines",
+                           rule="mv_review")
         files = [n for n, t in self.table_rows.items() if t["include"] and t.get("file")]
         if files:
             typed = [n for n in files if any(x.startswith("Changed Type types:") for x in self.table_rows[n]["notes"])]
@@ -3199,21 +3211,22 @@ class IncortaPlanner:
                        "after uploading the files, compare the column names with the Source Map and adjust" + (
                            "; after uploading the files, set the column types on the Incorta table as listed in the "
                            "Source Map notes (Decimal number -> Double, Whole number -> Long, Date -> Date)"
-                           if typed else ""), "Medium" if typed else "Low")
+                           if typed else ""), "Medium" if typed else "Low", rule="data_files")
         for name, row in self.table_rows.items():
             if row["include"] and row["load_filter"]:
                 self.check(f"{name} load filter", "Power Query keeps rows where the filter is true; Incorta's load "
                            "filter must do the same", "row counts differ", f"check the {name} row count after load "
-                           f"({row.get('rows') or '?'} rows in Power BI)", "Low")
+                           f"({row.get('rows') or '?'} rows in Power BI)", "Low", rule="load_filter")
             if any("duplicate" in n for n in row["notes"]):
                 self.check(f"{name} key", "Power Query keeps the first duplicate row; an Incorta key keeps one row per "
                            "key (check which)", "attribute values of duplicate keys may differ",
-                           "compare row counts and a few duplicate keys after load", "Low")
+                           "compare row counts and a few duplicate keys after load", "Low", rule="duplicate_key")
         dc = [m["measure"] for m in self.measure_rows if any(MANUAL in n and "distinct" in n for n in m["notes"])]
         if dc:
             self.check(T("distinct_count", "distinct_null_object", measures=", ".join(dc)),
                        T("distinct_count", "distinct_null_check"), T("distinct_count", "distinct_null_impact"),
-                       T("distinct_count", "distinct_null_action"), T("distinct_count", "distinct_null_risk"))
+                       T("distinct_count", "distinct_null_action"), T("distinct_count", "distinct_null_risk"),
+                       rule="distinct_count", measures=dc)
 
     # ---- result ------------------------------------------------------------------------------------------------
     def _lineage(self) -> list[dict]:
@@ -3400,7 +3413,7 @@ class IncortaPlanner:
             "measures": len(self.measure_rows), "measures_needing_design": len(needs),
             "insights": len(self.plans), "dashboard_filters": len(self.filters), "decisions": len(self.decisions),
             "filter_reach_fails_before": len(self.reach_before), "filter_reach_fails": len(self.reach_after),
-            "manual_checks": len(self.checks),
+            "manual_checks": len(self.checks), "manual_check_groups": len(group_checks(self.checks)),
             "excluded_tables": [f"{t['pbi_table']} ({t.get('reason', '')})" for t in self.table_rows.values() if not t["include"]],
             "fact_rows": max([t.get("rows") or 0 for t in included] or [0]),
         }
@@ -3411,6 +3424,7 @@ class IncortaPlanner:
                 "source_map": source_map, "joins": self.joins, "formula_columns": self.formula_cols, "mvs": self.mvs,
                 "business_schema": self.bs_rows, "measures": self.measure_rows, "insights": self.insight_rows,
                 "dashboard_filters": self.filters, "decisions": self.decisions, "manual_checks": self.checks,
+                "manual_check_groups": group_checks(self.checks),
                 "filter_reach": {"before": self.reach_before, "after": self.reach_after},
                 "pq_lineage": self._lineage(), "tab_closure": self.tab_closure, "flags": self.flags,
                 "presentation_variables": pvs,
@@ -3634,6 +3648,39 @@ def topn_text(spec: dict) -> str:
     return T("topn", "spec", rs=rs, n=spec["n"], group=_cols_text(spec["result_set_group"]), columns=cols,
              filters=filt, insight_group=_cols_text(spec["insight_group"]), where=where,
              checks="".join(T("topn", "spec_check", check=c) for c in spec["checks"]))
+
+
+RISK_ORDER = {"High": 0, "Medium": 1, "Low": 2}
+
+
+def _first_and_more(texts: list[str]) -> str:
+    """The one text the checks of a group share, else the first and how many others the detail sheet has."""
+    t = list(dict.fromkeys(x for x in texts if x))
+    return t[0] if len(t) <= 1 else f"{t[0]} (+{len(t) - 1} more: Manual Check Detail)"
+
+
+def group_checks(checks: list[dict]) -> list[dict]:
+    """One row per (rule, cause): the insights and measures (or, when a check names neither, its objects) the checks
+    affect, their count, the highest risk; sorted High -> Low, then by count. Each check keeps its row in
+    "Manual Check Detail" (checks = their ids)."""
+    groups: dict[tuple, list[dict]] = {}
+    for c in checks:
+        groups.setdefault((c.get("rule") or "other", c.get("cause") or c["issue"]), []).append(c)
+    rows = []
+    for (rule, cause), cs in groups.items():
+        ins = list(dict.fromkeys(x for c in cs for x in c.get("insights") or []))
+        ms = list(dict.fromkeys(x for c in cs for x in c.get("measures") or []))
+        objs = list(dict.fromkeys(c["object"] for c in cs if not c.get("insights") and not c.get("measures")))
+        affected = ([f"Insights: {', '.join(ins)}"] if ins else []) + ([f"Measures: {', '.join(ms)}"] if ms else []) + \
+            ([f"Objects: {', '.join(objs)}"] if objs else [])
+        rows.append({"rule": rule, "cause": cause, "risk": min((c["risk"] for c in cs), key=lambda r: RISK_ORDER.get(r, 1)),
+                     "count": len(ins) + len(ms) + len(objs), "affected": "\n".join(affected), "insights": ins,
+                     "measures": ms, "objects": objs, "impact": _first_and_more([c["impact"] for c in cs]),
+                     "action": _first_and_more([c["action"] for c in cs]), "checks": [c["id"] for c in cs]})
+    rows.sort(key=lambda r: (RISK_ORDER.get(r["risk"], 1), -r["count"], r["rule"], r["cause"]))
+    for k, r in enumerate(rows, 1):
+        r["id"] = f"MG{k}"
+    return rows
 
 
 def measure_status(rows: list[dict]) -> dict:

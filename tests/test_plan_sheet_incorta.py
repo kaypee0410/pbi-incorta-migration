@@ -36,8 +36,8 @@ def test_plan_sheet_comes_from_the_incorta_plan(book):
     wb, plan = book
     text = _text(wb["Plan"])
     assert "How each tab gets built in Incorta" in text and "Migration steps (Incorta)" in text
-    for c in plan["manual_checks"]:
-        assert c["id"] in text
+    for g in plan["manual_check_groups"]:              # grouped; each check is in "Manual Check Detail"
+        assert g["id"] in text
     for x in plan["decisions"]:
         assert x["id"] in text
     low = text.lower()
@@ -51,3 +51,11 @@ def test_appendix_sheets_come_last(book):
     wb, _ = book
     assert wb.sheetnames[-2:] == ["Appendix - Build Plan", "Appendix - Target Views"]
     assert "Build Plan" not in wb.sheetnames and "Target Views" not in wb.sheetnames
+
+
+def test_manual_checks_grouped_with_a_detail_sheet(book):
+    wb, plan = book
+    groups, detail = wb["Manual Checks"], wb["Manual Check Detail"]
+    assert [c.value for c in groups[1]][:5] == ["ID", "Risk", "Rule", "Cause", "Count"]
+    assert groups.max_row - 1 == len(plan["manual_check_groups"]) and detail.max_row - 1 == len(plan["manual_checks"])
+    assert plan["summary"]["manual_check_groups"] == len(plan["manual_check_groups"])

@@ -30,6 +30,8 @@ patterns:
       action: "join {bases} (child) to {object} (parent) on a shared key, or set a base table that reaches {object}; otherwise tell users the filter does not apply here"
       risk_pbi: "High"
       risk_ignored: "Low"
+      cause_pbi: "filter {filter} has no join path from the insights' base; Power BI filters these visuals with it"
+      cause_ignored: "filter {filter} has no join path from the insights' base; Power BI ignores it there too"
       filter_note: "does not reach {insights} ({check})"
       insight_note: "{manual} dashboard filter {filter} does not reach this insight ({check})"
       tab_slicer_ignored: "slicer on {column}: Power BI ignores this slicer for {fact}; joining on {same} would change the numbers: decide"

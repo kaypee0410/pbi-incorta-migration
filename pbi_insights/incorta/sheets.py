@@ -6,10 +6,11 @@ from openpyxl import Workbook
 from openpyxl.styles import Font
 
 from ..report.workbook import WRAP, _set, _sheet
+from .plan import group_checks
 
 SHEETS = ["Incorta Source Map", "Power Query Lineage", "Incorta Joins", "Incorta Formula Columns", "Incorta MVs",
           "Incorta Business Schema", "Incorta Tabs", "Schema Prereqs", "Incorta Measures", "Incorta Insights",
-          "Decision Log", "Manual Checks"]
+          "Decision Log", "Manual Checks", "Manual Check Detail"]
 
 
 def _notes(x) -> str:
@@ -115,10 +116,19 @@ def add_incorta_sheets(wb, plan: dict, files: dict | None = None) -> None:
            [[d["id"], d["round"], d["topic"], d["decision"], d["options"], d["recommendation"], d["reason"],
              d["owner"], d["date"], d["status"], d["source"]] for d in plan["decisions"]],
            [40, 50, 170, 300, 380, 120, 420, 90, 80, 90, 90], wrap=(3, 4, 5, 7))
+    groups = plan.get("manual_check_groups") or group_checks(plan["manual_checks"])
     _sheet(wb, "Manual Checks",
-           ["ID", "Object", "Issue", "Impact", "Risk", "Required action"],
-           [[c["id"], c["object"], c["issue"], c["impact"], c["risk"], c["action"]] for c in plan["manual_checks"]],
-           [50, 240, 420, 300, 60, 380], wrap=(2, 3, 4, 6))
+           ["ID", "Risk", "Rule", "Cause", "Count", "Affected insights / measures", "Impact", "Required action",
+            "Checks (Manual Check Detail)"],
+           [[g["id"], g["risk"], g["rule"], g["cause"], g["count"], g["affected"], g["impact"], g["action"],
+             ", ".join(g["checks"])] for g in groups],
+           [50, 60, 110, 380, 50, 380, 300, 360, 160], wrap=(4, 6, 7, 8, 9), nums={5: "#,##0"})
+    group_of = {c: g["id"] for g in groups for c in g["checks"]}
+    _sheet(wb, "Manual Check Detail",
+           ["ID", "Group", "Object", "Issue", "Impact", "Risk", "Required action"],
+           [[c["id"], group_of.get(c["id"], ""), c["object"], c["issue"], c["impact"], c["risk"], c["action"]]
+            for c in plan["manual_checks"]],
+           [50, 50, 240, 420, 300, 60, 380], wrap=(3, 4, 5, 7))
 
 
 def write_build_plan(plan: dict, path, files: dict | None = None, overview: list | None = None):
@@ -140,7 +150,9 @@ def write_build_plan(plan: dict, path, files: dict | None = None, overview: list
              ", ".join(f"{k} {v}" for k, v in sorted((s.get("reconciled") or {}).items(), key=lambda kv: -kv[1]))
              + (f" (truth: {s['reconcile_truth']})" if s.get("reconcile_truth") else "") or "not run (--reconcile)"),
             ("Decisions to settle", s["decisions"]),
-            ("Manual checks", s["manual_checks"]), ("Complexity", s["complexity"]),
+            ("Manual checks (grouped rows / checks)",
+             f"{s.get('manual_check_groups', s['manual_checks'])} / {s['manual_checks']}"),
+            ("Complexity", s["complexity"]),
             ("Tabs by Incorta class", ", ".join(f"{k} {v}" for k, v in (s.get("tab_classes") or {}).items()) or "-"),
             ("Measures by home", ", ".join(f"{k} {v}" for k, v in sorted((s.get("measures_by_home") or {}).items(),
                                                                           key=lambda kv: -kv[1])) or "-"),

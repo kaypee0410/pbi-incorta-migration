@@ -429,9 +429,10 @@ def _incorta_plan_blocks(block, inc: dict):
             log.exception("workbook: Incorta build steps")
             steps = []
     block("Migration steps (Incorta)", ["Step", "What"], [(str(k), t) for k, t in enumerate(steps, start=1)])
-    block("Manual checks that change the build", ["ID", "Risk", "Object", "Issue", "Impact", "Action"],
-          [(c["id"], c.get("risk", ""), c.get("object", ""), c.get("issue", ""), c.get("impact", ""),
-            c.get("action", "")) for c in inc.get("manual_checks") or []], wrap_from=3)
+    block("Manual checks that change the build (grouped; each check: Manual Check Detail)",
+          ["ID", "Risk", "Rule", "Cause", "Count", "Action"],
+          [(g["id"], g.get("risk", ""), g.get("rule", ""), g.get("cause", ""), str(g.get("count", "")),
+            g.get("action", "")) for g in inc.get("manual_check_groups") or []], wrap_from=3)
     block("Open decisions (Decision Log)", ["ID", "Decision", "Options", "Recommendation"],
           [(x["id"], x.get("decision", ""), x.get("options", ""), f"{x.get('recommendation', '')}: "
             f"{x.get('reason', '')}".strip(": ")) for x in inc.get("decisions") or []])

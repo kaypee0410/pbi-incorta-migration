@@ -458,11 +458,11 @@ def doc_markdown(plan: dict, data: dict, files: dict) -> str:
     # ---- D
     L += ["## D. Manual intervention", ""]
     k = 0
-    for c in plan["manual_checks"]:
+    for g in plan.get("manual_check_groups") or []:      # one per (rule, cause); each check: the build plan's detail
         k += 1
-        L += [f"{k}. **{c.get('object', '')}**: {c.get('issue', '')}",
-              f"    - Impact: {c.get('impact', '')}", f"    - Risk: {c.get('risk', '')}",
-              f"    - Required action: {c.get('action', '')}"]
+        L += [f"{k}. **{g['cause']}** ({g['rule']}, {g['count']} affected)",
+              *[f"    - {a}" for a in g["affected"].splitlines() if a],
+              f"    - Impact: {g['impact']}", f"    - Risk: {g['risk']}", f"    - Required action: {g['action']}"]
     for d in plan["decisions"]:
         if d["status"] in ("Proposed",) and d["topic"].startswith("Measure"):
             k += 1

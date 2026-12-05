@@ -29,6 +29,7 @@ patterns:
       sql: "-- {name}: the MV of {measure} (home mv), designed by hand\n-- grain: {grain}\n-- columns: {columns}\n-- {measure}: {dax}"
       note_parts: "stores {measure} as additive parts ({parts}): readers combine them with sum() / min() / max() / distinct(), so several or no selected values of the grain columns stay right"
       note_finished: "{measure} has no additive form ({why}): the MV stores its finished value per row of the grain; the dashboard filters on {columns} must be single-select"
+      finished_cause: "an mv measure has no additive form: its MV stores finished values, so the dashboard filters its readers use must be single-select"
       finished_check: "{manual} {mv} stores the finished value of {measure} (no additive form): the dashboard filters on {columns} must be single-select, or the readers ({readers}) add up values that do not add"
       why_shape: "the outer expression is not a sum, count, ratio, average, distinct count, MIN or MAX"
       formula_finished: "max({object}.{column})"
