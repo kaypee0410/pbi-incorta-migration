@@ -66,6 +66,12 @@ This file is a starter: grow it as the project grows (decisions, conventions, go
   is the base or a parent of it through the joins). Fixes: an insight MV carries the column and joins to the filter
   table's key or `<table>_<column>_Filter_MV`; otherwise the base becomes a table the visual aggregates that reaches
   it; what is left is a Manual Check. `plan["filter_reach"]` keeps the pairs before and after the fix.
+- Insight MVs store additive parts, never finished non-additive values (`_mv_parts`, `MVPartFormula`): ratio
+  `_num` / `_den`, average `_sum` / `_cnt`, MIN / MAX kept, a distinct count's key in the grain + `_has`. The insight
+  formula reads sum() of a part the extra grain columns split and max() of one they repeat. No additive form (or rows
+  that would drop out of the MV): finished values, and carried dashboard filters become single-select (High check).
+- Date tables (marked, or a calendar: one row per date, snowflaked only to lookups) are dimensions, never a base by
+  fact rules; a base-table tie is a Decision Log entry, never name order (`_choose_base`).
 - Per-row aggregates in calculated columns are `CorrAgg` in the IR (window or grouped subquery); LOOKUPVALUE is
   `Lookup`, time intelligence `TimeShift`, RANKX `Rank`, ALL / REMOVEFILTERS / ALLSELECTED / ALLEXCEPT `Total`. Plain
   SQL still flags TimeShift and Rank for review; the Incorta formulas cover them.

@@ -22,8 +22,8 @@ from ..analyze.dax_parser import walk as dax_walk
 from ..analyze.dax_translate import SQL_GAP_PREFIXES, ModelIndex, Translator
 from ..analyze.formulas import ToolFormula, _Unsupported
 from ..analyze.graph import RelGraph
-from ..analyze.ir import (Agg, Bin, Col, CorrAgg, Fn, Lit, Lookup, Rank, Review, Star, TimeShift, Total, aggs_in,
-                          conjuncts, transform, walk)
+from ..analyze.ir import (Agg, Bin, Col, CorrAgg, Fn, Lit, Lookup, Rank, Review, SafeDiv, Scalar, Star, TimeShift,
+                          Total, aggs_in, conjuncts, context_values, top_aggs, transform, walk)
 from ..extract.mquery import split_top_level
 from . import sparksql
 
@@ -93,6 +93,48 @@ class ResultSetFormula(ToolFormula):
             return self.r(n.expr)
         finally:
             self._total -= 1
+
+
+def _blank_when(n, blank_aggs: set) -> bool:
+    """Is the DAX expression BLANK when the aggregates in blank_aggs (repr) are BLANK? DIVIDE(BLANK, x) and
+    DIVIDE(x, BLANK) are BLANK (no alternate result), BLANK * x and BLANK / x too, BLANK + BLANK only."""
+    from ..analyze.ir import BlankArith
+    if isinstance(n, Agg):
+        return repr(n) in blank_aggs
+    if isinstance(n, SafeDiv):
+        return _blank_when(n.num, blank_aggs) or (n.alt is None and _blank_when(n.den, blank_aggs))
+    if isinstance(n, (Bin, BlankArith)):
+        if n.op in ("*", "/"):
+            return _blank_when(n.left, blank_aggs) or _blank_when(n.right, blank_aggs)
+        if n.op in ("+", "-"):
+            return _blank_when(n.left, blank_aggs) and _blank_when(n.right, blank_aggs)
+    return False
+
+
+class MVPartFormula(ToolFormula):
+    """A measure's formula in an insight on an insight MV that stores additive parts: each aggregate reads its part,
+    sum(<mv>.<part>) when the MV's extra grain columns (dashboard filter columns, distinct count keys) split it and
+    max(<mv>.<part>) when they repeat it (the same value on every MV row of an insight row); min / max for MIN / MAX;
+    sum(<sum>) / sum(<cnt>) for an average; distinct(if(<has> > 0, <key>, null)) for a distinct count. The measure's
+    own expression combines them, so DIVIDE keeps its blank-on-zero rule."""
+
+    def __init__(self, obj: str, parts: dict):
+        super().__init__("incorta")
+        self.obj, self.parts = obj, parts
+
+    def agg(self, a) -> str:
+        p = self.parts.get(repr(a))
+        if p is None:
+            raise _Unsupported()
+        o, cols, k = self.obj, p["columns"], p["kind"]
+        if k == "distinct":
+            return f"distinct(if({o}.{cols[0]} > 0, {o}.{cols[1]}, null))"
+        if k in ("min", "max"):
+            return f"{k}({o}.{cols[0]})"
+        if k == "avg":
+            s, c = f"{p['read']}({o}.{cols[0]})", f"{p['read']}({o}.{cols[1]})"
+            return f"if({c} != 0, {s} / {c}, null)"
+        return f"{p['read']}({o}.{cols[0]})"
 
 
 PM_MONTHS = {"Month": 1, "Quarter": 3, "Year": 12}
@@ -1308,9 +1350,10 @@ class IncortaPlanner:
         return rows
 
     def _insight_mvs(self):
-        """Insights that show a mixed-grain measure get an MV at their grain (one per grain), built from the
-        insight's two-step reference SQL re-generated in Spark SQL with the Incorta names."""
-        self._mv_plans: dict[str, dict] = {}
+        """Insights that show a mixed-grain measure get an MV at their grain (one per grain). The MV stores additive
+        parts of the measures (each aggregate at its own grain, the two-step query of the reference SQL) and the
+        insight formula combines them (_mv_build), so the MV can carry dashboard filter columns."""
+        self._mv_src: dict[str, dict] = {}
         mixed = {m["measure"] for m in self.measure_rows if m.get("placement") == "MV at the insight grain"}
         if not mixed:
             return
@@ -1339,42 +1382,39 @@ class IncortaPlanner:
             if not hit or not sp or not sp.get("sql"):
                 continue
             grain = tuple((d["table"], d["column"]) for d in p.get("dims") or [])
-            sql, formula_cols, alias = self._mv_reference_sql(sp["sql"])
             mv = by_grain.get(grain)
             if mv is None:
                 dims = [d["column"] for d in p.get("dims") or []] or ["total"]
                 name = ("_".join([ident(hit[0])] + [ident(x) for x in dims[:2]]) + "_MV").upper()[:60]
                 mv = {"name": name, "pbi_table": "", "kind": "Insight-grain MV (mixed grain)",
                       "grain": " × ".join(d["column"] for d in p.get("dims") or []) or "one row (total)",
-                      "language": "Spark SQL", "sql": sql, "reads": sorted({names.object(t) for t in sp.get("tables", [])
-                                                                            if t in self.tables} or
-                                                                           {names.object(a) for a in alias.values()}),
-                      "columns": [d["column"] for d in p.get("dims") or []] + ms, "key": "", "serves": [],
-                      "reason": f"{', '.join(hit)} mixes a fact-level and a dimension-level aggregate; the MV computes "
-                                f"each part at its own grain and joins them at the insight grain",
-                      "rule": "MV rule 2 (mixed grain)", "notes": [
-                          "an MV only filters on the columns it carries: add the dashboard filter columns users need "
-                          "to its grain", "reference SQL: the insight's two-step query, regenerated in Spark SQL"],
-                      "reviews": [], "decision": "", "status": PROPOSED, "measures": hit}
+                      "language": "Spark SQL", "sql": "", "reads": [], "columns": [], "key": "", "serves": [],
+                      "reason": "", "rule": "MV rule 2 (mixed grain)", "notes": [], "reviews": [], "decision": "",
+                      "status": PROPOSED, "measures": [], "parts": [], "formulas": {}}
                 self.mvs.append(mv)
                 by_grain[grain] = mv
-                self._mv_plans[name] = p
-            if formula_cols:
-                why = (f"reads physical formula column(s) {', '.join(sorted(formula_cols))}: check that your Incorta "
-                       f"version lets MVs read formula columns, otherwise repeat their logic in the MV")
-                if why not in mv["reviews"]:
-                    mv["reviews"].append(why)
+                self._mv_src[name] = {"plan": p, "measures": [], "spark_sql": sp["sql"], "extra": []}
+            src = self._mv_src[mv["name"]]
+            src["measures"] += [m for m in ms if m not in src["measures"]]
+            mv["measures"] += [m for m in hit if m not in mv["measures"]]
             mv["serves"].append(p["id"])
             p["_mv"] = mv["name"]
+        for mv in by_grain.values():
+            mv["reason"] = (f"{', '.join(mv['measures'])} mix{'es' if len(mv['measures']) == 1 else ''} a fact-level and "
+                            f"a dimension-level aggregate; the MV computes each part at its own grain and joins them at "
+                            f"the insight grain")
+            self._mv_build(mv)
         if by_grain:
             self.decision("Mixed-grain measures", f"Build {len(by_grain)} MV(s) at the insight grain for "
-                          f"{', '.join(sorted(mixed))}", "(a) one MV per insight grain from the reference SQL; "
+                          f"{', '.join(sorted(mixed))}", "(a) one MV per insight grain that stores additive parts "
+                          "(ratio numerator / denominator, average sum / count, distinct count keys); "
                           "(b) level-based measures when the levels are exactly the insight's grouping columns",
                           "(a)", "a formula over the fact join would repeat the dimension values per fact row")
 
-    def _mv_reference_sql(self, ref_sql: str) -> tuple[str, set, dict]:
+    def _mv_reference_sql(self, ref_sql: str, rename: dict | None = None) -> tuple[str, set, dict]:
         """The insight's reference SQL (Spark, Incorta object names) with the Incorta column names: (sql, physical
-        formula columns it reads, alias -> Power BI table)."""
+        formula columns it reads, alias -> Power BI table). `rename` maps the output names of the grain columns (the
+        Power BI names) to the Incorta names, for the CTE columns and aliases that carry them."""
         import sqlglot
         from sqlglot import exp as sx
         names, rev = self.names, self._mv_rev
@@ -1392,10 +1432,198 @@ class IncortaPlanner:
                     if self.is_calc(t, c.name) and t not in names.mv_only:
                         formula_cols.add(f"{names.object(t)}.{names.column(t, c.name)}")
                     c.set("this", sx.to_identifier(names.column(t, c.name)))
+                elif rename and c.name in rename:
+                    c.set("this", sx.to_identifier(rename[c.name]))
+            for a in tree.find_all(sx.Alias) if rename else ():
+                if a.alias in rename:
+                    a.set("alias", sx.to_identifier(rename[a.alias]))
             sql = tree.sql(dialect="spark", pretty=True)
         except Exception as ex:  # noqa: BLE001
             sql = f"-- [MANUAL CHECK REQUIRED] could not convert the reference SQL ({ex})\n" + ref_sql
         return sql, formula_cols, alias
+
+    def _mv_parts(self, measures: list[str], dims: list, filters: list, insight_dims: set):
+        """The additive parts of the measures at the grain `dims` (+ the keys of their distinct counts): (query plan,
+        parts by repr(aggregate), key dims), or None when a measure has no additive form (a total, rank, time shift,
+        lookup or value of the visual inside it; MEDIAN; a part that the extra grain columns split only partly)."""
+        from dataclasses import replace
+        from ..analyze.querygen import Dim, MeasureSpec
+        parts: dict[str, dict] = {}
+        keys: list = []
+        used: set = set()
+
+        def uniq(n):
+            n2, k = n, 2
+            while n2.lower() in used:
+                n2, k = f"{n}_{k}", k + 1
+            used.add(n2.lower())
+            return n2
+        for mn in measures:
+            m = self.mindex.get(mn) or {}
+            ir = m["translation"].ir if m.get("translation") is not None else None
+            if ir is None or any(isinstance(n, (Total, Scalar, TimeShift, Rank, Lookup, CorrAgg, Review))
+                                 for n in walk(ir)):
+                return None
+            roles = {}
+            if isinstance(ir, SafeDiv):
+                roles = {repr(x): r for x, r in ((ir.num, "num"), (ir.den, "den")) if isinstance(x, Agg)}
+            for a in top_aggs(ir):
+                if repr(a) in parts:
+                    continue
+                if context_values(a) or (a.pred is not None and aggs_in(a.pred)):
+                    return None
+                base = ident(mn)
+                if a.distinct:
+                    if a.func != "COUNT" or not isinstance(a.arg, Col):
+                        return None
+                    if not any((d.table, d.column) == (a.arg.table, a.arg.column) for d in list(dims) + keys):
+                        keys.append(Dim(table=a.arg.table, column=a.arg.column, display=a.arg.column))
+                    parts[repr(a)] = {"kind": "distinct", "aggs": [(uniq(f"{base}_has"), a)], "table": a.table,
+                                      "key": (a.arg.table, a.arg.column), "measure": mn}
+                elif a.func == "AVG":
+                    parts[repr(a)] = {"kind": "avg", "aggs": [(uniq(f"{base}_sum"), replace(a, func="SUM")),
+                                                              (uniq(f"{base}_cnt"), replace(a, func="COUNT"))],
+                                      "table": a.table, "measure": mn}
+                elif a.func in ("MIN", "MAX"):
+                    parts[repr(a)] = {"kind": a.func.lower(), "aggs": [(uniq(f"{base}_{a.func.lower()}"), a)],
+                                      "table": a.table, "measure": mn}
+                elif a.func in ("SUM", "COUNT"):
+                    role = roles.get(repr(a)) or ("sum" if a.func == "SUM" else "cnt")
+                    parts[repr(a)] = {"kind": "add", "aggs": [(uniq(f"{base}_{role}"), a)], "table": a.table,
+                                      "measure": mn}
+                else:
+                    return None
+        extra = [d for d in list(dims) + keys if (d.table, d.column) not in insight_dims]
+        grain = list(dims) + keys
+        split_aggs: set = set()
+        for k, part in parts.items():
+            reach = self._mv_pl.qb._reach(part["table"])
+            split = [d.table in reach for d in extra]
+            if extra and any(split) and not all(split):
+                return None                   # split by some extra columns, repeated over others: no sum / max
+            if extra and all(split):
+                # the MV rows are those of the CTE with the most grain columns: a split part keeps all its rows only
+                # when its table reaches every grain column (else months with no sales would drop out, say)
+                if not all(d.table in reach for d in grain):
+                    return None
+                split_aggs.add(k)
+            if part["kind"] in ("add", "avg"):
+                part["read"] = "sum" if all(split) else "max"
+        if extra:
+            # rows with no split part are not in the MV: each measure must be blank there, as Power BI hides it
+            for mn in measures:
+                ir = self.mindex[mn]["translation"].ir
+                if not _blank_when(ir, split_aggs):
+                    return None
+        specs = [MeasureSpec(name=n, out=n, ir=ag) for part in parts.values() for n, ag in part["aggs"]]
+        if not specs:
+            return None
+        plan = self._mv_pl.qb.build(list(dims) + keys, specs, list(filters), [])
+        if plan.reviews or not plan.sql:
+            return None
+        return plan, parts, keys
+
+    @staticmethod
+    def _dim_rename(names, dims) -> dict:
+        out = {}
+        for d in dims:
+            out[d.out or d.column] = names.column(d.table, d.column)
+            if d.sort_by:
+                out[d.sort_out or d.sort_by] = names.column(d.table, d.sort_by)
+        return out
+
+    def _mv_build(self, mv: dict, extra=()) -> bool:
+        """(Re)build an insight MV at the insight's grain + `extra` (dashboard filter columns it carries, kept across
+        rebuilds) + the keys of its distinct counts, without the slicers' saved selections (the dashboard filters
+        apply them). True: it stores additive parts and the insight formulas combine them; False: a measure has no
+        additive form and it stores the finished values of the reference SQL."""
+        src = self._mv_src[mv["name"]]
+        p, names = src["plan"], self.names
+        obj = f"{names.schema}.{mv['name']}"
+        src["extra"] = list(dict.fromkeys(list(src.get("extra") or []) + list(extra)))
+        insight_dims = {(d["table"], d["column"]) for d in p.get("dims") or []}
+        add = [tc for tc in src["extra"] if tc not in insight_dims]
+        src["added"] = add
+        v = next((v for v in self.report.get("visuals", []) if v.get("id") == p["id"]), None)
+        page = next((pg for pg in self.report.get("pages", []) if pg.get("name") == p.get("page")), {})
+        try:
+            fields = list((v or {}).get("fields") or []) + [
+                {"role": "Dashboard filter", "kind": "Column", "table": t, "field": c, "agg": None, "active": True,
+                 "display_name": c} for t, c in add]
+            sp = self._mv_pl.plan_visual(dict(v, fields=fields), page.get("filters", []),
+                                         self.report.get("report_filters", []), [])
+            built = self._mv_parts(src["measures"], list(sp["dims"]), sp["filters"], insight_dims)
+        except Exception:  # noqa: BLE001 - one MV must not stop the plan
+            log.exception("insight MV %s", mv["name"])
+            sp, built = {"sql": src["spark_sql"], "dims": [], "tables": []}, None
+        dims_txt = [d["column"] for d in p.get("dims") or []]
+        if built:
+            plan, parts, keys = built
+            all_dims = list(sp["dims"]) + keys
+            sql, fcols, alias = self._mv_reference_sql(plan.sql, self._dim_rename(names, all_dims))
+            fparts = {k: {"kind": x["kind"], "read": x.get("read"),
+                          "columns": [n for n, _ in x["aggs"]] + ([names.column(*x["key"])] if x.get("key") else [])}
+                      for k, x in parts.items()}
+            formulas = {}
+            for mn in src["measures"]:
+                try:
+                    formulas[mn] = MVPartFormula(obj, fparts).r(self.mindex[mn]["translation"].ir)
+                except _Unsupported:
+                    built = None
+                    break
+        if built:
+            mv["sql"], mv["formulas"] = sql, formulas
+            mv["columns"] = [names.column(d.table, d.column) for d in all_dims] + [
+                n for x in parts.values() for n, _ in x["aggs"]]
+            mv["parts"] = [{"column": n, "measure": x["measure"], "kind": x["kind"],
+                            "read": x.get("read") or x["kind"], "key": names.column(*x["key"]) if x.get("key") else ""}
+                           for x in parts.values() for n, _ in x["aggs"]]
+            mv["grain"] = " × ".join(dims_txt + [f"{c} (dashboard filter)" for _, c in add]
+                                     + [f"{d.column} (distinct count key)" for d in keys]) or "one row (total)"
+            tables = plan.tables
+            note = ("stores additive parts, not finished values: ratios as <measure>_num / <measure>_den, averages as "
+                    "_sum / _cnt, distinct counts as their key + _has; the insight formula combines them (sum() of a "
+                    "part the extra grain columns split, max() of a part they repeat)")
+        else:
+            sql, fcols, alias = self._mv_reference_sql(sp.get("sql") or src["spark_sql"],
+                                                       self._dim_rename(names, sp.get("dims") or []))
+            mv["sql"], mv["formulas"], mv["parts"] = sql, {}, []
+            mv["columns"] = [names.column(d.table, d.column) for d in sp.get("dims") or []] + src["measures"]
+            mv["grain"] = " × ".join(dims_txt + [f"{c} (dashboard filter)" for _, c in add]) or "one row (total)"
+            tables = sp.get("tables") or []
+            note = ("stores the finished measure values (no additive form for "
+                    f"{', '.join(src['measures'])}): one row per insight row is right; with dashboard filter columns in "
+                    f"the grain the filters must be single-select")
+        mv["reads"] = sorted({names.object(t) for t in tables if t in self.tables}
+                             or {names.object(a) for a in alias.values()})
+        mv["notes"] = [n for n in mv["notes"] if not n.startswith(("stores additive parts", "stores the finished"))]
+        mv["notes"].insert(0, note)
+        mv["reviews"] = [r for r in mv["reviews"] if not r.startswith("reads physical formula column")]
+        if fcols:
+            mv["reviews"].append(f"reads physical formula column(s) {', '.join(sorted(fcols))}: check that your "
+                                 f"Incorta version lets MVs read formula columns, otherwise repeat their logic in the MV")
+        for i in getattr(self, "insight_rows", None) or []:
+            if i["id"] in mv["serves"]:
+                i["formulas"] = [f for f in i["formulas"] if f["measure"] not in mv["formulas"]] + [
+                    {"measure": mn, "formula": mv["formulas"][mn]} for mn in src["measures"] if mn in mv["formulas"]]
+        return bool(built)
+
+    def _single_select(self, mv: dict, cols: list, tabs: list):
+        """An MV that stores finished values and carries dashboard filter columns: the filters of its tabs become
+        single-select (High Manual Check)."""
+        for f in self.filters:
+            if (f["table"], f["column"]) in cols and f["tab"] in tabs:
+                f["type"] = "Dashboard filter (prompt, single-select)"
+                note = f"single-select: {mv['name']} stores finished values that do not add up over several values"
+                if note not in f.setdefault("notes", []):
+                    f["notes"].append(note)
+        text = ", ".join(f"{t}[{c}]" for t, c in cols)
+        self.check(mv["name"], f"{mv['name']} stores finished values of {', '.join(mv['measures'])} (no additive form): "
+                               f"they do not add up over {text}",
+                   "with several values (or none) selected the insight would add finished values (a ratio, a distinct "
+                   "count) and show a wrong number", f"make the dashboard filter(s) on {text} single-select with a "
+                                                     f"default value, or rewrite the measure so the MV can store "
+                                                     f"additive parts", risk="High")
 
     # ---- step 5b: every dashboard filter reaches every insight of its tab -----------------------------------
     def _reach(self, start: str) -> set[str]:
@@ -1485,41 +1713,19 @@ class IncortaPlanner:
                 by_mv.setdefault(x["mv"], []).append(x)
         for name, xs in by_mv.items():
             mv = next(m for m in self.mvs if m["name"] == name)
-            p = self._mv_plans.get(name)
-            v = next((v for v in self.report.get("visuals", []) if p and v.get("id") == p["id"]), None)
-            if v is None:
+            if name not in self._mv_src:
                 continue
             cols = list(dict.fromkeys((x["table"], x["column"]) for x in xs))
-            dims = [(d["table"], d["column"]) for d in p.get("dims") or []]
-            extra = [tc for tc in cols if tc not in dims]
-            fields = list(v.get("fields") or []) + [{"role": "Dashboard filter", "kind": "Column", "table": t,
-                                                     "field": c, "agg": None, "active": True, "display_name": c}
-                                                    for t, c in extra]
-            page = next((pg for pg in self.report.get("pages", []) if pg.get("name") == v.get("page")), {})
-            try:
-                sp = self._mv_pl.plan_visual(dict(v, fields=fields), page.get("filters", []),
-                                             self.report.get("report_filters", []), [])
-            except Exception:  # noqa: BLE001 - the pairs stay unreached and go to Manual Checks
-                log.exception("filter reach: re-planning %s", name)
+            stored = self._mv_build(mv, cols)
+            extra = self._mv_src[name]["added"]
+            if not mv["sql"] or mv["sql"].startswith("-- [MANUAL CHECK"):
                 continue
-            sql, formula_cols, _ = self._mv_reference_sql(sp.get("sql") or "")
-            if not sp.get("sql") or sql.startswith("-- [MANUAL CHECK"):
-                continue
-            mv["sql"] = sql
-            n_dims = len(dims)
-            mv["columns"] = mv["columns"][:n_dims] + [c for _, c in extra] + mv["columns"][n_dims:]
-            if extra:
-                mv["grain"] += "".join(f" × {c} (dashboard filter)" for _, c in extra)
             tabs = sorted({x["tab"] for x in xs})
             mv["notes"].append(f"carries {', '.join(f'{t}[{c}]' for t, c in cols)} for the dashboard filter(s) of "
                                f"{', '.join(tabs)}; the slicer's saved selection is not built in: the dashboard filter "
                                f"applies it")
-            if extra:
-                ms = ", ".join(mv.get("measures") or [])
-                mv["reviews"].append(
-                    f"the insight adds the MV rows over {', '.join(c for _, c in extra)}: right for one selected value; "
-                    f"with several values or none, check that {ms} adds up over them (a ratio of sums or a distinct "
-                    f"count does not), or make the dashboard filter single-select")
+            if extra and not stored:
+                self._single_select(mv, extra, tabs)
             for t, c in cols:
                 obj, col = self._shared_filter_column(t, c)
                 self._add_join(f"{self.names.schema}.{name}", name, obj, obj.split(".")[-1], [self.names.column(t, c)],
@@ -1534,7 +1740,8 @@ class IncortaPlanner:
             for i in self.insight_rows:
                 if i["id"] in mv["serves"] and extra:
                     note = (f"{name} carries {', '.join(c for _, c in extra)} so the tab's dashboard filter(s) reach it; "
-                            f"the insight adds the MV rows over them")
+                            + ("the insight formula combines the MV's additive parts over them" if stored else
+                               "the filter is single-select (the MV stores finished values)"))
                     if note not in i["notes"]:
                         i["notes"].append(note)
 
@@ -1689,6 +1896,10 @@ class IncortaPlanner:
                 elif mrow.get("per_insight"):
                     text = self.insight_formula(self.mindex[mn]["translation"].ir, p)
                     formulas.append({"measure": mn, "formula": text})
+            mvd = next((m for m in self.mvs if m["name"] == p.get("_mv")), None) if p.get("_mv") else None
+            if mvd and mvd.get("formulas"):
+                formulas = [f for f in formulas if f["measure"] not in mvd["formulas"]] + [
+                    {"measure": mn, "formula": mvd["formulas"][mn]} for mn in mnames if mn in mvd["formulas"]]
             ts = [mn for mn in mnames if {"ago", "toDate"} & set(
                 (next((r for r in self.measure_rows if r["measure"] == mn), {}) or {}).get("features", []))]
             date_tables = {n.date.table for mn in ts for n in walk(self.mindex[mn]["translation"].ir)
@@ -1726,7 +1937,9 @@ class IncortaPlanner:
                 base = self.names.object(dim_grain[0])
                 notes.append(f"base table {base}: the measures count {dim_grain[0]} rows")
             elif mnames and fact_tables:
-                base = sorted(fact_tables)[0]
+                base = self._choose_base(p, fact_tables, objects)
+                if not base:
+                    notes.append(f"{MANUAL} base table not settled: decision {p['_base_decision']}")
             elif dims and not mnames and vt != "slicer":
                 base = self.names.object(dims[0]["table"])
                 notes.append("dimension-only insight: set the base table so Incorta does not count fact rows")
@@ -2098,8 +2311,60 @@ class IncortaPlanner:
         return dict(spec, rs=rs, columns=columns, formulas=out, insight_group=group)
 
     def _is_fact(self, table: str) -> bool:
-        return any(r.get("from_table") == table and r.get("from_cardinality") == "many"
+        """On the many side of a relationship (auto-date ones aside), and not a date table."""
+        if self._is_date_table(table):
+            return False
+        return any(r.get("from_table") == table and r.get("from_cardinality") == "many" and not r.get("auto_date")
                    for r in self.model.get("relationships", []))
+
+    def _is_date_table(self, table: str) -> bool:
+        """A date table is a dimension, even when a measure counts its rows: marked as date table (a key on a date
+        column), or a calendar: one row per date (CALENDAR / CALENDARAUTO, or a date column on the one side of a
+        relationship) whose own many -> one relationships only lead to lookup tables (DateTable -> Axis_Template)."""
+        cache = self.__dict__.setdefault("_date_tables", {})
+        if table in cache:
+            return cache[table]
+        dcols = [c for (t, c) in self.cols if t == table and self.ctype(t, c) in ("date", "timestamp")]
+        rels = [r for r in self.model.get("relationships", []) if not r.get("auto_date") and r.get("active", True)]
+        tb = next((x for x in self.model.get("tables", []) if x.get("name") == table), None) or {}
+        dax = str(tb.get("calc_dax") or "")
+        marked = any((self.cols.get((table, c)) or {}).get("is_key") for c in dcols)
+        calendar = bool(re.search(r"\bCALENDAR(AUTO)?\s*\(", dax, re.I)) and not re.search(
+            r"\b(CROSSJOIN|GENERATE|GENERATEALL)\s*\(", dax, re.I)
+        one_date = any((r.get("to_table") == table and r.get("to_cardinality") == "one" and r.get("to_column") in dcols)
+                       or (r.get("from_table") == table and r.get("from_cardinality") == "one"
+                           and r.get("from_column") in dcols) for r in rels)
+        ups = {r.get("to_table") for r in rels if r.get("from_table") == table and r.get("from_cardinality") == "many"}
+        lookups_only = all(not any(r.get("from_table") == u and r.get("from_cardinality") == "many" for r in rels)
+                           for u in ups)
+        cache[table] = bool(dcols) and (marked or ((calendar or one_date) and lookups_only))
+        return cache[table]
+
+    def _choose_base(self, p: dict, fact_objs: list, objects) -> str:
+        """The insight's base among its fact objects: the ones that reach every other object of the insight through
+        the joins, then the ones its measures aggregate. Still a tie: '' and a Decision Log entry (never name
+        order)."""
+        cands = list(dict.fromkeys(fact_objs))
+        if len(cands) > 1:
+            cands = [o for o in cands if set(objects) <= self._reach(o)] or cands
+        if len(cands) > 1:
+            agg = {self.names.object(t) for t in self._visual_agg(p["id"]) if t in self.tables}
+            cands = [o for o in cands if o in agg] or cands
+        if len(cands) == 1:
+            return cands[0]
+        ties = self.__dict__.setdefault("_base_ties", {})
+        key = tuple(sorted(cands))
+        if key not in ties:
+            did = self.decision(
+                "Base table", "", "; ".join(f"({chr(97 + k)}) {o}" for k, o in enumerate(key)), "decide per insight",
+                "each candidate reaches the insight's other objects and its measures aggregate them all: the base "
+                "decides which rows Incorta counts and which dashboard filters apply")
+            ties[key] = (next(d for d in self.decisions if d["id"] == did), [])
+        d, ids = ties[key]
+        ids.append(p["id"])
+        d["decision"] = f"{', '.join(ids)}: choose the insight's base table"
+        p["_base_decision"] = d["id"]
+        return ""
 
     def insight_formula(self, ir, plan) -> str | None:
         """A measure's Incorta formula in one insight: level-based totals (groupBy) and ranks (rank(groupBy(...)))
@@ -2130,7 +2395,7 @@ class IncortaPlanner:
         if r and r.get("placement", "").startswith("Business view"):
             return f"{self.names.bs}.{r['view']}.{r['incorta_name']}"
         if r and r.get("placement") == "MV at the insight grain":
-            return f"{mn} (MV column)"
+            return f"{mn} (from the insight MV)"
         if r and (r.get("ignore_on") or r.get("topn")) and r["status"] != NEEDS_DESIGN:
             return f"{mn} (insight over the result set)"
         return f"{mn} (insight formula)" if r and r["status"] != NEEDS_DESIGN else f"{mn} (decision needed)"

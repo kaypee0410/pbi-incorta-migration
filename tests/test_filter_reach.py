@@ -78,21 +78,26 @@ def _ins(plan, n):
     return next(i for i in plan["insights"] if i["id"].endswith(f"-0{n}"))
 
 
-def test_before_the_fix_the_slicer_misses_the_mv_and_the_name_order_base(plan):
+def test_before_the_fix_the_slicer_misses_the_mv(plan):
     before = {x["insight"]: x for x in plan["filter_reach"]["before"]}
-    mv_ins, axis_ins, card, ok = _ins(plan, 2), _ins(plan, 3), _ins(plan, 4), _ins(plan, 5)
+    mv_ins, cal_ins, card, ok = _ins(plan, 2), _ins(plan, 3), _ins(plan, 4), _ins(plan, 5)
     assert before[mv_ins["id"]]["filter"] == "Sales[Channel]" and before[mv_ins["id"]]["mv"]
-    assert before[axis_ins["id"]]["base"] == "REACH_DEMO.Calendar"         # the first "fact" in name order
     assert card["id"] in before and ok["id"] not in before
-    assert plan["summary"]["filter_reach_fails_before"] == 3
+    # Calendar[MonthKey] x Total: Calendar is a date table (a dimension), never the base in name order
+    assert cal_ins["id"] not in before and cal_ins["base_table"] == "REACH_DEMO.Sales"
+    assert plan["summary"]["filter_reach_fails_before"] == 2
 
 
 def test_the_mv_carries_the_fact_column_and_shares_it_with_the_filter(plan):
     mv_ins = _ins(plan, 2)
     mv = next(m for m in plan["mvs"] if mv_ins["base_table"].endswith(m["name"]))
-    assert mv["columns"] == ["Region", "Channel", "Per Area"] and "Channel (dashboard filter)" in mv["grain"]
+    assert mv["columns"] == ["Region", "Channel", "Per_Area_num", "Per_Area_den"]
+    assert "Channel (dashboard filter)" in mv["grain"]
     assert "Channel" in mv["sql"].split("GROUP BY", 1)[1]
-    assert any("adds up over them" in r for r in mv["reviews"])
+    assert not any("adds up" in r for r in mv["reviews"])                    # additive parts: no review left
+    obj = f"REACH_DEMO.{mv['name']}"
+    assert mv["formulas"]["Per Area"] == (f"if(max({obj}.Per_Area_den) != 0, sum({obj}.Per_Area_num) / "
+                                          f"max({obj}.Per_Area_den), null)")
     fmv = next(m for m in plan["mvs"] if m["kind"] == "Filter values MV")
     assert fmv["name"] == "Sales_Channel_Filter_MV" and fmv["key"] == "Channel"
     assert "SELECT DISTINCT Channel" in fmv["sql"] and "Channel IS NOT NULL" in fmv["sql"]
@@ -107,7 +112,6 @@ def test_after_the_fix_only_the_power_bi_gap_is_a_manual_check(plan):
     after = plan["filter_reach"]["after"]
     card = _ins(plan, 4)
     assert [x["insight"] for x in after] == [card["id"]]
-    assert _ins(plan, 3)["base_table"] == "REACH_DEMO.Sales"                 # re-based on the aggregated fact
     (mc,) = [c for c in plan["manual_checks"] if "does not reach" in c["issue"]]
     assert mc["issue"] == (f"filter Sales[Channel] does not reach {card['id']}: in Incorta it would ignore this "
                            f"slicer")
@@ -130,7 +134,8 @@ def test_the_mv_filtered_on_the_carried_column_gives_power_bi_numbers(plan):
         con.register(f"_{name}", df)
         con.execute(f"CREATE TABLE REACH_DEMO.{name} AS SELECT * FROM _{name}")
     sql = sqlglot.transpile(mv["sql"], read="spark", write="duckdb")[0]
-    got = dict(con.execute(f"SELECT Region, sum(per_area) FROM ({sql}) WHERE Channel = 'Web' GROUP BY 1").fetchall())
+    f = mv["formulas"]["Per Area"].replace(f"REACH_DEMO.{mv['name']}.", "")
+    got = dict(con.execute(f"SELECT Region, {f} FROM ({sql}) WHERE Channel = 'Web' GROUP BY 1").fetchall())
     area = store.groupby("Region")["Area"].sum()
     web = sales[sales["Channel"] == "Web"].merge(store, on="StoreID").groupby("Region")["Amount"].sum()
     assert got == pytest.approx({r: web[r] / area[r] for r in web.index})
