@@ -52,10 +52,16 @@ library/
   default; automatic date levels (`T[Date].[Month]`) read that level of the date column; ISINSCOPE is known per
   insight from its grouping (`selector_in_scope`). `selector` (todo) is what no case resolves (ISFILTERED, a
   HASONEVALUE guard, a visual that neither groups nor filters by the column). A measure on no tab keeps the todo.
-- **Presentation variables.** `incorta_capabilities.yaml` `presentation_variables` holds how a formula reads one
-  (`ref_syntax`, `{name}` = the variable). Until `confirmed: true` the formulas write the placeholder
-  (`<PV_REF:name>`) and the build plan carries one High Manual Check; `plan["presentation_variables"]` lists each
-  variable, the filter it is bound to, its default (SELECTEDVALUE's alternate) and the measures that read it.
+- **Presentation variables.** `incorta_capabilities.yaml` `presentation_variables` (sources: the Incorta docs on
+  presentation, derived and global variables): `ref_syntax` `${name}`, the layers that may read one (insight formula
+  pills, insight and dashboard filters; never physical / MV formula columns, Analyzer views, prompt defaults or
+  the business view), `multi_select: false`, `result_sets: false`. A measure that reads one is placed per insight,
+  never in the business view. Each variable is typed from its column (date / long / double / string) with the
+  column's values and SELECTEDVALUE's alternate as default, and the slicer's dashboard filter is written
+  `column = $<name>`, so one selection drives both ("Incorta Dashboard Filters", "Presentation Variables" sheets).
+  Single value: noted where Power BI's slicer allowed several. Used as another type in a formula: one typed
+  variable, converted there (`long()`, `double()`, `string()`). Inside a result set: a High Manual Check (not
+  covered by the docs; test it).
 - **Calculated tables** are no reason for a home: `calc_table_mv` is a schema prerequisite of the tab (the table's
   MV first; exact, since Power BI computes it at refresh and no slicer changes its rows).
 

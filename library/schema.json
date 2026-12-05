@@ -571,25 +571,43 @@
           "type": "object",
           "required": [
             "ref_syntax",
-            "confirmed",
-            "placeholder"
+            "layers",
+            "multi_select",
+            "result_sets",
+            "sources"
           ],
           "additionalProperties": false,
           "properties": {
             "ref_syntax": {
-              "type": [
-                "string",
-                "null"
-              ]
+              "type": "string",
+              "pattern": "\\{name\\}"
             },
-            "confirmed": {
+            "layers": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "not_in": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "multi_select": {
               "type": "boolean"
             },
-            "placeholder": {
-              "type": "string"
+            "result_sets": {
+              "type": "boolean"
             },
             "note": {
               "type": "string"
+            },
+            "sources": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
             }
           }
         }

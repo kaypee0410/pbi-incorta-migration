@@ -238,11 +238,30 @@ class ToolFormula:
         if not (isinstance(v, Agg) and v.func == "MAX" and not v.distinct and v.arg == g):
             return None
         if isinstance(g, Col):
-            return self.pv.get((g.table, g.column))
+            ref = self.pv.get((g.table, g.column))
+            if ref is not None:
+                self.used.add("pv")
+                return self._pv_typed(ref, g, n.default)
+            return None
         cols = [x for x in walk(g) if isinstance(x, Col)]
         if len(cols) == 1 and (cols[0].table, cols[0].column) in self.pv:
+            self.used.add("pv")
             return self.r(g).replace(self.col(cols[0]), self.pv[(cols[0].table, cols[0].column)])
         return None
+
+    def _pv_typed(self, ref: str, col: Col, alt) -> str:
+        """One typed variable per column (the dashboard filter's type): where the formula uses it as another type
+        (SELECTEDVALUE's alternate is a number on a text column, say) convert it with Incorta's conversion functions."""
+        if not isinstance(alt, Lit) or isinstance(alt.value, bool) or self.typer is None:
+            return ref
+        want = "number" if isinstance(alt.value, (int, float)) else "string" if isinstance(alt.value, str) else None
+        typ = str(self.typer(col.table, col.column) or "string")
+        have = "number" if typ in ("long", "double", "int", "bigint", "decimal") else             "date" if typ in ("date", "timestamp") else "string"
+        if want is None or want == have:
+            return ref
+        fn = ("long" if isinstance(alt.value, int) else "double") if want == "number" else "string"
+        self.used.add(f"pv_convert:{fn}")
+        return f"{fn}({ref})"
 
     def agg(self, a: Agg) -> str:
         t = self.tool

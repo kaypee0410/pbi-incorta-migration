@@ -10,7 +10,7 @@ from .plan import group_checks
 
 SHEETS = ["Incorta Source Map", "Power Query Lineage", "Incorta Joins", "Incorta Formula Columns", "Incorta MVs",
           "Incorta Business Schema", "Incorta Tabs", "Schema Prereqs", "Incorta Measures", "Incorta Insights",
-          "Decision Log", "Manual Checks", "Manual Check Detail"]
+          "Incorta Dashboard Filters", "Presentation Variables", "Decision Log", "Manual Checks", "Manual Check Detail"]
 
 
 def _notes(x) -> str:
@@ -103,6 +103,20 @@ def add_incorta_sheets(wb, plan: dict, files: dict | None = None) -> None:
              _notes(i["notes"])] for i in plan["insights"]],
            [60, 140, 150, 90, 220, 150, 170, 170, 260, 300, 320, 420, 200, 160, 200, 260, 70, 80, 90, 360],
            wrap=(5, 9, 10, 11, 13, 16, 20), code=(12,), nums={17: "#,##0"})
+    _sheet(wb, "Incorta Dashboard Filters",
+           ["Tab", "Filter", "Power BI field", "From visual", "Type", "Condition", "Presentation variable", "Applies to",
+            "Notes"],
+           [[f["tab"], f["field"], f.get("pbi_field", ""), f.get("visual", ""), f.get("type", ""),
+             f.get("condition", ""), f.get("pv", ""), f.get("applies_to", ""), _notes(f.get("notes"))]
+            for f in plan.get("dashboard_filters") or []],
+           [150, 260, 200, 70, 260, 300, 160, 160, 420], wrap=(2, 5, 6, 9))
+    _sheet(wb, "Presentation Variables",
+           ["Name", "Reference", "Type", "Bound to", "Values", "Default", "Kind", "Dashboard filters", "Measures",
+            "Notes"],
+           [[v["name"], v["reference"], v.get("type", ""), v["bound_to"], v.get("values", ""), v["default"], v["kind"],
+             _notes(v.get("filters")), ", ".join(v["measures"]), _notes(v.get("notes"))]
+            for v in plan.get("presentation_variables") or []],
+           [160, 160, 70, 180, 260, 120, 120, 300, 300, 420], wrap=(5, 8, 9, 10))
     if plan.get("reconciliation"):
         _sheet(wb, "Reconciliation",
                ["Insight", "Tab", "Title", "Variant", "Dashboard filter", "Result", "Power BI rows", "Incorta rows",

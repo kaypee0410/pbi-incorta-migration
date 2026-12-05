@@ -236,6 +236,7 @@ class Planner:
     # ---- one visual ----------------------------------------------------------------------------------
     def plan_visual(self, v: dict, page_filters: list, report_filters: list, slicer_filters: list) -> dict:
         base = {"id": v["id"], "page": v["page"], "title": v["title"], "visual_type": v["visual_type"],
+                "slicer_single": v.get("slicer_single"), "slicer_mode": v.get("slicer_mode"),
                 "generic_type": v["generic_type"], "notes": [], "reviews": [], "sql": "", "dims": [], "measures": [],
                 "filters": [], "lineage": []}
         tools = TOOL_VISUALS.get(v["visual_type"], ("Closest native chart",) * 3)

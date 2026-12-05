@@ -294,6 +294,13 @@ def _slicer_mode(objects: dict) -> str | None:
     return v.strip("'") if isinstance(v, str) else None
 
 
+def _slicer_single(objects: dict) -> bool:
+    """The slicer's Single select setting (objects.selection.singleSelect); off (several values) when not saved."""
+    v = ((((objects or {}).get("selection") or [{}])[0].get("properties") or {}).get("singleSelect", {})
+         .get("expr", {}).get("Literal", {}).get("Value"))
+    return str(v).strip("'").lower() == "true"
+
+
 def _slicer_selection(objects: dict, fields: list[dict]) -> dict | None:
     """A slicer saved with a selection filters its page; return that selection as a filter."""
     props = (((objects or {}).get("general") or [{}])[0].get("properties") or {})
@@ -319,6 +326,7 @@ def _image_name(objects: dict) -> str | None:
 
 def _finish_visual(v: dict, objects: dict | None = None) -> dict:
     v["slicer_selection"] = _slicer_selection(objects, v["fields"]) if v["visual_type"] in SLICERS else None
+    v["slicer_single"] = _slicer_single(objects) if v["visual_type"] in SLICERS else None
     v["generic_type"] = GENERIC_VISUAL.get(v["visual_type"], f"Custom visual ({v['visual_type']})")
     v["decorative"] = v["visual_type"] in DECORATIVE
     v["is_slicer"] = v["visual_type"] in SLICERS

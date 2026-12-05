@@ -811,9 +811,7 @@ class HomeEngine:
             for k, v in (("kinds", kind), ("defaults", default), ("measures", ctx.get("name") or "")):
                 if v and v not in e[k]:
                     e[k].append(v)
-            ref = lib().pv_ref(name)
-            syntax = T("selector_filter_pv", "syntax_confirmed", ref=ref) if lib().pv_confirmed else \
-                T("selector_filter_pv", "syntax_unconfirmed", placeholder=ref)
+            syntax = T("selector_filter_pv", "syntax_confirmed", ref=lib().pv_ref(name))
             out.append(T(pid, "pv", name=name, column=f"{t}[{col}]", default=default, syntax=syntax))
         return "; ".join(dict.fromkeys(out))
 

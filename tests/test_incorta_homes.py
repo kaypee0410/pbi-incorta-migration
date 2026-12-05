@@ -456,7 +456,7 @@ def test_presentation_variables_are_registered_with_their_default():
     e = engine({"M": 'IF(SELECTEDVALUE(Calendar[Date], DATE(2025, 1, 31)) > DATE(2024, 12, 31), 1, 0)', "S": SWITCH, **BASE})
     e.usage = {"M": [ctx(filters=[MONTH])], "S": [ctx(filters=[PARAM])]}
     hm, hs = e.measure_home("M"), e.measure_home("S")
-    assert hm.needs_check and "pv_calendar_date" in hm.checks[0] and "<PV_REF:pv_calendar_date>" in hm.checks[0]
+    assert hm.needs_check and "pv_calendar_date" in hm.checks[0] and "$pv_calendar_date" in hm.checks[0]
     assert e.pvs[MONTH]["measures"] == ["M"] and e.pvs[MONTH]["defaults"] == ["DATE(2025, 1, 31)"]
     assert e.pvs[PARAM]["kinds"] == ["parameter switch"] and e.pvs[PARAM]["defaults"] == ["blank"]
 

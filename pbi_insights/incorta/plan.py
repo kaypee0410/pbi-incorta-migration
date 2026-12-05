@@ -22,7 +22,7 @@ from ..analyze.dax_parser import walk as dax_walk
 from ..analyze.dax_translate import SQL_GAP_PREFIXES, ModelIndex, Translator
 from ..analyze.formulas import ToolFormula, _Unsupported
 from ..analyze.graph import RelGraph
-from ..analyze.ir import (Agg, Bin, Col, CorrAgg, Fn, Lit, Lookup, Rank, Review, SafeDiv, Scalar, Star, TimeShift,
+from ..analyze.ir import (Agg, Bin, Case, Col, CorrAgg, Fn, Lit, Lookup, Rank, Review, SafeDiv, Scalar, Star, TimeShift,
                           Total, aggs_in, conjuncts, context_values, top_aggs, transform, walk)
 from ..extract.mquery import split_top_level
 from ..library import T, lib
@@ -431,21 +431,76 @@ class IncortaPlanner:
             self.check(column, issue, ", ".join(ms), T("m2m_slicer", "action"), "High", rule="m2m_slicer",
                        cause=issue.replace(MANUAL, "").strip(), measures=ms)
 
-    def presentation_variables(self) -> list[dict]:
-        """The presentation variables the formulas read (selector cases ii / iii); one Manual Check while the syntax
-        is not confirmed (library/incorta_capabilities.yaml presentation_variables)."""
+    def pv_type(self, t: str, c: str) -> str:
+        """A presentation variable's type from its column: date / long / double / string."""
+        typ = self.ctype(t, c)
+        return "date" if typ in ("date", "timestamp") else typ if typ in ("long", "double") else "string"
+
+    def _reads_pv(self, mn: str) -> bool:
+        """The measure reads a presentation variable: its formula does, or its expression (measures expanded) has a
+        one-value read (SELECTEDVALUE / HASONEVALUE guard) of a column a variable is bound to (also without a formula)."""
+        row = next((r for r in self.measure_rows if r["measure"] == mn), None) or {}
+        if "pv" in row.get("features", []):
+            return True
         eng = getattr(self, "home_engine", None)
-        out = [{"name": e["name"], "table": t, "column": c, "bound_to": f"{t}[{c}]", "kind": ", ".join(e["kinds"]),
-                "default": ", ".join(e["defaults"]), "reference": lib().pv_ref(e["name"]),
-                "measures": list(e["measures"])}
-               for (t, c), e in sorted((eng.pvs if eng else {}).items())]
-        if out and not lib().pv_confirmed:
-            ph = lib().pv_ref("name")
-            issue = T("selector_filter_pv", "manual_check", manual=MANUAL, placeholder=ph)
-            ms = list(dict.fromkeys(m for p in out for m in p["measures"]))
-            self.check(", ".join(p["name"] for p in out), issue, ", ".join(ms),
-                       T("selector_filter_pv", "syntax_unconfirmed", placeholder=ph), "High", rule="selector_filter_pv",
-                       cause=issue.replace(MANUAL, "").strip(), measures=ms)
+        tr = (self.mindex.get(mn) or {}).get("translation")
+        if eng is None or not eng.pvs or tr is None or tr.ir is None:
+            return False
+        from ..analyze.formulas import _is_one_value_guard
+        return any(isinstance(n, Case) and n.whens and _is_one_value_guard(n.whens[0][0])
+                   and any(isinstance(x, Col) and (x.table, x.column) in eng.pvs for x in walk(n.whens[0][0]))
+                   for n in walk(tr.ir))
+
+    def presentation_variables(self) -> list[dict]:
+        """The presentation variables the formulas read (selector cases ii / iii), each typed from its column with the
+        column's values and SELECTEDVALUE's alternate as default. The dashboard filter on the column is written
+        `column = $<name>` (one selection drives both); single value, noted where Power BI's slicer allowed several;
+        a measure reading one inside a result set is a Manual Check (library/incorta_capabilities.yaml)."""
+        eng = getattr(self, "home_engine", None)
+        out = []
+        for (t, c), e in sorted((eng.pvs if eng else {}).items()):
+            ref = lib().pv_ref(e["name"])
+            flts = [f for f in self.filters if (f["table"], f["column"]) == (t, c)]
+            notes = []
+            for f in flts:
+                f.setdefault("field", self._bv_col(t, c))
+                f.setdefault("notes", [])
+                f.update(pv=e["name"], condition=T("selector_filter_pv", "filter_condition", field=f["field"], ref=ref),
+                         type=T("selector_filter_pv", "filter_type", field=f["field"], ref=ref))
+                f["notes"].append(T("selector_filter_pv", "filter_note", field=f["field"], ref=ref))
+                mode = str(f.get("mode") or "")
+                if mode and mode.lower() not in ("basic", "dropdown"):
+                    single = T("selector_filter_pv", "range_note", column=f"{t}[{c}]", visual=f.get("visual", ""), mode=mode)
+                elif not f.get("single") and not lib().pv["multi_select"]:
+                    single = T("selector_filter_pv", "single_note", column=f"{t}[{c}]", visual=f.get("visual", ""))
+                else:
+                    single = ""
+                if single:
+                    f["notes"].append(single)
+                    notes.append(single)
+            out.append({"name": e["name"], "table": t, "column": c, "bound_to": f"{t}[{c}]",
+                        "kind": ", ".join(e["kinds"]), "type": self.pv_type(t, c),
+                        "values": T("selector_filter_pv", "values", source=self.names.full(t, c)),
+                        "default": ", ".join(e["defaults"]), "reference": ref,
+                        "filters": [f"{f['tab']}: {f['condition']}" for f in flts], "measures": list(e["measures"]),
+                        "notes": list(dict.fromkeys(notes))})
+        refs = {p["reference"]: p for p in out}
+        for i in self.insight_rows:
+            used = sorted({r for f in i.get("formulas") or [] for r in refs if r in f["formula"]})
+            for r in used:
+                for f in self.filters:
+                    if f.get("pv") == refs[r]["name"] and f["tab"] == i["tab"]:
+                        note = T("selector_filter_pv", "filter_note", field=f["field"], ref=r)
+                        if note not in i["notes"]:
+                            i["notes"].append(note)
+            rs = i.get("result_set_spec") or {}
+            in_rs = [mn for mn in rs.get("formulas") or {} if self._reads_pv(mn)]
+            if in_rs and not lib().pv["result_sets"]:
+                issue = T("selector_filter_pv", "result_set", manual=MANUAL, measures=", ".join(in_rs), insight=i["id"])
+                i["notes"].append(issue)
+                self.check(i["id"], issue.replace(MANUAL, "").strip(), T("selector_filter_pv", "result_set_impact"),
+                           T("selector_filter_pv", "result_set_action"), "High", rule="selector_filter_pv",
+                           cause=T("selector_filter_pv", "result_set_cause"), insights=[i["id"]], measures=in_rs)
         return out
 
     def key_of(self, table: str) -> str | None:
@@ -1493,7 +1548,8 @@ class IncortaPlanner:
                 rows.append(row)
                 continue
             row["formula_expanded"], row["features"] = text, sorted(used)
-            per_insight = bool({"groupBy", "rank", "inscope"} & used)
+            per_insight = bool({"groupBy", "rank", "inscope", "pv"} & used)   # a variable is read per insight
+            conv = sorted(u.split(":", 1)[1] for u in used if u.startswith("pv_convert:"))
             pattern = m.get("pattern") or ""
             if pattern.startswith("Mixed grain"):
                 row["placement"] = T("additive_parts", "placement")
@@ -1513,6 +1569,16 @@ class IncortaPlanner:
             if ignore_on:
                 row["placement"] = T("ignore_filter", "placement", filters=", ".join(row["ignored_filters"]),
                                      insights=", ".join(ignore_on))
+            elif "pv" in used:            # insight formula pills and filters only: never the business view
+                pvs = ", ".join(sorted({lib().pv_ref(e["name"]) for e in self.home_engine.pvs.values()
+                                        if lib().pv_ref(e["name"]) in text}))
+                row["placement"] = (T("selector_filter_pv", "placement", insights=", ".join(direct), pvs=pvs) if direct
+                                    else T("selector_filter_pv", "placement_readers", pvs=pvs))
+                if conv:
+                    types = sorted({self.pv_type(t, c) for (t, c), e in self.home_engine.pvs.items()
+                                    if lib().pv_ref(e["name"]) in text})
+                    row["notes"].append(T("selector_filter_pv", "convert_note", pvs=pvs, types=", ".join(types),
+                                          functions=", ".join(f"{f}()" for f in conv)))
             elif per_insight:
                 row["placement"] = T("ratio_logic", "placement_per_insight")
             elif len(direct) >= 2 or via:
@@ -2574,7 +2640,7 @@ class IncortaPlanner:
                     filters.append({"tab": p.get("page"), "field": self._bv_col(d["table"], d["column"]),
                                     "pbi_field": f"{d['table']}[{d['column']}]", "visual": p["id"],
                                     "table": d["table"], "column": d["column"], "object": self.names.object(d["table"]),
-                                    "notes": [],
+                                    "notes": [], "single": p.get("slicer_single"), "mode": p.get("slicer_mode"),
                                     "type": T("filter_reach", "filter_type"),
                                     "applies_to": T("filter_reach", "filter_applies")})
             formulas, notes, status, objects = [], [], PROPOSED, set()

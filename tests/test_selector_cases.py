@@ -6,6 +6,9 @@ One tab: a table grouped by Product[Category] with
    Big        IF([Total] > SELECTEDVALUE(Limit[Value], 100), 1, 0)      (ii)  presentation variable, default 100
    Pick       SWITCH(SELECTEDVALUE(Metric[Name]), "Amount", [Total], ...) (iii) presentation variable with a list
 and slicers on Limit[Value] and Metric[Name].
+Main also has Big Twice ([Big] * 2: Big would be a business-view formula, it stays per insight) and Over Label
+(Limit[Label] is text, compared with a number: long($pv_limit_label)); the Limit[Value] slicer is saved single-select.
+A third tab, Run: Run Big ignores the Sales[Region] slicer (a result set) and reads $pv_limit_value.
 A second tab, Months: a chart grouped by the Month level of Sales[Date] (an automatic date level) with
    Month Label  SELECTEDVALUE(Sales[Date].[Month], "-")                 (i)   the row's month name
    Scoped       IF(ISINSCOPE(Product[Category]), [Total], 0)            known per insight: not grouped, so 0
@@ -21,15 +24,18 @@ import pytest
 
 from pbi_insights.pipeline import Options, run
 
-TABLES = {"Sales": [("ProductID", "int64"), ("Amount", "double"), ("Date", "dateTime")],
+TABLES = {"Sales": [("ProductID", "int64"), ("Amount", "double"), ("Date", "dateTime"), ("Region", "string")],
           "Product": [("ProductID", "int64"), ("Category", "string")],
-          "Limit": [("Value", "int64")], "Metric": [("Name", "string")],
+          "Limit": [("Value", "int64"), ("Label", "string")], "Metric": [("Name", "string")],
           "Tags": [("Category", "string"), ("Tag", "string")]}
 MEASURES = {"Total": "SUM(Sales[Amount])", "Cat Label": 'SELECTEDVALUE(Product[Category], "All")',
             "Big": "IF([Total] > SELECTEDVALUE(Limit[Value], 100), 1, 0)",
             "Pick": 'SWITCH(SELECTEDVALUE(Metric[Name]), "Amount", [Total], "Rows", COUNTROWS(Sales))',
             "Month Label": 'SELECTEDVALUE(Sales[Date].[Month], "-")',
-            "Scoped": "IF(ISINSCOPE(Product[Category]), [Total], 0)"}
+            "Scoped": "IF(ISINSCOPE(Product[Category]), [Total], 0)",
+            "Big Twice": "[Big] * 2",
+            "Over Label": "IF([Total] > SELECTEDVALUE(Limit[Label], 50), 1, 0)",
+            "Run Big": "DIVIDE([Total], CALCULATE([Total], REMOVEFILTERS(Sales[Region]))) * SELECTEDVALUE(Limit[Value], 1)"}
 
 
 def tmsl() -> dict:
@@ -45,7 +51,7 @@ def tmsl() -> dict:
          "fromCardinality": "many", "toCardinality": "many"}]}}
 
 
-def _visual(i, vtype, items, y=0):
+def _visual(i, vtype, items, y=0, single=None):
     selects, proj = [], {}
     for role, ent, prop, kind in items:
         if kind == "Month":                       # the Month level of the automatic date hierarchy of ent[prop]
@@ -59,8 +65,10 @@ def _visual(i, vtype, items, y=0):
         selects.append({kind: {"Expression": {"SourceRef": {"Source": ent.lower()}}, "Property": prop},
                         "Name": f"{ent}.{prop}"})
         proj.setdefault(role, []).append({"queryRef": f"{ent}.{prop}", "active": True})
+    objects = {} if single is None else {"selection": [{"properties": {"singleSelect": {"expr": {"Literal": {
+        "Value": "true" if single else "false"}}}}}]}
     cfg = {"name": f"v{i}", "layouts": [{"position": {"x": 10, "y": y, "width": 300, "height": 200}}],
-           "singleVisual": {"visualType": vtype, "projections": proj,
+           "singleVisual": {"visualType": vtype, "projections": proj, "objects": objects,
                             "prototypeQuery": {"Version": 2, "Select": selects,
                                                "From": [{"Name": t.lower(), "Entity": t, "Type": 0} for t in TABLES]}}}
     return {"x": 10, "y": y, "z": i, "width": 300, "height": 200, "config": json.dumps(cfg), "filters": "[]"}
@@ -68,16 +76,20 @@ def _visual(i, vtype, items, y=0):
 
 def layout() -> dict:
     vals = [("Values", "Product", "Category", "Column")] + \
-        [("Values", "Sales", m, "Measure") for m in ("Cat Label", "Big", "Pick")]
-    vcs = [_visual(1, "tableEx", vals), _visual(2, "slicer", [("Values", "Limit", "Value", "Column")], 220),
-           _visual(3, "slicer", [("Values", "Metric", "Name", "Column")], 440)]
+        [("Values", "Sales", m, "Measure") for m in ("Cat Label", "Big", "Pick", "Big Twice", "Over Label")]
+    vcs = [_visual(1, "tableEx", vals), _visual(2, "slicer", [("Values", "Limit", "Value", "Column")], 220, True),
+           _visual(3, "slicer", [("Values", "Metric", "Name", "Column")], 440),
+           _visual(4, "slicer", [("Values", "Limit", "Label", "Column")], 660)]
+    run_tab = [_visual(1, "lineChart", [("Category", "Sales", "Date", "Column"), ("Y", "Sales", "Run Big", "Measure")]),
+               _visual(2, "slicer", [("Values", "Limit", "Value", "Column")], 220, True),
+               _visual(3, "slicer", [("Values", "Sales", "Region", "Column")], 440)]
     months = [_visual(1, "clusteredColumnChart", [("Category", "Sales", "Date", "Month"),
                                                   ("Y", "Sales", "Month Label", "Measure"),
                                                   ("Y", "Sales", "Scoped", "Measure")]),
               _visual(2, "slicer", [("Values", "Tags", "Tag", "Column")], 220)]
     return {"sections": [{"name": f"s{i}", "displayName": n, "ordinal": i, "width": 1280, "height": 720,
                           "filters": "[]", "config": "{}", "visualContainers": v}
-                         for i, (n, v) in enumerate((("Main", vcs), ("Months", months)))],
+                         for i, (n, v) in enumerate((("Main", vcs), ("Months", months), ("Run", run_tab)))],
             "config": "{}", "filters": "[]"}
 
 
@@ -89,7 +101,8 @@ def plan(tmp_path_factory):
         z.writestr("DataModelSchema", json.dumps(tmsl()).encode("utf-16-le"))
         z.writestr("Report/Layout", json.dumps(layout()).encode("utf-16-le"))
         z.writestr("Version", "1.28".encode("utf-16-le"))
-    return run(path, tmp / "out", Options(incorta=True, incorta_check=False)).data["incorta"]
+    res = run(path, tmp / "out", Options(incorta=True, incorta_check=False))
+    return {**res.data["incorta"], "_workbook": str(res.workbook)}
 
 
 def rows(plan) -> dict:
@@ -107,18 +120,64 @@ def test_each_case_is_an_insight_formula(plan):
 def test_formulas_read_the_row_value_or_the_presentation_variable(plan):
     r = rows(plan)
     assert r["Cat Label"]["formula"] == 'if(distinct(SELECTOR.Product.Category) = 1, max(SELECTOR.Product.Category), "All")'
-    assert "> <PV_REF:pv_limit_value>, 1, 0)" in r["Big"]["formula"] and "Limit.Value" not in r["Big"]["formula"]
-    assert r["Pick"]["formula_expanded"].startswith('case(<PV_REF:pv_metric_name> = "Amount", sum(SELECTOR.Sales.Amount), '
-                                                    '<PV_REF:pv_metric_name> = "Rows", ')
+    assert "> $pv_limit_value, 1, 0)" in r["Big"]["formula"] and "Limit.Value" not in r["Big"]["formula"]
+    assert r["Pick"]["formula_expanded"].startswith('case($pv_metric_name = "Amount", sum(SELECTOR.Sales.Amount), '
+                                                    '$pv_metric_name = "Rows", ')
 
 
-def test_presentation_variables_and_their_manual_check(plan):
+def test_presentation_variables_are_typed_with_values_and_default(plan):
+    """1. $<name> syntax, no syntax Manual Check; 3. typed from the column, the column's values, the default."""
     pvs = {p["name"]: p for p in plan["presentation_variables"]}
-    assert sorted(pvs) == ["pv_limit_value", "pv_metric_name"]
-    assert (pvs["pv_limit_value"]["bound_to"], pvs["pv_limit_value"]["default"]) == ("Limit[Value]", "100")
-    assert (pvs["pv_metric_name"]["kind"], pvs["pv_metric_name"]["default"]) == ("parameter switch", "blank")
-    mc = [c for c in plan["manual_checks"] if "presentation variable syntax" in c["issue"]]
-    assert len(mc) == 1 and mc[0]["risk"] == "High" and mc[0]["impact"] == "Big, Pick"
+    assert sorted(pvs) == ["pv_limit_label", "pv_limit_value", "pv_metric_name"]
+    v = pvs["pv_limit_value"]
+    assert (v["bound_to"], v["type"], v["default"], v["reference"]) == ("Limit[Value]", "long", "100, 1", "$pv_limit_value")
+    assert v["values"] == "the distinct values of SELECTOR.Limit.Value"
+    assert (pvs["pv_metric_name"]["kind"], pvs["pv_metric_name"]["type"], pvs["pv_metric_name"]["default"]) == \
+        ("parameter switch", "string", "blank")
+    assert not [c for c in plan["manual_checks"] if "syntax" in c["issue"]]
+
+
+def test_the_dashboard_filter_is_written_with_the_variable(plan):
+    """3. One selection drives both: the slicer's dashboard filter is `column = $<name>`; 4. single value, noted where
+    Power BI's slicer allowed several."""
+    f = {(x["tab"], x["pbi_field"]): x for x in plan["dashboard_filters"]}
+    lim, metric = f[("Main", "Limit[Value]")], f[("Main", "Metric[Name]")]
+    assert lim["pv"] == "pv_limit_value" and lim["condition"].endswith(" = $pv_limit_value")
+    assert "presentation variable, single value" in lim["type"]
+    assert not [n for n in lim["notes"] if "allows several values" in n]          # saved as single-select
+    assert [n for n in metric["notes"] if "allows several values" in n]            # Power BI allowed several
+    assert any("allows several values" in n for n in {p["name"]: p for p in plan["presentation_variables"]}
+               ["pv_metric_name"]["notes"])
+    main = next(i for i in plan["insights"] if i["tab"] == "Main" and "Big" in i["measures"])
+    assert any("$pv_limit_value" in n and "one selection drives both" in n for n in main["notes"])
+
+
+def test_a_measure_reading_a_variable_stays_out_of_the_business_view(plan):
+    """2. Insight formula pills only: Big would be a business-view formula (Big Twice uses it), it stays per insight."""
+    r = rows(plan)
+    for n in ("Big", "Big Twice", "Pick", "Over Label"):
+        assert r[n]["per_insight"] and r[n]["placement"].startswith("Insight formula"), n
+    assert not [b for b in plan["business_schema"] if b["label"] in ("Big", "Big Twice", "Pick", "Over Label")]
+    main = next(i for i in plan["insights"] if i["tab"] == "Main" and "Big" in i["measures"])
+    got = {f["measure"]: f["formula"] for f in main["formulas"]}
+    assert "$pv_limit_value" in got["Big"] and "$pv_limit_value" in got["Big Twice"]
+
+
+def test_one_typed_variable_converted_in_the_formula(plan):
+    """6. Limit[Label] is text (the filter's type); the formula compares it with a number: long($pv_limit_label)."""
+    r = rows(plan)
+    assert "> long($pv_limit_label), 1, 0)" in r["Over Label"]["formula"]
+    assert {p["name"]: p for p in plan["presentation_variables"]}["pv_limit_label"]["type"] == "string"
+    assert any("long()" in n and "keeps its column's type" in n for n in r["Over Label"]["notes"])
+
+
+def test_a_variable_inside_a_result_set_is_a_manual_check(plan):
+    """5. Presentation variables in result sets are not covered by the docs: a High check per insight."""
+    rs = [c for c in plan["manual_checks"] if c["cause"].startswith("presentation variables in result sets")]
+    run_ins = [i for i in plan["insights"] if i["tab"] == "Run" and "Run Big" in i["measures"]]
+    assert run_ins and run_ins[0].get("result_set_spec"), "ignoring the Region slicer is a result set"
+    assert len(rs) == 1 and rs[0]["risk"] == "High" and rs[0]["insights"] == [run_ins[0]["id"]]
+    assert rs[0]["measures"] == ["Run Big"]
 
 
 def test_date_level_isinscope_and_many_to_many(plan):
@@ -133,3 +192,13 @@ def test_date_level_isinscope_and_many_to_many(plan):
     assert len(mc) == 1 and mc[0]["risk"] == "High" and mc[0]["object"] == "Tags[Tag]"
     assert "Product[Category] - Tags[Category]" in mc[0]["issue"] and "Total" in mc[0]["impact"]
     assert r["Total"]["home"] == "insight_formula"
+
+
+def test_the_workbook_specs_the_filters_and_variables(plan):
+    """3. Spec'd in the workbook: the dashboard filter's condition and the variable's type, values and default."""
+    import openpyxl
+    wb = openpyxl.load_workbook(plan["_workbook"])
+    flt = [[c.value for c in r] for r in wb["Incorta Dashboard Filters"].iter_rows(min_row=2)]
+    assert any(r[5] and r[5].endswith(" = $pv_limit_value") and r[6] == "pv_limit_value" for r in flt)
+    pv = {r[0].value: [c.value for c in r] for r in wb["Presentation Variables"].iter_rows(min_row=2)}
+    assert pv["pv_limit_value"][1:4] == ["$pv_limit_value", "long", "Limit[Value]"]

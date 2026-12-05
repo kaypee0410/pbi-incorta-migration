@@ -106,12 +106,25 @@ not_in_docs:
 # ref_syntax ({name} = the variable's name) replaces it once confirmed. While ref_syntax is null the placeholder stays
 # in the formula and the build plan carries a Manual Check (confirm the syntax, then replace it).
 presentation_variables:
-  ref_syntax: null
-  confirmed: false
-  placeholder: "<PV_REF:{name}>"
-  note: "to be confirmed on the target Incorta version"
+  ref_syntax: "${name}"
+  layers: [insight_formula, insight_filter, dashboard_filter]
+  not_in: ["physical schema formula column", "MV formula column", "Analyzer view / table", "prompt default",
+           "business view (only through a documented workaround: not used)"]
+  multi_select: false
+  result_sets: false
+  note: "A measure that reads a variable lives in the insights' formula pills; the dashboard filter on the column is written value = ${name}, so one selection drives both. Single value (the docs do not cover multi-select); result sets not covered by the docs."
+  sources: [incorta-presentation-variable, incorta-derived-variable, incorta-global-variable]
 
 sources:
+  incorta-presentation-variable:
+    url: "https://docs.incorta.com/latest/concepts-presentation-variable/"
+    confirms: "Presentation variables: a value the dashboard user selects, read by insight formulas and filters."
+  incorta-derived-variable:
+    url: "https://docs.incorta.com/latest/concepts-derived-variable"
+    confirms: "A formula reads a variable by its name with a $ prefix (example $pv1)."
+  incorta-global-variable:
+    url: "https://docs.incorta.com/6.0/concepts-global-variable"
+    confirms: "Variables are referenced with the $ syntax ($<name>)."
   incorta-formula-column:
     url: "https://docs.incorta.com/latest/concepts-physical-schema-table-formula-column"
     confirms: "No aggregation in a physical schema formula column: aggregate in an Analyzer table or an MV."

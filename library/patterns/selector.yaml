@@ -36,23 +36,35 @@ patterns:
     needs_check: true
     implementations:
       - layer: insight
-        incorta: "<PV_REF:name> in the formula (incorta_capabilities.yaml presentation_variables)"
+        incorta: "$<name> in the insight formula; the dashboard filter on c is written c = $<name> (one selection drives both)"
         sql_template: null
         result_set: null
     checks:
       pv: "presentation variable {name} bound to the dashboard filter on {column} (default {default}): Power BI gives {default} when several values are selected; {syntax}"
+      result_set: "{manual} presentation variables in result sets are not covered by the Incorta docs; test it: {measures} in the result set of {insight}"
     texts:
       detail: "{columns} filtered on the tab (or a disconnected table with no filter: the default): presentation variable"
       name: "pv_{column}"
       kind: "filter value"
-      syntax_unconfirmed: "confirm the presentation variable syntax (incorta_capabilities.yaml presentation_variables.ref_syntax), then replace {placeholder}"
       syntax_confirmed: "written as {ref}"
       default_blank: "blank"
-      manual_check: "{manual} presentation variable syntax: the formulas write {placeholder}; set presentation_variables.ref_syntax in library/incorta_capabilities.yaml once confirmed on the target Incorta version"
+      placement: "Insight formula in {insights} (reads presentation variable {pvs}: insight formulas and filters only, never the business view)"
+      placement_readers: "Insight formula in each insight that shows it (reads presentation variable {pvs}: insight formulas and filters only, never the business view)"
+      filter_type: "Dashboard filter: {field} = {ref} (presentation variable, single value)"
+      filter_condition: "{field} = {ref}"
+      filter_note: "one selection drives both: this filter is {field} = {ref} and the formulas read {ref}"
+      single_note: "Power BI's slicer on {column} ({visual}) allows several values; the presentation variable keeps one (the Incorta docs cover single values only)"
+      range_note: "Power BI's slicer on {column} ({visual}) is a range ({mode}); the presentation variable keeps one value"
+      values: "the distinct values of {source}"
+      convert_note: "presentation variable {pvs} keeps its column's type ({types}, the filter's); the formula converts it where it uses it as another type ({functions})"
+      result_set_cause: "presentation variables in result sets are not covered by the Incorta docs; test it"
+      result_set_action: "test the result set with the variable set to a value and to its default; if Incorta does not apply it there, move the measure out of the result set"
+      result_set_impact: "the result set may ignore the selected value"
     known_differences:
-      - "Several selected values: Power BI's SELECTEDVALUE gives the alternate; a single-value presentation variable keeps one value (check)."
-    sources: [practice]
-    verified: {tests: [tests/test_incorta_homes.py]}
+      - "Several selected values: Power BI's SELECTEDVALUE gives the alternate; a single-value presentation variable keeps one value (the docs cover single values only)."
+      - "Result sets: the docs do not say whether a presentation variable applies inside a result set (Manual Check)."
+    sources: [incorta-presentation-variable, incorta-derived-variable, incorta-global-variable]
+    verified: {tests: [tests/test_incorta_homes.py, tests/test_selector_cases.py]}
 
   - id: selector_switch_pv
     order: 257
@@ -61,13 +73,13 @@ patterns:
       description: "SWITCH / IF on SELECTEDVALUE(P[c]) choosing between measures, P a disconnected parameter table filtered on the tab"
       detector: {kind: shape, name: selector_switch_pv}
       applies_to: [measure]
-    context: ["P has no relationship; the presentation variable lists P[c]'s values; the formula is case(<PV_REF:name> = v1, m1, <PV_REF:name> = v2, m2, ..., else)"]
+    context: ["P has no relationship; the presentation variable lists P[c]'s values; the formula is case($<name> = v1, m1, $<name> = v2, m2, ..., else)"]
     home: insight_formula
     reason: "a parameter table switching measures is a presentation variable with a list of values"
     needs_check: true
     implementations:
       - layer: insight
-        incorta: "case(<PV_REF:name> = v1, m1, <PV_REF:name> = v2, m2, ..., else)"
+        incorta: "case($<name> = v1, m1, $<name> = v2, m2, ..., else)"
         sql_template: null
         result_set: null
     checks:
@@ -76,7 +88,7 @@ patterns:
       detail: "{columns} switches measures: presentation variable with a list"
       kind: "parameter switch"
     known_differences: []
-    sources: [practice]
+    sources: [incorta-presentation-variable, incorta-derived-variable]
     verified: {tests: [tests/test_incorta_homes.py]}
 
   - id: selector_in_scope

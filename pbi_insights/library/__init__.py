@@ -86,6 +86,9 @@ class Library:
         homes = set(self.home_order) | {self.todo_home}
         groups = {g for f in self.functions.values() for g in f.get("groups") or []}
         sources = set(self.capabilities.get("sources") or {})
+        for s in (self.capabilities.get("presentation_variables") or {}).get("sources") or []:
+            if s not in sources:
+                raise LibraryError(f"presentation_variables: source {s!r} not in incorta_capabilities.yaml sources")
         orders = {}
         for pid, p in self.patterns.items():
             if p.get("home") and p["home"] not in homes:
@@ -152,15 +155,14 @@ class Library:
         return next(h["id"] for h in self.capabilities["homes"] if h.get("decide"))
 
     def pv_ref(self, name: str) -> str:
-        """How a formula reads presentation variable `name`: the confirmed syntax, else the placeholder."""
-        pv = self.capabilities.get("presentation_variables") or {}
-        syntax = pv.get("ref_syntax") if pv.get("confirmed") and pv.get("ref_syntax") else None
-        return (syntax or pv.get("placeholder") or "<PV_REF:{name}>").format(name=name)
+        """How a formula or a filter reads presentation variable `name` (incorta_capabilities.yaml
+        presentation_variables.ref_syntax, from the Incorta docs: $<name>)."""
+        return self.capabilities["presentation_variables"]["ref_syntax"].format(name=name)
 
     @property
-    def pv_confirmed(self) -> bool:
-        pv = self.capabilities.get("presentation_variables") or {}
-        return bool(pv.get("confirmed") and pv.get("ref_syntax"))
+    def pv(self) -> dict:
+        """Where presentation variables may be read (layers), multi-select and result-set support, and sources."""
+        return self.capabilities["presentation_variables"]
 
     @property
     def tab_classes(self) -> tuple:

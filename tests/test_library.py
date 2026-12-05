@@ -145,9 +145,11 @@ def test_reasons_report_counts_own_blocked_and_reads():
 
 
 def test_presentation_variable_reference_is_one_setting(monkeypatch):
-    """Formulas write the placeholder until incorta_capabilities.yaml presentation_variables is confirmed."""
+    """$<name> (the Incorta docs, recorded as sources); single value; result sets not covered."""
     L = lib()
-    assert L.pv_ref("pv_x") == "<PV_REF:pv_x>" and not L.pv_confirmed
-    monkeypatch.setitem(L.capabilities, "presentation_variables",
-                        {"ref_syntax": "SYNTAX({name})", "confirmed": True, "placeholder": "<PV_REF:{name}>"})
-    assert L.pv_ref("pv_x") == "SYNTAX(pv_x)" and L.pv_confirmed
+    assert L.pv_ref("pv_x") == "$pv_x" and not L.pv["multi_select"] and not L.pv["result_sets"]
+    assert set(L.pv["layers"]) == {"insight_formula", "insight_filter", "dashboard_filter"}
+    assert {"incorta-presentation-variable", "incorta-derived-variable", "incorta-global-variable"} <= \
+        set(L.capabilities["sources"]) and L.pv["sources"]
+    monkeypatch.setitem(L.capabilities["presentation_variables"], "ref_syntax", "SYNTAX({name})")
+    assert L.pv_ref("pv_x") == "SYNTAX(pv_x)"
