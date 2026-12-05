@@ -1,31 +1,61 @@
 family: mv_only
 description: "Logic an insight cannot express: the measure's home is a materialized view."
 patterns:
-  - id: many_to_many
-    order: 220
-    title: "Filter crossing a many-to-many relationship"
+  - id: mv_read
+    title: "Reads an mv measure from its MV"
     dax_shape:
-      description: "A grouping column or filter of a visual that uses the measure comes from the far side of a many-to-many relationship of the aggregated table, and is not that relationship's key"
-      detector: {kind: shape, name: many_to_many}
+      description: "A measure uses (directly or through other measures) a measure whose home is mv, or a calculated column built in an MV"
+      detector: {kind: engine, name: "HomeEngine.measure_home (reads)"}
       applies_to: [measure]
     context:
-      - "the visuals that use the measure (its usage: grouping columns, slicers, page / report / visual filters), dependencies included"
-      - "the far side filters the aggregated table only through the relationship (a one-direction relationship filters from its 'to' table only)"
-      - "no crossing column: the measure keeps the home its own DAX gives"
-      - "only the relationship's key crosses: bridge_mv, the measure keeps its home"
-    home: mv
-    reason: "a filter crosses a many-to-many relationship on a column the aggregated table does not have: resolve it in an MV"
-    needs_check: false
+      - "the measure keeps its own home; <Y>_MV keeps the grouping and filter columns of every visual that uses Y (or a measure on it)"
+      - "the MV stores Y as additive parts, so a measure that sums or divides over it stays right with several or no values selected"
     implementations:
       - layer: mv
-        incorta: "MV at the grain of the aggregated table and the crossing columns"
+        incorta: "<Y>_MV: grain = the columns the visuals group and filter by; parts by Y's shape (ratio _num / _den, average _sum / _cnt, distinct count: the counted key + _has, SUM / COUNT the value, MIN / MAX the value)"
         sql_template: null
         result_set: null
     texts:
-      detail: "a filter on {columns} crosses the many-to-many {from_table} - {to_table}; {fact} has no such column, so no flag can carry it"
-    known_differences:
-      - "A static 0/1 flag cannot carry a slicer value from a column the aggregated table does not have: only a crossing on the relationship key is exact without an MV (bridge_mv)."
-    sources: [incorta-base-table]
+      mv: "{measure}_MV"
+      placement: "Insight formula on {mv} (additive parts)"
+      table_mv: "{table}_MV"
+      reason: "reads {ref} from {mv}"
+      reason_column: "reads {ref} from {mv} (the calculated column is built in the MV)"
+      kind: "Measure MV (additive parts)"
+      rule: "mv_read: the MV of an mv measure"
+      mv_reason: "{measure} has home mv ({why}); {readers} read it from this MV"
+      grain_none: "no visual uses it yet"
+      grain_column: "{column}"
+      sql: "-- {name}: the MV of {measure} (home mv), designed by hand\n-- grain: {grain}\n-- columns: {columns}\n-- {measure}: {dax}"
+      note_parts: "stores {measure} as additive parts ({parts}): readers combine them with sum() / min() / max() / distinct(), so several or no selected values of the grain columns stay right"
+      note_finished: "{measure} has no additive form ({why}): the MV stores its finished value per row of the grain; the dashboard filters on {columns} must be single-select"
+      finished_check: "{manual} {mv} stores the finished value of {measure} (no additive form): the dashboard filters on {columns} must be single-select, or the readers ({readers}) add up values that do not add"
+      why_shape: "the outer expression is not a sum, count, ratio, average, distinct count, MIN or MAX"
+      formula_finished: "max({object}.{column})"
+      formula_ratio: "if(sum({object}.{den}) != 0, sum({object}.{num}) / sum({object}.{den}), null)"
+      note_reader: "reads {ref} from {mv}: {formula}"
+      note_reader_context: "reads {ref} from {mv} under its own filter or iterator: write its formula on the MV parts ({parts}) by hand"
+    known_differences: []
+    sources: [project-spec]
+    verified: {tests: [tests/test_mv_read.py]}
+
+  - id: mv_rows
+    title: "Needs rows an MV does not keep"
+    dax_shape:
+      description: "The measure evaluates an mv measure (or one that reads it) inside a filter, iterator or time intelligence on a column that measure's MV does not keep"
+      detector: {kind: engine, name: "HomeEngine.mv_rows"}
+      applies_to: [measure]
+    context: ["filter removal (ALL / REMOVEFILTERS / ALLSELECTED / ALLEXCEPT) needs no extra rows: the parts add up"]
+    implementations:
+      - layer: mv
+        incorta: "MV (its own logic needs the rows)"
+        sql_template: null
+        result_set: null
+    texts:
+      reason: "evaluates {ref} over {columns}, which {mv} does not keep: an MV with those rows"
+      all_rows: "every row of {table}"
+    known_differences: []
+    sources: [project-spec]
     verified: {tests: [tests/test_incorta_homes.py]}
 
   - id: bridge_mv

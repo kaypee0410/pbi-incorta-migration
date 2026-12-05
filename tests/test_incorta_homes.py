@@ -1,6 +1,7 @@
 """Incorta homes (pbi_insights.analyze.incorta_homes): one small test per rule, on a model built here as a dict.
 
-Model: Sales -> Product -> PGroup, Sales -> Calendar, Budget -> Product, Tags <-> Segment (many-to-many),
+Model: Sales -> Product -> PGroup, Sales -> Calendar, Budget -> Product, Tags <-> Segment (many-to-many), TagHits ->
+Tags (so Segment reaches TagHits through a dimension and the many-to-many),
 Contract (no relationship), CalcT (DAX calculated table), Param (field parameter). Scope pattern: Forecast (SKU,
 Region, Month) and Shipments (SKU, Region, Month), no relationship between them; Shipments -> Geo on Region; Period
 (Month) has no relationship.
@@ -24,6 +25,7 @@ TABLES = {
     "Budget": [("ProductID", "int64"), ("Target", "double")],
     "Tags": [("SegmentID", "int64"), ("Tag", "string")],
     "Segment": [("SegmentID", "int64"), ("Name", "string")],
+    "TagHits": [("Tag", "string"), ("Hits", "double")],
     "Contract": [("ID", "int64"), ("Start", "dateTime"), ("End", "dateTime"), ("Value", "double")],
     "Forecast": [("SKU", "string"), ("Region", "string"), ("Month", "string"), ("Qty", "double")],
     "Shipments": [("SKU", "string"), ("Region", "string"), ("Month", "string"), ("Qty", "double"), ("Value", "double")],
@@ -58,7 +60,8 @@ def tmsl(measures: dict, extra_tables=()) -> dict:
         rel("Sales", "ShipKey", "Calendar", "DateKey", isActive=False),
         rel("Product", "GroupID", "PGroup", "GroupID"), rel("Budget", "ProductID", "Product", "ProductID"),
         rel("Shipments", "Region", "Geo", "Region"),
-        rel("Tags", "SegmentID", "Segment", "SegmentID", fromCardinality="many", toCardinality="many")]}}
+        rel("Tags", "SegmentID", "Segment", "SegmentID", fromCardinality="many", toCardinality="many"),
+        rel("TagHits", "Tag", "Tags", "Tag")]}}
 
 
 def engine(measures: dict, settings=None, sources=None) -> HomeEngine:
@@ -299,9 +302,13 @@ def test_measure_takes_latest_home_of_inputs():
                 "Undecided": "[Mix] + SELECTEDVALUE(Product[Category])", "Above": "[Undecided] * 2"})
     mix = e.measure_home("Mix")
     assert (mix.home, mix.rule, mix.inherited_from) == ("time_series", "inherits", "LY")
-    col = e.measure_home("OnColumn")
-    assert (col.home, col.inherited_from) == ("mv", "Sales[Product Total]")
-    assert e.measure_home("Undecided").home == "todo" and e.measure_home("Above").home == "todo"   # todo wins
+    col = e.measure_home("OnColumn")                # a calculated column built in an MV: read from it
+    assert (col.home, col.inherited_from) == ("insight_formula", "")
+    assert [(r["ref"], r["mv"]) for r in col.reads] == [("Sales[Product Total]", "SALES_MV")]
+    assert [p["type"] for p in col.prereqs] == ["mv_read"]
+    assert e.measure_home("Undecided").home == "todo"                   # its own todo
+    above = e.measure_home("Above")                 # keeps its own home, waits for [Undecided]
+    assert (above.home, above.blocked_by) == ("insight_formula", ["Undecided"])
     assert later("mv", "todo") == "todo" and later("rank", "lookup") == "rank"
     assert HOME_ORDER.index("lookup") < HOME_ORDER.index("level_based") < HOME_ORDER.index("time_series")
 
@@ -346,9 +353,8 @@ def test_settings_from_env():
 def test_every_rule_is_tested():
     tested = {c[1] for c in MEASURE_CASES} | {"parameter_table", "calc_column_row", "calc_column_agg",
                                               "ignore_filter",       # tab context: tests/test_ignore_filter.py
-                                              "many_to_many",        # usage: test_many_to_many_only_when_...
                                               "selector_row_value", "selector_filter_pv",
-                                              "selector_switch_pv"}  # usage: test_selector_cases
+                                              "selector_switch_pv", "selector_in_scope"}  # usage: test_selector_cases
     assert {r.id for r in RULES} == tested - {"arithmetic"}           # arithmetic is the default, not a table row
 
 
@@ -360,34 +366,41 @@ def test_a_calculated_table_keeps_the_measure_home_and_is_a_prerequisite():
     assert "CalcT" in e.calc_tables and "CalcT" in e.calc_table_mv("CalcT") and e.calc_table_mv("Sales") == ""
 
 
-def ctx(grouping=(), filters=()) -> dict:
+def ctx(grouping=(), filters=(), levels=(), visual="T-01") -> dict:
     """One visual's usage context (analyze/tabs.py TabAnalyzer.usage)."""
-    return {"tab": "T", "visual": "T-01", "grouping": frozenset(grouping), "filters": frozenset(filters)}
+    return {"tab": "T", "visual": visual, "grouping": frozenset(grouping), "filters": frozenset(filters),
+            "levels": frozenset(levels)}
 
 
-@pytest.mark.parametrize("usage, home, rule, bridge", [
-    ([], "insight_formula", "aggregate", False),                                       # on no tab
-    ([ctx(grouping=[("Tags", "Tag")])], "insight_formula", "aggregate", False),        # the near side: no crossing
-    ([ctx(filters=[("Segment", "SegmentID")])], "insight_formula", "aggregate", True),  # only the key crosses
-    ([ctx(grouping=[("Segment", "Name")])], "mv", "many_to_many", False),              # another far column
-    ([ctx(), ctx(filters=[("Segment", "Name")])], "mv", "many_to_many", False),        # on one visual is enough
+@pytest.mark.parametrize("dax", ["COUNTROWS(Tags)", "SUM(TagHits[Hits])"])      # directly / through a dimension
+@pytest.mark.parametrize("usage, prereq", [
+    ([], None),                                                    # on no tab
+    ([ctx(grouping=[("Tags", "Tag")])], None),                     # the near side: no crossing
+    ([ctx(filters=[("Segment", "SegmentID")])], "bridge_mv"),      # only the key crosses: exact
+    ([ctx(grouping=[("Segment", "Name")])], "m2m_slicer"),         # another far column
+    ([ctx(), ctx(filters=[("Segment", "Name")])], "m2m_slicer"),   # on one visual is enough
 ])
-def test_many_to_many_only_when_a_filter_crosses_it(usage, home, rule, bridge):
-    """Tags[SegmentID] *-* Segment[SegmentID], one direction (Segment filters Tags)."""
-    e = engine({"Tag Rows": "COUNTROWS(Tags)", "Twice": "[Tag Rows] * 2"})
-    e.usage = {"Tag Rows": usage}
-    h = e.measure_home("Tag Rows")
-    assert (h.home, h.rule) == (home, rule), h.reason
-    assert [p["type"] for p in h.prereqs] == (["bridge_mv"] if bridge else [])
-    assert not h.needs_check
-    assert e.measure_home("Twice").home == home                  # a measure on it follows (inherits)
+def test_many_to_many_crossing_is_a_prerequisite_never_a_home(dax, usage, prereq):
+    """Tags[SegmentID] *-* Segment[SegmentID], one direction (Segment filters Tags); TagHits -> Tags. The measure
+    keeps its home; a non-key crossing is m2m_slicer with a check (no MV is exact), the key crossing bridge_mv."""
+    e = engine({"M": dax, "Twice": "[M] * 2"})
+    e.usage = {"M": usage}
+    h = e.measure_home("M")
+    assert (h.home, h.rule) == ("insight_formula", "aggregate"), h.reason
+    assert [p["type"] for p in h.prereqs] == ([prereq] if prereq else [])
+    assert h.needs_check == (prereq == "m2m_slicer")
+    if prereq == "m2m_slicer":
+        p = h.prereqs[0]
+        assert p["columns"] == [["Segment", "Name"]] and p["relationship"] == "Tags[SegmentID] - Segment[SegmentID]"
+        assert p["kind"] == ("slicer" if len(usage) == 2 else "grouping column")
+    assert e.measure_home("Twice").home == "insight_formula"
 
 
 def test_many_to_many_one_direction_does_not_filter_back():
     """Tags does not filter Segment (one direction, Segment is the 'to' table): a Tags column crosses nothing."""
     e = engine({"Segments": "COUNTROWS(Segment)"})
     e.usage = {"Segments": [ctx(grouping=[("Tags", "Tag")])]}
-    assert e.measure_home("Segments").rule != "many_to_many"
+    assert not e.measure_home("Segments").prereqs
 
 
 CAT, MONTH, PARAM = ("Product", "Category"), ("Calendar", "Date"), ("Param", "Param")
@@ -404,7 +417,22 @@ SWITCH = 'SWITCH(SELECTEDVALUE(Param[Param]), "Amount", [Total], "Qty", SUM(Sale
      "selector_filter_pv", "insight_formula"),
     # (iii) a disconnected parameter table switching measures: presentation variable with a list
     (SWITCH, [ctx(filters=[PARAM])], "selector_switch_pv", "insight_formula"),
+    # automatic date levels: the date column + level
+    ("SELECTEDVALUE(Calendar[Date].[Month])", [ctx(grouping=[MONTH], levels=[MONTH + ("Month",)])],
+     "selector_row_value", "insight_formula"),
+    ("SELECTEDVALUE(Calendar[Date].[Year])", [ctx(grouping=[MONTH])], "selector_row_value", "insight_formula"),
+    ("CALCULATE([Total], Calendar[Date] <= SELECTEDVALUE(Calendar[Date].[Year]))", [ctx(filters=[MONTH])],
+     "selector_filter_pv", "insight_formula"),
+    # a disconnected table with no filter on the visual: the variable's default
+    ("IF([Total] > SELECTEDVALUE(Contract[Value], 10), 1, 0)", [ctx(), ctx(filters=[("Contract", "Value")])],
+     "selector_filter_pv", "insight_formula"),
+    # ISINSCOPE: known per visual
+    ("IF(ISINSCOPE(Product[Category]), [Total], 0)", [ctx(grouping=[CAT]), ctx()], "selector_in_scope",
+     "insight_formula"),
     # what stays a decision
+    ("SELECTEDVALUE(Calendar[Date].[Month])", [ctx(grouping=[MONTH], levels=[MONTH + ("Year",)])], "selector",
+     "todo"),                                                                    # grouped by year: several months
+    ("SELECTEDVALUE(Calendar[Date])", [ctx(grouping=[MONTH], levels=[MONTH + ("Month",)])], "selector", "todo"),
     ('SELECTEDVALUE(Product[Category], "All")', [], "selector", "todo"),                       # on no tab
     ('SELECTEDVALUE(Product[Category], "All")', [ctx(grouping=[CAT]), ctx()], "selector", "todo"),  # one visual: no
     ('IF(ISFILTERED(Product[Category]), 1, 0)', [ctx(filters=[CAT])], "selector", "todo"),
@@ -417,7 +445,11 @@ def test_selector_cases(dax, usage, rule, home):
     assert rule in [m.rule.id for m in h.matches] and h.home == home, (h.rule, h.reason)
     if rule != "selector":
         assert "selector" not in [m.rule.id for m in h.matches] and "parameter_table" not in [m.rule.id for m in h.matches]
-    assert e.measure_home("On M").home == home                 # inherited measures follow
+    on = e.measure_home("On M")                                 # a measure on it: its own home
+    if home == "todo":
+        assert (on.home, on.blocked_by) == ("insight_formula", ["M"])
+    else:
+        assert on.home == home and not on.blocked_by
 
 
 def test_presentation_variables_are_registered_with_their_default():
@@ -427,3 +459,36 @@ def test_presentation_variables_are_registered_with_their_default():
     assert hm.needs_check and "pv_calendar_date" in hm.checks[0] and "<PV_REF:pv_calendar_date>" in hm.checks[0]
     assert e.pvs[MONTH]["measures"] == ["M"] and e.pvs[MONTH]["defaults"] == ["DATE(2025, 1, 31)"]
     assert e.pvs[PARAM]["kinds"] == ["parameter switch"] and e.pvs[PARAM]["defaults"] == ["blank"]
+
+
+def test_isinscope_total_rows_are_a_check():
+    e = engine({**BASE, "M": "IF(ISINSCOPE(Product[Category]), [Total], 0)"})
+    e.usage = {"M": [ctx(grouping=[CAT], visual="T-02"), ctx(visual="T-03")]}
+    h = e.measure_home("M")
+    assert "selector_in_scope" in [m.rule.id for m in h.matches] and h.home == "insight_formula" and h.needs_check
+    assert "T-02" in h.checks[0] and "T-03" not in h.checks[0]
+
+
+MV_BASE = {**BASE, "Sets": "COUNTROWS(EXCEPT(VALUES(Sales[ProductID]), VALUES(Budget[ProductID])))"}
+
+
+@pytest.mark.parametrize("dax, usage, home", [
+    ("[Sets] * 2", [], "insight_formula"),                                             # a plain read
+    ("DIVIDE([Sets], [Total])", [], "insight_formula"),
+    ("CALCULATE([Sets], ALL(Product))", [], "level_based"),                             # removal: the parts add up
+    ('CALCULATE([Sets], Product[Category] = "A")', [ctx(grouping=[CAT])], "insight_formula"),   # a kept column
+    ('CALCULATE([Sets], Product[Category] = "A")', [ctx()], "mv"),                     # not kept: needs its rows
+    ("SUMX(VALUES(Product[Category]), [Sets])", [ctx(filters=[CAT])], "result_set"),   # its own home
+    ("SUMX(Product, [Sets])", [ctx(grouping=[CAT])], "mv"),                           # every row of Product
+    ("[Twice Sets] + 1", [], "insight_formula"),                                       # through another measure
+])
+def test_a_measure_reads_an_mv_measure_from_its_mv(dax, usage, home):
+    e = engine({**MV_BASE, "Twice Sets": "[Sets] * 2", "X": dax})
+    assert e.measure_home("Sets").home == "mv"
+    e.usage = {"Sets": usage, "Twice Sets": usage, "X": usage}
+    h = e.measure_home("X")
+    assert h.home == home, h.reason
+    assert [(r["ref"], r["mv"]) for r in h.reads] == [("Sets", "SETS_MV")]
+    assert "mv_read" in [p["type"] for p in h.prereqs] and not h.inherited_from
+    if home == "mv":
+        assert h.rule == "mv_rows" and "SETS_MV" in h.reason

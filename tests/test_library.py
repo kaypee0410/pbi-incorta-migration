@@ -125,23 +125,23 @@ def test_unquoted_boolean_function_name_is_refused(tmp_path):
         Library(root)
 
 
-def test_reasons_report_groups_inherited_homes_under_their_source():
+def test_reasons_report_counts_own_blocked_and_reads():
+    """Own todo / mv by reason; the measures blocked by them and the ones reading them from their MV counted apart."""
     from pbi_insights.library.hits import reasons_markdown, reasons_report
-    tab = {"measures": [
-        {"kind": "measure", "name": "Pick", "home": "todo", "rule": "selector", "inherited_from": "",
-         "dax": "IF(HASONEVALUE(Store[Region]), SELECTEDVALUE(Store[Region]), \"All\")"},
-        {"kind": "measure", "name": "Uses Pick", "home": "todo", "rule": "inherits", "inherited_from": "Pick",
-         "dax": "[Pick] & \"!\""},
-        {"kind": "measure", "name": "Uses Uses Pick", "home": "todo", "rule": "inherits",
-         "inherited_from": "Uses Pick", "dax": "[Uses Pick]"},
-        {"kind": "measure", "name": "Total", "home": "insight_formula", "rule": "aggregate", "dax": "SUM(Sales[Amount])"},
-    ]}
-    plan = {"tab_closure": {"tabs": [tab]},
-            "measures": [{"measure": m["name"], "home": m["home"], "rule": m["rule"]} for m in tab["measures"]]}
-    r = reasons_report({"file": "demo.pbix", "status": "runs", "plan": plan})
-    assert r["rows"] == [{"home": "todo", "rule": "selector", "functions": "HASONEVALUE, SELECTEDVALUE",
-                          "own": 1, "inherited": 2, "measures": 3}]
-    assert "| 1 | todo | selector | HASONEVALUE, SELECTEDVALUE | 1 | 2 | 3 | 1 |" in reasons_markdown([r])
+    pick = "IF(HASONEVALUE(Store[Region]), SELECTEDVALUE(Store[Region]), \"All\")"
+    rows = [{"measure": "Pick", "home": "todo", "rule": "selector", "dax": pick},
+            {"measure": "Uses Pick", "home": "insight_formula", "rule": "arithmetic", "blocked_by": ["Pick"]},
+            {"measure": "Uses Uses Pick", "home": "insight_formula", "rule": "arithmetic", "blocked_by": ["Pick"]},
+            {"measure": "Sets", "home": "mv", "rule": "table_build",
+             "dax": "COUNTROWS(EXCEPT(VALUES(A[k]), VALUES(B[k])))"},
+            {"measure": "Twice Sets", "home": "insight_formula", "rule": "arithmetic", "reads": ["Sets"]},
+            {"measure": "Total", "home": "insight_formula", "rule": "aggregate", "dax": "SUM(Sales[Amount])"}]
+    r = reasons_report({"file": "demo.pbix", "status": "runs", "plan": {"measures": rows}})
+    assert r["rows"] == [
+        {"home": "mv", "rule": "table_build", "functions": "EXCEPT", "own": 1, "blocked": 0, "reads_mv": 1},
+        {"home": "todo", "rule": "selector", "functions": "HASONEVALUE, SELECTEDVALUE", "own": 1, "blocked": 2,
+         "reads_mv": 0}]
+    assert "| 2 | todo | selector | HASONEVALUE, SELECTEDVALUE | 1 | 2 | 0 | 1 |" in reasons_markdown([r])
 
 
 def test_presentation_variable_reference_is_one_setting(monkeypatch):

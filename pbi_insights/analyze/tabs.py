@@ -213,7 +213,12 @@ class TabAnalyzer:
                  not known, [] if known else [T("unclassified", "implicit_reason")],
                  own_home=RULE_BY_ID["aggregate"].home)
         ch = self.engine.column_home(*im["column"]) if im["resolved"] else None
-        if ch and rank_of(ch.home) > rank_of(h.home):
+        if ch:
+            h.reads, h.blocked_by = self.engine._passed([], [ch])
+            h.prereqs = [{"type": "mv_read", "function": "", "tables": [r["mv"]], "columns": [], "text": "",
+                          "measure_read": r["ref"], "reason": T("mv_read", "reason_column", ref=r["ref"], mv=r["mv"])}
+                         for r in h.reads]
+        if ch and ch.home not in ("mv", TODO) and rank_of(ch.home) > rank_of(h.home):
             h.home, h.rule, h.inherited_from = ch.home, "inherits", ch.name
             h.incorta_function = T("inherits", "function", ref=ch.name)
             h.reason = T("inherits", "implicit_reason", column=ch.name, home=ch.home)
@@ -244,9 +249,15 @@ class TabAnalyzer:
                     measures.append(name)
             vfilters.append(filter_entry(f, self.idx))
         groups = [[d.table, d.column] for d in plan.get("dims", []) if getattr(d, "table", None)]
+        levels = []                                 # automatic date levels it groups by: (table, column, level)
+        for f in v.get("fields") or []:
+            res = self.idx.column(f.get("table"), f.get("field")) if f.get("date_level") else None
+            if res and [res[0], res[1], f["date_level"]] not in levels:
+                levels.append([res[0], res[1], f["date_level"]])
         tables = [t for name in measures for t in self.agg_tables(name)] + [t for im in implicit for t in im["agg_tables"]]
         return {"id": v.get("id"), "title": v.get("title") or "", "visual_type": v.get("visual_type"),
-                "grouping": groups, "measures": measures, "implicit_measures": implicit, "filters": vfilters,
+                "grouping": groups, "levels": levels, "measures": measures, "implicit_measures": implicit,
+                "filters": vfilters,
                 "agg_tables": [t for t in dict.fromkeys(tables) if t], "notes": notes}
 
     # ---- paths -------------------------------------------------------------------------------------------
@@ -337,6 +348,7 @@ class TabAnalyzer:
                 own = {tuple(f["field"]) for f in v["filters"] if f["field_kind"] != "Measure" and f["resolved"]}
                 u = {"tab": page.get("name"), "visual": v["id"],
                      "grouping": frozenset(tuple(g) for g in v["grouping"]),
+                     "levels": frozenset(tuple(x) for x in v.get("levels") or ()),
                      "filters": frozenset(set(pc["dash_cols"]) | own)}
                 for n in ordered_closure(v["measures"], self.deps):
                     out.setdefault(n, []).append(u)
@@ -500,19 +512,11 @@ class TabAnalyzer:
             checks.append(T("needs_design", "tab_decide", measures=", ".join(_ref(n) for n in todo_names)))
 
         # MV homes -> why_mv, by origin
-        for m in measures:
-            if m["tab_home"] == "mv" and m["rule"] != "inherits":
-                users = [x["name"] for x in measures if x["tab_home"] == "mv" and x["rule"] == "inherits"
-                         and self._origin(x) == m["name"]]
-                why_mv.append({"rule": m["rule"], "measures": [m["name"]] + users, "reason": m["reason"]})
-        col_origins = {}
-        for m in measures:
-            if m["tab_home"] == "mv" and m["rule"] == "inherits" and self._origin(m).endswith("]"):
-                col_origins.setdefault(self._origin(m), []).append(m["name"])
-        for col, users in col_origins.items():
-            ch = self.engine.column_home(*col[:-1].split("[", 1))
-            why_mv.append({"rule": ch.rule if ch else "calc_column_agg", "measures": users,
-                           "reason": f"{col}: {ch.reason if ch else T('calc_column_agg', 'why_mv_default')}"})
+        for m in measures:                   # an own mv home; the measures that read it from its MV follow it
+            if m["tab_home"] == "mv":
+                readers = [x["name"] for x in measures if any(r["ref"] == m["name"] for r in x.get("reads") or [])]
+                why_mv.append({"rule": m.get("tab_rule", m["rule"]), "measures": [m["name"]] + readers,
+                               "reason": m.get("tab_reason", m["reason"])})
         # result-set reuse
         # (an ignore_filter result set belongs to one visual: it does not count as reuse)
         rs_origins = [m["name"] for m in measures if m["own_home"] == "result_set" and m["rule"] != "inherits"]
@@ -650,13 +654,17 @@ class TabAnalyzer:
                              "why_mv": [{"rule": T("tab_class", "not_analysed_rule"), "measures": [],
                                          "reason": T("tab_class", "not_analysed_reason", error=err)}],
                              "reasons": [T("tab_class", "not_analysed_short", error=err)], "todos": []})
-        homes, checks, prereqs = {}, set(), set()
+        homes, checks, prereqs, blocked, reads = {}, set(), set(), set(), set()
         for t in tabs:
             for m in t["measures"]:
                 h = m.get("tab_home", m["home"])
                 homes[m["name"]] = later(homes[m["name"]], h) if m["name"] in homes else h
                 if m["needs_check"]:
                     checks.add(m["name"])
+                if m.get("blocked_by"):
+                    blocked.add(m["name"])
+                if m.get("reads"):
+                    reads.add(m["name"])
             for p in t["schema_prereqs"]:
                 prereqs.add((p["type"], tuple(p["tables"]), tuple(tuple(c) for c in p["columns"])))
         s = self.settings
@@ -668,8 +676,15 @@ class TabAnalyzer:
                 "counts": {"tabs": len(tabs), **{c: sum(t["class"] == c for t in tabs) for c in CLASSES},
                            "measures": len(homes), "measures_by_home": dict(Counter(homes.values())),
                            "needs_check": len(checks),
+                           "measure_status": measure_status(homes, blocked, reads),
                            "prereqs_by_type": dict(Counter(k[0] for k in sorted(prereqs)))},
                 "tabs": tabs}
+
+
+def measure_status(homes: dict, blocked, reads) -> dict:
+    """Own todo, blocked (uses a todo measure), own mv, reads from an MV: counted separately (they overlap)."""
+    return {"own_todo": sum(h == TODO for h in homes.values()), "blocked": len(set(blocked) & set(homes)),
+            "own_mv": sum(h == "mv" for h in homes.values()), "reads_mv": len(set(reads) & set(homes))}
 
 
 def reasons(tab: dict) -> list[str]:
@@ -695,12 +710,15 @@ def todos(tab: dict) -> list[str]:
     for m in tab["measures"]:
         rule = m.get("tab_rule", m["rule"])
         own = rule != "inherits" and m.get("tab_home", m["home"]) in (TODO, "mv", "result_set")
-        if not own and not m["needs_check"]:
+        blocked = m.get("blocked_by") or []
+        if not own and not m["needs_check"] and not blocked:
             continue
         parts = []
         if own:
             parts.append(T("tab_class", "todo_own", home=m.get("tab_home", m["home"]), rule=rule,
                            reason=m.get("tab_reason", m["reason"])))
+        if blocked:
+            parts.append(T("blocked", "todo_line", refs=", ".join(_ref(b) for b in blocked)))
         parts += m["checks"]
         out.append(f"{_ref(m['name'])} " + "; ".join(dict.fromkeys(parts)))
     return out

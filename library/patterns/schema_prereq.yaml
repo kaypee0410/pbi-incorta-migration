@@ -51,6 +51,33 @@ patterns:
     sources: [project-spec]
     verified: {tests: [tests/test_incorta_tabs.py]}
 
+  - id: m2m_slicer
+    title: "Filter crossing a many-to-many relationship"
+    dax_shape:
+      description: "A grouping column or filter of a visual that uses the measure comes from the far side of a many-to-many relationship of the aggregated table (directly or through a dimension), and is not that relationship's key"
+      detector: {kind: shape, name: "HomeEngine.m2m_crossings (not the key)"}
+      applies_to: [measure]
+    context:
+      - "the visuals that use the measure (its usage: grouping columns, slicers, page / report / visual filters), dependencies included"
+      - "the far side filters the aggregated table only through the relationship (a one-direction relationship filters from its 'to' table only)"
+      - "the measure keeps its home: no MV is exact here (a row per fact row and far value counts a fact row once per selected far value); only the relationship's key crossing is exact (bridge_mv)"
+    implementations:
+      - layer: insight
+        incorta: "(design: bridge, presentation variable, or drop the slicer)"
+        sql_template: null
+        result_set: null
+    texts:
+      reason: "{kind} {column} crosses the many-to-many {relationship} to reach {fact}"
+      kind_filter: "slicer"
+      kind_grouping: "grouping column"
+      relationship: "{from_table}[{from_column}] - {to_table}[{to_column}]"
+      check: "{manual} {kind} {column} crosses many-to-many {relationship}: Incorta can't filter {fact} through it"
+      action: "options: bridge design, presentation variable, or drop the slicer"
+    known_differences:
+      - "A design that dedupes by the fact's row key (sum of max(value) per row key) could be exact for several far values; not confirmed in Incorta, so not generated."
+    sources: [incorta-base-table]
+    verified: {tests: [tests/test_incorta_homes.py, tests/test_selector_cases.py]}
+
   - id: calc_table_mv
     title: "Aggregates a DAX calculated table"
     dax_shape:

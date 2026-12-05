@@ -339,6 +339,8 @@ def sql_gaps(node) -> list[str]:
             why = f"time intelligence ({what}): needs a date-offset join to the date table"
         elif isinstance(n, Rank):
             why = "RANKX: needs a window function over the rows of the visual"
+        elif isinstance(n, Fn) and n.name == "ISINSCOPE":
+            why = "ISINSCOPE: true on the rows of a visual grouped by the column, false elsewhere (known per visual)"
         elif isinstance(n, Total) and not n.independent:
             why = window_total_issue(n) or None
         elif isinstance(n, Agg) and any(windowable_total(x) for p in (n.arg, n.pred) for x in walk(p)):
@@ -372,7 +374,7 @@ def has_agg(node) -> bool:
 def is_boolean(node) -> bool:
     return (isinstance(node, Bin) and node.op in BOOL_OPS) or isinstance(node, (IsNull, InList)) \
         or (isinstance(node, Un) and node.op == "NOT") or (isinstance(node, Lit) and isinstance(node.value, bool)) \
-        or (isinstance(node, Fn) and node.name.startswith("LIKE_"))
+        or (isinstance(node, Fn) and (node.name.startswith("LIKE_") or node.name == "ISINSCOPE"))
 
 
 def and_(a, b):

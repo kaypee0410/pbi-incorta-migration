@@ -23,6 +23,11 @@ library/
   by the tab, `ignore_filter`). `applies_to` says whether it runs on measures, calculated columns or both. A measure's
   home is the latest home among its matching rules and its dependencies (`incorta_capabilities.yaml` `homes`, in
   order); `todo` (the home with `decide: true`) wins over every other home; a tie goes to the lower `order`.
+  A measure keeps its own home: only the insight-level homes of what it uses pass up (its formula expands theirs in
+  the same insight). An `mv` measure it uses is read from `<Y>_MV` (`mv_read` prerequisite; the MV stores Y as
+  additive parts by its shape, so sums and ratios over it stay right with several or no values selected), and it is
+  `mv` itself only when its own DAX evaluates Y over a column that MV does not keep (`mv_rows`). A `todo` measure it
+  uses makes it `Blocked by [Y]` (status), not todo. Counts keep own todo, blocked, own mv and reads-from-MV apart.
 - **Other patterns** (`kind: plan`, `tab`, `engine`) document a decision the planner makes in code (prior-period MV,
   additive parts, stacked fact MV, filter reach, ...): the detector stays in Python, the texts and parameters
   (`dax_shape.detector.params`) come from the library.
@@ -38,11 +43,15 @@ library/
   USERELATIONSHIP schema prerequisites.
 - **Usage.** Some shape detectors read where the measure is used (`ctx["usage"]`, from `TabAnalyzer.usage()`: per
   visual that shows the measure or a measure that depends on it, its grouping columns and its slicer / page / report /
-  visual filter columns). `many_to_many` fires only when such a column crosses a many-to-many relationship to reach
-  the aggregated table (only the relationship's key crossing: `bridge_mv` prerequisite, the home stays). The selector
+  visual filter columns). A column that crosses a many-to-many relationship to reach the aggregated table (directly
+  or through a dimension) is a `m2m_slicer` prerequisite with a High Manual Check (no MV is exact); the
+  relationship's key crossing is `bridge_mv`; the home stays either way. The selector
   cases (`selector.yaml`) resolve SELECTEDVALUE / IF(HASONEVALUE(c), VALUES(c)) by where `c` is used: grouping column
   (`selector_row_value`), slicer / filter column (`selector_filter_pv`) or a disconnected table switching measures
-  (`selector_switch_pv`); `selector` (todo) is what no case resolves. A measure on no tab keeps the todo.
+  (`selector_switch_pv`), with a disconnected table's visuals that have no filter on it taking the variable's
+  default; automatic date levels (`T[Date].[Month]`) read that level of the date column; ISINSCOPE is known per
+  insight from its grouping (`selector_in_scope`). `selector` (todo) is what no case resolves (ISFILTERED, a
+  HASONEVALUE guard, a visual that neither groups nor filters by the column). A measure on no tab keeps the todo.
 - **Presentation variables.** `incorta_capabilities.yaml` `presentation_variables` holds how a formula reads one
   (`ref_syntax`, `{name}` = the variable). Until `confirmed: true` the formulas write the placeholder
   (`<PV_REF:name>`) and the build plan carries one High Manual Check; `plan["presentation_variables"]` lists each

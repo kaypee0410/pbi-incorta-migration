@@ -292,6 +292,8 @@ class Renderer:
         return exp.Concat(expressions=[e, literal("%")], coalesce=False) if percent else e
 
     def fn(self, n: Fn) -> exp.Expression:
+        if n.name == "ISINSCOPE":
+            return self.review_null(sql_gaps(n)[0])
         a = [self.r(x) for x in n.args]
         name, d = n.name, self.dialect
         if name == "COALESCE":

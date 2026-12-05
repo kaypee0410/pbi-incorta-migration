@@ -32,6 +32,12 @@ from .stack import StackFormula, check_stack, col_key, stack_sql
 log = logging.getLogger(__name__)
 MANUAL = "[MANUAL CHECK REQUIRED]"
 PROPOSED, NEEDS_DESIGN, NOT_NEEDED = "Proposed", "Needs design", "Not needed"
+BLOCKED = T("blocked", "status", refs="").strip()          # "Blocked by [X]": uses a measure that needs design
+
+
+def is_open(status) -> bool:
+    """A measure row that cannot be built yet: Needs design, or Blocked by a measure that does."""
+    return status == NEEDS_DESIGN or str(status or "").startswith(BLOCKED)
 TODO_HOME = lib().todo_home
 _STACK = "\0stack"           # _stitch_one: the insight goes to a stacked fact MV
 FILE_CONNECTORS = {"Csv.Document": "CSV file", "Excel.Workbook": "Excel workbook", "Json.Document": "JSON file",
@@ -387,8 +393,10 @@ class IncortaPlanner:
         return c["id"]
 
     def formula(self, ir, level_dims=None, rank_dims=None, inline=False, plan=None):
+        scope = {(d["table"], d["column"]) for d in plan.get("dims") or []} if plan is not None else None
         f = ToolFormula("incorta", namer=self.names.full, key_of=self.key_of, level_dims=level_dims,
-                        rank_dims=rank_dims, typer=self.ctype, pv=self._pv_refs(plan))
+                        rank_dims=rank_dims, typer=self.ctype, pv=self._pv_refs(plan), scope=scope,
+                        reads=getattr(self, "_read_subst", None))
         try:
             return f.r(current_rows(ir, getattr(self, "pm", None))), f.used
         except _Unsupported:
@@ -402,6 +410,22 @@ class IncortaPlanner:
             return {}
         dims = {(d["table"], d["column"]) for d in (plan or {}).get("dims") or []}
         return {c: lib().pv_ref(e["name"]) for c, e in eng.pvs.items() if c not in dims}
+
+    def _m2m_checks(self):
+        """One High Manual Check per column that crosses a many-to-many relationship (m2m_slicer prerequisites of
+        the tabs), with the measures it affects."""
+        seen: dict[tuple, list] = {}
+        for t in self.tab_closure.get("tabs", []):
+            for p in t.get("schema_prereqs") or []:
+                if p["type"] != "m2m_slicer":
+                    continue
+                key = (tuple(p["columns"][0]), p.get("relationship", ""), p.get("fact", ""), p.get("kind", ""))
+                ms = seen.setdefault(key, [])
+                ms += [m for m in p.get("measures") or [] if m not in ms]
+        for (col, rel, fact, kind), ms in seen.items():
+            column = f"{col[0]}[{col[1]}]"
+            self.check(column, T("m2m_slicer", "check", manual=MANUAL, kind=kind, column=column, relationship=rel,
+                                 fact=fact), ", ".join(ms), T("m2m_slicer", "action"), "High")
 
     def presentation_variables(self) -> list[dict]:
         """The presentation variables the formulas read (selector cases ii / iii); one Manual Check while the syntax
@@ -1220,7 +1244,7 @@ class IncortaPlanner:
                     T("scope_flag", "formula_per_tab", tab=tab, formula=fx) for tab, fx in by_tab.items())
                 if r["placement"] == T("needs_design", "placement"):
                     r["placement"] = T("scope_flag", "placement_one" if len(every) == 1 else "placement_per_tab")
-                if r["home"] != TODO_HOME:
+                if r["home"] != TODO_HOME and not r.get("blocked_by"):
                     r["status"] = PROPOSED
             elif every:
                 r["notes"].append(T("scope_flag", "note_write", formulas="; ".join(every)))
@@ -1283,9 +1307,118 @@ class IncortaPlanner:
                 e["function"] = T("ignore_filter", "function_user")
         return out
 
+    # ---- mv_read: <Y>_MV of an mv measure, as additive parts -------------------------------------------------
+    def _mv_shape(self, name: str, depth: int = 0) -> tuple:
+        """(kind, key) of the measure's outer expression, through CALCULATE, VAR ... RETURN and [measure] aliases:
+        ratio (DIVIDE, /), avg, distinct (the counted column), add (SUM / COUNT kinds), min, max, else finished."""
+        from ..analyze.dax_parser import DaxSyntaxError
+        from ..analyze.incorta_homes import _vars
+        canon = self.idx.measure(name) or name
+        ast = self.home_engine.ast(canon, (self.idx.measures.get(canon) or {}).get("dax") or "")
+        if isinstance(ast, DaxSyntaxError) or depth > 4:
+            return ("finished", None)
+        variables, x = _vars(ast), ast
+        for _ in range(20):
+            if x[0] == "var" and len(x) > 2:
+                x = x[2]
+            elif x[0] == "name" and str(x[1]).lower() in variables:
+                x = variables[str(x[1]).lower()]
+            elif x[0] == "func" and x[1] == "CALCULATE" and x[2]:
+                x = x[2][0]
+            elif x[0] == "paren" and len(x) > 1:
+                x = x[1]
+            else:
+                break
+        if x[0] == "ref" and self.idx.measure(x[1]):
+            return self._mv_shape(x[1], depth + 1)
+        fn = x[1] if x[0] == "func" else None
+        if fn == "DIVIDE" or (x[0] == "bin" and x[1] == "/"):
+            return ("ratio", None)
+        if fn in ("AVERAGE", "AVERAGEX", "AVERAGEA"):
+            return ("avg", None)
+        if fn in ("DISTINCTCOUNT", "DISTINCTCOUNTNOBLANK") and x[2] and x[2][0][0] == "col":
+            col = self.idx.column(x[2][0][1], x[2][0][2])
+            return ("distinct", tuple(col)) if col else ("finished", None)
+        if fn in ("SUM", "SUMX", "COUNT", "COUNTA", "COUNTX", "COUNTAX", "COUNTROWS", "COUNTBLANK"):
+            return ("add", None)
+        if fn in ("MIN", "MAX", "MINX", "MAXX"):
+            return (fn[:3].lower(), None)
+        return ("finished", None)
+
+    def _mv_read_mv(self, y: str, readers: list[str]) -> dict:
+        """<Y>_MV: grain = the columns the visuals that use Y group and filter by (+ the counted key of a distinct
+        count); Y stored as additive parts by its shape, so readers that sum or divide over it stay right with
+        several or no values selected; finished values (single-select filters, High check) when it has none."""
+        from ..analyze.incorta_homes import measure_mv
+        eng, names = self.home_engine, self.names
+        name = measure_mv(y)
+        obj = f"{names.schema}.{name}"
+        kind, key = self._mv_shape(y)
+        base = ident(y)
+        kept = sorted(eng.kept(y))
+        grain = [names.column(t, c) for t, c in kept]
+        part = lambda col: T("additive_parts", "formula_part", read="sum", object=obj, column=col)  # noqa: E731
+        if kind == "ratio":
+            parts = [(f"{base}_num", "num"), (f"{base}_den", "den")]
+            formula = T("mv_read", "formula_ratio", object=obj, num=parts[0][0], den=parts[1][0])
+        elif kind == "avg":
+            parts = [(f"{base}_sum", "sum"), (f"{base}_cnt", "cnt")]
+            formula = T("additive_parts", "formula_avg", sum=part(parts[0][0]), count=part(parts[1][0]))
+        elif kind == "distinct":
+            if key not in kept:
+                grain.append(names.column(*key))
+            parts = [(f"{base}_has", "has")]
+            formula = T("additive_parts", "formula_distinct", object=obj, has=parts[0][0], key=names.column(*key))
+        elif kind in ("min", "max"):
+            parts = [(f"{base}_{kind}", kind)]
+            formula = T("additive_parts", "formula_minmax", func=kind, object=obj, column=parts[0][0])
+        elif kind == "add":
+            parts = [(base, "sum")]
+            formula = part(base)
+        else:
+            parts = [(base, "finished")]
+            formula = T("mv_read", "formula_finished", object=obj, column=base)
+        cols = ", ".join(f"{t}[{c}]" for t, c in kept) or T("mv_read", "grain_none")
+        row = self.home_engine.measure_home(y)
+        if kind == "finished":
+            note = T("mv_read", "note_finished", measure=y, why=T("mv_read", "why_shape"), columns=cols)
+            self.check(name, T("mv_read", "finished_check", manual=MANUAL, mv=name, measure=y, columns=cols,
+                               readers=", ".join(readers)), ", ".join(readers), note, "High")
+        else:
+            note = T("mv_read", "note_parts", measure=y, parts=", ".join(n for n, _ in parts))
+        dax = one_line((self.idx.measures.get(self.idx.measure(y) or y) or {}).get("dax") or "", 200)
+        mv = {"name": name, "pbi_table": "", "kind": T("mv_read", "kind"), "grain": " × ".join(grain) or
+              T("mv_read", "grain_none"), "language": "Spark SQL",
+              "sql": T("mv_read", "sql", name=name, measure=y, grain=", ".join(grain) or "-",
+                       columns=", ".join(grain + [n for n, _ in parts]), dax=dax),
+              "reads": [], "columns": grain + [n for n, _ in parts], "key": "", "serves": [],
+              "reason": T("mv_read", "mv_reason", measure=y, why=row.reason, readers=", ".join(readers)),
+              "rule": T("mv_read", "rule"), "notes": [note], "reviews": [], "decision": "", "status": NEEDS_DESIGN,
+              "measures": [y] + readers, "formulas": {y: formula},
+              "parts": [{"column": n, "measure": y, "kind": k, "read": "sum" if k in ("num", "den", "sum", "cnt")
+                         else k, "key": names.column(*key) if key else ""} for n, k in parts]}
+        self.mvs.append(mv)
+        return {"name": name, "formula": formula, "note": note, "kind": kind}
+
+    def _mv_read_specs(self) -> dict:
+        """The <Y>_MV of every mv measure another measure reads (model order), and the formula text each reader
+        uses for Y (ToolFormula reads=)."""
+        eng = self.home_engine
+        reads = {m["name"]: [r["ref"] for r in eng.measure_home(m["name"]).reads if not r["column"]]
+                 for m in self.measures}
+        ys = [m["name"] for m in self.measures if any(m["name"] in rs for rs in reads.values())]
+        out = {y: self._mv_read_mv(y, [n for n, rs in reads.items() if y in rs]) for y in ys}
+        self._read_subst = {}
+        for y, spec in out.items():
+            tr = (self.mindex.get(y) or {}).get("translation")
+            if tr is not None and tr.ir is not None:
+                self._read_subst[repr(tr.ir)] = spec["formula"]
+        return out
+
     def _measures(self) -> list[dict]:
         rows = []
         tab_homes = self._tab_homes()
+        read_mvs = self._mv_read_specs()
         for m in self.measures:
             tr = m.get("translation")
             ir = tr.ir if tr is not None else None
@@ -1312,6 +1445,28 @@ class IncortaPlanner:
                 row.update(home=th["home"], rule=th["rule"])
                 if th.get("function"):
                     row["incorta_function"] = th["function"]
+            row["blocked_by"] = list(h.blocked_by)
+            row["reads"] = [r["ref"] for r in h.reads]
+            spec = read_mvs.get(m["name"])
+            if spec:                                 # an mv measure: read from its own MV
+                row.update(formula_expanded=spec["formula"], placement=T("mv_read", "placement", mv=spec["name"]))
+                row["notes"].append(spec["note"])
+                if hard or ir is None:
+                    row["status"] = NEEDS_DESIGN
+                    row["notes"] += hard
+                rows.append(row)
+                continue
+            for r in h.reads:                        # the reviews of an mv measure it reads stay in that MV
+                ytr = (self.mindex.get(r["ref"]) or {}).get("translation")
+                if ytr is not None and ytr.ir is not None and ir is not None and repr(ytr.ir) in repr(ir):
+                    hard = [x for x in hard if x not in (ytr.reviews or [])]
+                elif not r["column"]:
+                    row["notes"].append(T("mv_read", "note_reader_context", ref=f"[{r['ref']}]", mv=r["mv"],
+                                          parts=", ".join(p["column"] for mv in self.mvs if mv["name"] == r["mv"]
+                                                          for p in mv.get("parts") or [])))
+            for b in h.blocked_by:                   # what it waits for is that measure's design, not its own
+                btr = (self.mindex.get(b) or {}).get("translation")
+                hard = [x for x in hard if x not in ((btr.reviews or []) if btr is not None else [])]
             ignore_on = th["ignore_on"] if th else []
             if ignore_on:
                 row["checks"] = list(dict.fromkeys(row["checks"] + th["checks"]))
@@ -1324,13 +1479,15 @@ class IncortaPlanner:
                 rows.append(row)
                 continue
             text, used = self.formula(ir, level_dims=[], rank_dims=[])
-            if text is None:
-                row.update(placement=T("needs_design", "placement"), status=NEEDS_DESIGN)
-                row["notes"].append(T("needs_design", "no_formula"))
+            if text is None:                         # blocked: its formula waits for the measure it uses
+                row.update(placement=T("needs_design", "placement"),
+                           status=PROPOSED if h.blocked_by else NEEDS_DESIGN)
+                if not h.blocked_by:
+                    row["notes"].append(T("needs_design", "no_formula"))
                 rows.append(row)
                 continue
             row["formula_expanded"], row["features"] = text, sorted(used)
-            per_insight = bool({"groupBy", "rank"} & used)
+            per_insight = bool({"groupBy", "rank", "inscope"} & used)
             pattern = m.get("pattern") or ""
             if pattern.startswith("Mixed grain"):
                 row["placement"] = T("additive_parts", "placement")
@@ -1375,6 +1532,10 @@ class IncortaPlanner:
             if r["home"] == TODO_HOME and r["status"] != NEEDS_DESIGN:
                 r["status"] = NEEDS_DESIGN
                 r["notes"].append(T("needs_design", "home_todo", rule=r["rule"]))
+            elif r.get("blocked_by") and r["status"] != NEEDS_DESIGN:
+                refs = ", ".join(b if b.endswith("]") else f"[{b}]" for b in r["blocked_by"])
+                r["status"] = T("blocked", "status", refs=refs)
+                r["notes"].append(T("blocked", "note", home=r["home"], refs=refs))
         self._flag_formulas(rows)
         self._topn_rows(rows)
         self._bv_measures = sorted([r for r in rows if r.get("formula_expanded")
@@ -1529,7 +1690,7 @@ class IncortaPlanner:
             if len(objs) > 1:
                 return T("multi_fact", "one_measure_facts", measure=mn, facts=", ".join(own))
             if not objs:
-                if status.get(mn) == NEEDS_DESIGN:
+                if is_open(status.get(mn)):
                     return T("multi_fact", "waits", measure=mn)
                 fields.append({"measure": mn, "fact": "", "table": ""})
                 continue
@@ -1826,8 +1987,8 @@ class IncortaPlanner:
         for mn in mnames:
             r = status.get(mn)
             ir = self._mir(mn)
-            if r is None or r.get("status") == NEEDS_DESIGN or ir is None:
-                if homes.get(mn) == "result_set" or (r and r.get("status") == NEEDS_DESIGN):
+            if r is None or is_open(r.get("status")) or ir is None:
+                if homes.get(mn) == "result_set" or (r and is_open(r.get("status"))):
                     rs.append(mn)
                 continue
             sf = StackFormula(obj, spec, self.names.full, key_of=self.key_of, typer=self.ctype,
@@ -2412,7 +2573,7 @@ class IncortaPlanner:
                 mrow = next((r for r in self.measure_rows if r["measure"] == mn), None)
                 if not mrow:
                     continue
-                if mrow["status"] == NEEDS_DESIGN:
+                if is_open(mrow["status"]):
                     status = NEEDS_DESIGN
                     notes.append(T("needs_design", "waits", measure=mn,
                                    decision=mrow.get("decision") or T("needs_design", "waits_default")))
@@ -2698,7 +2859,7 @@ class IncortaPlanner:
             if not shape:
                 continue
             other = [n for n in r["notes"] if "TOPN" not in n and n != T("needs_design", "no_translation")]
-            if r["status"] == NEEDS_DESIGN and other:
+            if is_open(r["status"]) and other:
                 continue                          # something else needs a decision too
             t, c = shape["column"]
             r["topn"] = shape
@@ -2924,9 +3085,9 @@ class IncortaPlanner:
             return f"{self.names.bs}.{r['view']}.{r['incorta_name']}"
         if r and r.get("placement") == T("additive_parts", "placement"):
             return T("additive_parts", "measure_ref", measure=mn)
-        if r and (r.get("ignore_on") or r.get("topn")) and r["status"] != NEEDS_DESIGN:
+        if r and (r.get("ignore_on") or r.get("topn")) and not is_open(r["status"]):
             return T("ignore_filter", "measure_ref", measure=mn)
-        return f"{mn} (insight formula)" if r and r["status"] != NEEDS_DESIGN else f"{mn} (decision needed)"
+        return f"{mn} (insight formula)" if r and not is_open(r["status"]) else f"{mn} (decision needed)"
 
     # ---- step 2: business schema ---------------------------------------------------------------------------
     def _business_schema(self) -> list[dict]:
@@ -2951,7 +3112,7 @@ class IncortaPlanner:
                              "hidden": "Yes" if hidden else "No", "sort_by": ident(col["sort_by"]) if col.get("sort_by") else "",
                              "status": PROPOSED})
         for m in self.measure_rows:
-            if m["status"] == NEEDS_DESIGN or not m.get("placement", "").startswith("Business view"):
+            if is_open(m["status"]) or not m.get("placement", "").startswith("Business view"):
                 continue
             rows.append({"business_schema": self.names.bs, "view": m["view"], "column": m["incorta_name"],
                          "label": m["measure"], "kind": "Formula (measure)", "source": f"DAX measure {m['measure']}",
@@ -2990,7 +3151,7 @@ class IncortaPlanner:
                           f"{names}", "(a) leave them out; (b) an alias of the parent per relationship, with its own join",
                           "(a)", "no measure activates them with USERELATIONSHIP")
         for m in self.measure_rows:
-            if m["status"] == NEEDS_DESIGN:
+            if is_open(m["status"]):
                 m["decision"] = self.decision(
                     T("needs_design", "decision_topic", measure=m["measure"]),
                     T("needs_design", "decision", measure=m["measure"]),
@@ -3222,6 +3383,7 @@ class IncortaPlanner:
                 "types": {self.names.column(name, c): self.ctype(name, c) for c in loaded}})
         needs = [m for m in self.measure_rows if m["status"] == NEEDS_DESIGN]
         pvs = self.presentation_variables()          # before the summary: its Manual Check counts
+        self._m2m_checks()
         summary = {
             "report": self.report_name, "schema": self.names.schema, "business_schema": self.names.bs,
             "dashboard": self.report_name, "tabs": [p.get("name") for p in self.report.get("pages", [])],
@@ -3233,6 +3395,7 @@ class IncortaPlanner:
             "insight_formulas": len([m for m in self.measure_rows
                                      if m.get("placement", "").startswith("Insight formula")]),
             "measures_by_home": dict(Counter(m["home"] for m in self.measure_rows)),
+            "measure_status": measure_status(self.measure_rows),
             "flag_columns": len(self.flags),
             "measures": len(self.measure_rows), "measures_needing_design": len(needs),
             "insights": len(self.plans), "dashboard_filters": len(self.filters), "decisions": len(self.decisions),
@@ -3473,6 +3636,14 @@ def topn_text(spec: dict) -> str:
              checks="".join(T("topn", "spec_check", check=c) for c in spec["checks"]))
 
 
+def measure_status(rows: list[dict]) -> dict:
+    """Own todo, blocked, own mv, reads from an MV: counted separately (a measure can be in several)."""
+    return {"own_todo": sum(r.get("home") == TODO_HOME for r in rows),
+            "blocked": sum(bool(r.get("blocked_by")) for r in rows),
+            "own_mv": sum(r.get("home") == "mv" for r in rows),
+            "reads_mv": sum(bool(r.get("reads")) for r in rows)}
+
+
 def classify_tabs(plan: dict) -> dict:
     """The tab step of the build: Incorta Tabs and Schema Prereqs rows, the tab class / result set / checks of
     each insight, and the counts by tab class and by measure home."""
@@ -3528,6 +3699,7 @@ def classify_tabs(plan: dict) -> dict:
     s = plan.setdefault("summary", {})
     s["tab_classes"] = {c: sum(t["class"] == c for t in tabs) for c in CLASSES}
     s["measures_by_home"] = dict(Counter(m["home"] for m in plan.get("measures") or []))
+    s["measure_status"] = measure_status(plan.get("measures") or [])
     s["schema_prereqs"] = dict(Counter(p["type"] for p in plan["schema_prereqs"]))
     return plan
 

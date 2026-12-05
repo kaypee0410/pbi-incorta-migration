@@ -42,7 +42,10 @@ TIME_PART = {"DAY": "Day", "MONTH": "Month", "QUARTER": "Quarter", "YEAR": "Year
 TO_DATE = {"DATESYTD": "Year", "DATESQTD": "Quarter", "DATESMTD": "Month",
            "TOTALYTD": "Year", "TOTALQTD": "Quarter", "TOTALMTD": "Month"}
 PREVIOUS = {"PREVIOUSDAY": "Day", "PREVIOUSMONTH": "Month", "PREVIOUSQUARTER": "Quarter", "PREVIOUSYEAR": "Year"}
-SQL_GAP_PREFIXES = ("time intelligence (", "RANKX:", "REMOVEFILTERS / ALL:")
+SQL_GAP_PREFIXES = ("time intelligence (", "RANKX:", "REMOVEFILTERS / ALL:", "ISINSCOPE:")
+# automatic date / time levels SELECTEDVALUE reads (T[Date].[Level]): Power BI's hidden date table columns
+DATE_LEVEL_FNS = {"YEAR": ("YEAR",), "MONTHNO": ("MONTH",), "QUARTERNO": ("QUARTER",), "DAY": ("DAY",),
+                  "MONTH": ("TIMEFMT", "%B"), "QUARTER": ("QTR",)}
 
 
 def _blank_as(value):
@@ -477,8 +480,33 @@ class Translator:
         return InList(X, tuple(items))
 
     # ---- functions ---------------------------------------------------------------------------------
+    def date_level(self, n, ctx: _Ctx):
+        """T[Date].[Level] (an automatic date / time level) -> (that level of the date column, its table), or None."""
+        spec = DATE_LEVEL_FNS.get(str(n[2]).upper())
+        col = self.column_arg(n[1], ctx) if spec else None
+        if not col:
+            return None
+        c = Col(*col)
+        if spec[0] == "TIMEFMT":
+            return Fn("TIMEFMT", (c, Lit(spec[1]))), col[0]
+        if spec[0] == "QTR":
+            return Fn("CONCAT", (Lit("Qtr "), Fn("QUARTER", (c,)))), col[0]
+        return Fn(spec[0], (c,)), col[0]
+
     def func(self, name: str, args: list, ctx: _Ctx):
         a = args
+        if name == "SELECTEDVALUE" and a and a[0][0] == "datepart":
+            e = self.date_level(a[0], ctx)
+            if e is not None:                         # the one value of the level: the row's / the filter's
+                expr, table = e
+                alt = self.tr(a[1], ctx) if len(a) > 1 else Null()
+                self.note("SELECTEDVALUE of a date level becomes that level of the date column (COUNT DISTINCT = 1).")
+                return Case(((Bin("=", Agg("COUNT", expr, table, True, ctx.pred), Lit(1)),
+                              Agg("MAX", expr, table, False, ctx.pred)),), alt)
+        if name == "ISINSCOPE" and len(a) == 1:
+            col = self.column_arg(a[0], ctx)
+            if col:                                   # known per visual from its grouping (Incorta formulas)
+                return Fn("ISINSCOPE", (Col(*col),))
         level = next((x for x in a if isinstance(x, tuple) and x and x[0] == "datepart"), None)
         if level is not None:                         # MAX(T[Date].[MonthNo]), SELECTEDVALUE(...): the level's reason
             return self.tr(level, ctx)

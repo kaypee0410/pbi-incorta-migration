@@ -14,7 +14,7 @@ from __future__ import annotations
 import logging
 
 from ..analyze.ir import Agg, Bin, Col, Fn, InList, IsNull, Lit, Null, Un
-from ..incorta.plan import NEEDS_DESIGN, flag_sql, ident, run_order
+from ..incorta.plan import NEEDS_DESIGN, flag_sql, ident, is_open, run_order
 from .compare import _ISO
 from .formula import AGG, AgoFound, Compiler, NotRun, parse, sql_str
 
@@ -127,7 +127,7 @@ class Emulator:
             return f
         r = self.measure_rows.get(spec.name)
         if r is not None:
-            if r.get("status") == NEEDS_DESIGN or not r.get("formula"):
+            if is_open(r.get("status")) or not r.get("formula"):
                 raise NotRun(f"{spec.name} has no Incorta formula yet (Needs design)")
             return r["formula"]
         a = spec.ir

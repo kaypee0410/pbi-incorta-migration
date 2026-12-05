@@ -42,7 +42,7 @@ patterns:
     checks:
       pv: "presentation variable {name} bound to the dashboard filter on {column} (default {default}): Power BI gives {default} when several values are selected; {syntax}"
     texts:
-      detail: "{columns} filtered on the tab: presentation variable"
+      detail: "{columns} filtered on the tab (or a disconnected table with no filter: the default): presentation variable"
       name: "pv_{column}"
       kind: "filter value"
       syntax_unconfirmed: "confirm the presentation variable syntax (incorta_capabilities.yaml presentation_variables.ref_syntax), then replace {placeholder}"
@@ -78,3 +78,27 @@ patterns:
     known_differences: []
     sources: [practice]
     verified: {tests: [tests/test_incorta_homes.py]}
+
+  - id: selector_in_scope
+    order: 258
+    title: "ISINSCOPE known from the visual's grouping"
+    dax_shape:
+      description: "ISINSCOPE(c): true on the rows of a visual grouped by c, false in a visual that is not"
+      detector: {kind: shape, name: selector_in_scope}
+      applies_to: [measure]
+    context: ["known per insight at plan time; total and subtotal rows: Power BI gives false there"]
+    home: insight_formula
+    reason: "ISINSCOPE is known per insight from its grouping columns"
+    needs_check: false
+    implementations:
+      - layer: insight
+        incorta: "per insight: the branch for true where the insight groups by c, the branch for false elsewhere"
+        sql_template: null
+        result_set: null
+    checks:
+      totals: "ISINSCOPE({columns}) is true on the rows of {visuals}; on their total and subtotal rows Power BI gives false: check the total row"
+    texts:
+      detail: "{columns}: known per visual"
+    known_differences: []
+    sources: [practice]
+    verified: {tests: [tests/test_incorta_homes.py, tests/test_selector_cases.py]}

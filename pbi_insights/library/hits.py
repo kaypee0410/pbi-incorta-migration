@@ -218,59 +218,69 @@ def _trigger(rule: str, dax: str) -> str:
 
 
 def reasons_report(result: dict) -> dict:
-    """Todo and MV measures of the report's build plan grouped by reason: (home, rule id, trigger functions) -> own
-    measures (the rule decided) and inheriting measures (a measure they depend on did; grouped under that measure's
-    reason, found through the tab entries' inherited_from)."""
+    """Own todo and own MV measures of the report's build plan grouped by reason: (home, rule id, trigger functions)
+    -> own (the rule decided), blocked (measures that use one of them, directly or through others, and wait for its
+    decision) and reads_mv (measures that read one of them from its MV). Each measure counts once as own; a measure
+    blocked by (or reading) measures of several reasons counts under each."""
     out = {"report": result["file"], "status": result["status"], "rows": []}
     plan = result.get("plan") or {}
     ms = _measures(plan)
-    groups: dict[tuple, list[int]] = {}
-    for row in plan.get("measures") or []:          # the build plan's measures (its measures_by_home counts them)
-        name, m = row["measure"], {**ms.get(row["measure"], {}), "home": row.get("home")}
-        if m["home"] not in REASON_HOMES:
+    groups: dict[tuple, dict] = {}
+    owner: dict[str, tuple] = {}
+    rows = plan.get("measures") or []
+    for row in rows:                                # the build plan's measures (its measures_by_home counts them)
+        name, home = row["measure"], row.get("home")
+        if home not in REASON_HOMES:
             continue
-        root, seen = name, set()
-        while ms.get(root, {}).get("rule") == "inherits" and ms[root]["from"] in ms and root not in seen:
-            seen.add(root)
-            root = ms[root]["from"]
-        r = ms[root]
-        rule = r["rule"] if r["rule"] != "inherits" else "inherits (source not recorded)"
-        key = (m["home"], rule, _trigger(rule, r["dax"]))
-        n = groups.setdefault(key, [0, 0])
-        n[0 if root == name else 1] += 1
-    out["rows"] = [{"home": h, "rule": r, "functions": f, "own": a, "inherited": b, "measures": a + b}
-                   for (h, r, f), (a, b) in sorted(groups.items(), key=lambda kv: (-sum(kv[1]), kv[0]))]
+        m = {**ms.get(name, {}), **{k: row[k] for k in ("rule", "dax") if row.get(k)}}
+        rule = m.get("rule") or "unclassified"
+        key = (home, rule, _trigger(rule, m.get("dax") or ""))
+        groups.setdefault(key, {"own": set(), "blocked": set(), "reads": set()})["own"].add(name)
+        owner[name] = key
+    for row in rows:
+        for b in row.get("blocked_by") or []:
+            if b in owner:
+                groups[owner[b]]["blocked"].add(row["measure"])
+        for r in row.get("reads") or []:
+            if r in owner:
+                groups[owner[r]]["reads"].add(row["measure"])
+    out["rows"] = [{"home": h, "rule": r, "functions": f, "own": len(g["own"]), "blocked": len(g["blocked"]),
+                    "reads_mv": len(g["reads"])}
+                   for (h, r, f), g in sorted(groups.items(), key=lambda kv: (-len(kv[1]["own"]), kv[0]))]
     return out
 
 
 def reasons_markdown(reports: list[dict], top: int = 20) -> str:
-    """Per report: todo and MV measures by reason; then the corpus-wide top reasons. Rule ids and function names."""
+    """Per report: own todo and own MV measures by reason, with the measures each blocks and the measures that read
+    it from its MV; then the corpus-wide top reasons. Rule ids and function names."""
     lines = ["# Why todo / why MV", "",
-             "Measures whose home is `todo` or `mv`, each counted once, grouped by the rule that decided and the DAX "
-             "functions behind it. `own`: the rule matched the measure itself; `inherited`: the measure depends on "
-             "one the rule matched (grouped under that measure's reason).", ""]
-    total: dict[tuple, list[int]] = {}
+             "Measures whose own home is `todo` or `mv` (a measure keeps its own home), grouped by the rule that decided "
+             "and the DAX functions behind it. `own`: measures the rule matched; `blocked`: measures that use one of "
+             "them and wait for its decision; `reads MV`: measures that read one of them from its MV.", ""]
+    total: dict[tuple, list] = {}
+    head = "| home | rule | functions | own | blocked | reads MV |"
     for r in reports:
-        n = sum(x["measures"] for x in r["rows"])
-        lines += [f"## {r['report']} ({n} measures)", ""]
+        n = sum(x["own"] for x in r["rows"])
+        lines += [f"## {r['report']} ({n} own todo / mv)", ""]
         if r["status"] != "runs":
             lines += ["(the planner crashed on this file)", ""]
             continue
         if not r["rows"]:
             lines += ["none", ""]
             continue
-        lines += ["| home | rule | functions | own | inherited | measures |", "|---|---|---|---|---|---|"]
+        lines += [head, "|---|---|---|---|---|---|"]
         for x in r["rows"]:
-            lines.append(f"| {x['home']} | {x['rule']} | {x['functions']} | {x['own']} | {x['inherited']} | "
-                         f"{x['measures']} |")
-            t = total.setdefault((x["home"], x["rule"], x["functions"]), [0, 0, set()])
+            lines.append(f"| {x['home']} | {x['rule']} | {x['functions']} | {x['own']} | {x['blocked']} | "
+                         f"{x['reads_mv']} |")
+            t = total.setdefault((x["home"], x["rule"], x["functions"]), [0, 0, 0, set()])
             t[0] += x["own"]
-            t[1] += x["inherited"]
-            t[2].add(r["report"])
+            t[1] += x["blocked"]
+            t[2] += x["reads_mv"]
+            t[3].add(r["report"])
         lines.append("")
     lines += [f"## Top {top} reasons (all reports)", "",
-              "| # | home | rule | functions | own | inherited | measures | reports |", "|---|---|---|---|---|---|---|---|"]
-    ranked = sorted(total.items(), key=lambda kv: (-(kv[1][0] + kv[1][1]), kv[0]))[:top]
-    for i, ((h, rule, f), (a, b, reps)) in enumerate(ranked, 1):
-        lines.append(f"| {i} | {h} | {rule} | {f} | {a} | {b} | {a + b} | {len(reps)} |")
+              "| # | home | rule | functions | own | blocked | reads MV | reports |", "|---|---|---|---|---|---|---|---|"]
+    ranked = sorted(total.items(), key=lambda kv: (-kv[1][0], kv[0]))[:top]
+    for i, ((h, rule, f), (a, b, c, reps)) in enumerate(ranked, 1):
+        lines.append(f"| {i} | {h} | {rule} | {f} | {a} | {b} | {c} | {len(reps)} |")
     return "\n".join(lines) + "\n"

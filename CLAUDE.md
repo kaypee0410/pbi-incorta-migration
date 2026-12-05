@@ -99,6 +99,9 @@ This file is a starter: grow it as the project grows (decisions, conventions, go
   `_num` / `_den`, average `_sum` / `_cnt`, MIN / MAX kept, a distinct count's key in the grain + `_has`. The insight
   formula reads sum() of a part the extra grain columns split and max() of one they repeat. No additive form (or rows
   that would drop out of the MV): finished values, and carried dashboard filters become single-select (High check).
+- A measure keeps its own home (`HomeEngine._decide`): an mv measure it uses is read from `<Y>_MV` (additive parts,
+  `IncortaPlanner._mv_read_mv`), a todo one makes its status "Blocked by [Y]" (`is_open()` treats it as Needs design);
+  only insight-level homes (lookup ... result_set) pass up. A many-to-many crossing is a prerequisite, never a home.
 - Date tables (marked, or a calendar: one row per date, snowflaked only to lookups) are dimensions, never a base by
   fact rules, and the base is never picked by name order (`_choose_base`).
 - Multi-fact insights (no fact reaches the others): a Base Field per measure = the fact it aggregates, with every

@@ -101,12 +101,13 @@ patterns:
     verified: {tests: [tests/test_incorta_homes.py, tests/test_robustness.py]}
 
   - id: inherits
-    title: "A measure takes the latest home of what it uses"
+    title: "A measure takes the insight-level home of what it uses"
     dax_shape:
-      description: "A measure that references measures (or calculated columns) with a later home"
+      description: "A measure that references measures (or calculated columns) with a later insight-level home (lookup, level_based, rank, time_series, result_set): its formula expands theirs in the same insight"
       detector: {kind: engine, name: "HomeEngine._decide"}
       applies_to: [measure]
-    context: ["todo wins over every other home"]
+    context:
+      - "mv and todo do not pass up: a measure keeps its own home; it reads an mv measure from that measure's MV (mv_read) and waits for a todo one (blocked)"
     implementations:
       - layer: insight
         incorta: "(see the measure it uses)"
@@ -120,6 +121,26 @@ patterns:
     known_differences: []
     sources: [project-spec]
     verified: {tests: [tests/test_incorta_homes.py]}
+
+  - id: blocked
+    title: "Uses a measure that waits for a decision"
+    dax_shape:
+      description: "A measure (or calculated column) it uses, directly or through other measures, has home todo"
+      detector: {kind: engine, name: "HomeEngine.measure_home (blocked_by)"}
+      applies_to: [measure]
+    context: ["the measure keeps its own home; it can be built once the decision on what it uses is made"]
+    implementations:
+      - layer: insight
+        incorta: "(its own home, after the decision)"
+        sql_template: null
+        result_set: null
+    texts:
+      status: "Blocked by {refs}"
+      note: "keeps its own home ({home}); waits for {refs} (home todo)"
+      todo_line: "blocked by {refs}"
+    known_differences: []
+    sources: [project-spec]
+    verified: {tests: [tests/test_incorta_homes.py, tests/test_mv_read.py]}
 
   - id: cycle
     title: "Dependency cycle"

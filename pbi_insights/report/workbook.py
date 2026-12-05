@@ -413,6 +413,13 @@ def _incorta_plan_blocks(block, inc: dict):
     homes = s.get("measures_by_home") or {}
     block("Measures by Incorta home", ["Home", "Measures"],
           [(h.replace("_", " "), str(n)) for h, n in sorted(homes.items(), key=lambda kv: -kv[1])])
+    st = s.get("measure_status") or {}
+    if st:                                # counted apart: a measure can be blocked and read from an MV, say
+        block("Measures that wait or read an MV", ["What", "Measures"],
+              [("Own todo (needs a decision)", str(st.get("own_todo", 0))),
+               ("Blocked (uses a todo measure)", str(st.get("blocked", 0))),
+               ("Own MV", str(st.get("own_mv", 0))),
+               ("Reads an MV measure from its MV", str(st.get("reads_mv", 0)))])
     steps = inc.get("build_steps")
     if steps is None:
         try:

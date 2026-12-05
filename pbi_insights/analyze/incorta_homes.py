@@ -139,6 +139,9 @@ CALC_AGG_FNS = set(_L.group("calc_aggregating"))
 SIMPLE_PQ = set(_L.param("source_mv", "simple_steps"))     # besides mquery.SIMPLE_STEPS: a load filter in Incorta
 PARAM_TABLE_FNS = tuple(_L.param("parameter_table", "table_functions"))
 INEQ = {"<", "<=", ">", ">="}
+# automatic date / time levels (T[Date].[Level]) SELECTEDVALUE can read as one value
+DATE_LEVELS = {"year": "Year", "quarter": "Quarter", "month": "Month", "day": "Day", "monthno": "MonthNo",
+               "quarterno": "QuarterNo"}
 
 
 # ------------------------------------------------------------------------------------------ results
@@ -163,12 +166,26 @@ class Home:
     inherited_from: str = ""
     own_home: str = ""                # the home from its own DAX only (before inheritance)
     prereqs: list = field(default_factory=list)       # schema prerequisites of its own DAX
+    # what it uses, directly or through other measures: mv measures / columns it reads from their MV
+    # ({"ref", "mv", "columns": kept (t, c) or None for a calculated column, "column"}) and todo ones it waits for
+    reads: list = field(default_factory=list)
+    blocked_by: list = field(default_factory=list)
 
     def as_dict(self) -> dict:
         return {"home": self.home, "incorta_function": self.incorta_function, "rule": self.rule,
                 "reason": self.reason, "needs_check": self.needs_check, "checks": list(self.checks),
                 "inherited_from": self.inherited_from, "own_home": self.own_home,
-                "rules_matched": [m.rule.id for m in self.matches], "prereqs": [dict(p) for p in self.prereqs]}
+                "rules_matched": [m.rule.id for m in self.matches], "prereqs": [dict(p) for p in self.prereqs],
+                "reads": [{"ref": r["ref"], "mv": r["mv"]} for r in self.reads], "blocked_by": list(self.blocked_by)}
+
+
+def measure_mv(name: str) -> str:
+    """<Y>_MV: the MV an mv measure (or the table of a calculated column built in an MV) is read from."""
+    import re
+    base = re.sub(r"[^A-Za-z0-9]+", "_", str(name).split("[")[0] if str(name).endswith("]") else str(name))
+    key = "table_mv" if str(name).endswith("]") else "mv"
+    return T("mv_read", key, **({"table": base.strip("_")} if key == "table_mv" else {"measure": base.strip("_")})
+             ).upper()[:60]
 
 
 def rank_of(home: str) -> int:
@@ -490,13 +507,32 @@ class HomeEngine:
                                    if c[0] in reach and c[0] not in exp})
                     if cols and not any(x["near"] == near and x["far"] == far for x in out):
                         out.append({"fact": f, "near": near, "far": far, "columns": cols,
-                                    "key": all(tuple(c) == tuple(far) for c in cols)})
+                                    "key": all(tuple(c) == tuple(far) for c in cols), "relationship": r,
+                                    "filtered": sorted({c for u in usage for c in u["filters"] if c in cols})})
         return out
 
-    def shape_many_to_many(self, ast, ctx) -> str:
-        hits = [x for x in self.m2m_crossings(ctx.get("scanned") or [], ctx.get("usage") or []) if not x["key"]]
-        return "; ".join(T("many_to_many", "detail", columns=", ".join(f"{t}[{c}]" for t, c in x["columns"]),
-                           from_table=x["near"][0], to_table=x["far"][0], fact=x["fact"]) for x in hits)
+    def m2m_prereqs(self, ast, home: str, usage) -> list[dict]:
+        """m2m_slicer per column that crosses a many-to-many relationship and is not its key (directly or through a
+        dimension): the measure keeps its home, the plan adds a High Manual Check (no MV is exact)."""
+        if isinstance(ast, DaxSyntaxError) or not usage:
+            return []
+        out = []
+        for x in self.m2m_crossings(self.scanned_tables(ast, home), usage):
+            if x["key"]:
+                continue
+            r = x["relationship"]
+            rel = T("m2m_slicer", "relationship", from_table=r.get("from_table"), from_column=r.get("from_column"),
+                    to_table=r.get("to_table"), to_column=r.get("to_column"))
+            for c in x["columns"]:
+                if tuple(c) == tuple(x["far"]):
+                    continue
+                kind = T("m2m_slicer", "kind_filter" if c in x["filtered"] else "kind_grouping")
+                col = f"{c[0]}[{c[1]}]"
+                out.append({"type": "m2m_slicer", "function": "", "tables": sorted({x["fact"], x["near"][0], x["far"][0]}),
+                            "columns": [list(c)], "relationship": rel, "fact": x["fact"], "kind": kind,
+                            "text": col, "reason": T("m2m_slicer", "reason", kind=kind, column=col, relationship=rel,
+                                                     fact=x["fact"])})
+        return out
 
     def bridge_prereqs(self, ast, home: str, usage) -> list[dict]:
         """bridge_mv for each many-to-many relationship only its key crosses (exact: the measure keeps its home)."""
@@ -666,7 +702,13 @@ class HomeEngine:
         for n in ast_walk(ast):
             if n[0] != "func":
                 continue
-            if n[1] == "SELECTEDVALUE" and n[2] and n[2][0][0] == "col" and self._col(n[2][0], home):
+            level, kind = None, "read"
+            if n[1] == "SELECTEDVALUE" and n[2] and n[2][0][0] == "datepart" and n[2][0][1][0] == "col" \
+                    and str(n[2][0][2]).lower() in DATE_LEVELS and self._col(n[2][0][1], home):
+                arg, alt, level = n[2][0][1], (n[2][1] if len(n[2]) > 1 else None), DATE_LEVELS[str(n[2][0][2]).lower()]
+                covered.add(id(n))
+                out["arg_ids"].add(id(arg))
+            elif n[1] == "SELECTEDVALUE" and n[2] and n[2][0][0] == "col" and self._col(n[2][0], home):
                 arg, alt = n[2][0], (n[2][1] if len(n[2]) > 1 else None)
                 covered.add(id(n))
                 out["arg_ids"].add(id(arg))
@@ -675,9 +717,13 @@ class HomeEngine:
                 arg, alt = n[2][1][2][0], (n[2][2] if len(n[2]) > 2 else None)
                 covered.add(id(n[2][0]))
                 out["arg_ids"] |= {id(n[2][0][2][0]), id(arg)}
+            elif n[1] == "ISINSCOPE" and len(n[2]) == 1 and n[2][0][0] == "col" and self._col(n[2][0], home):
+                arg, alt, kind = n[2][0], None, "scope"
+                covered.add(id(n))
             else:
                 continue
-            out["calls"].append({"node": n, "column": tuple(self._col(arg, home)), "alt": alt, "cases": set()})
+            out["calls"].append({"node": n, "column": tuple(self._col(arg, home)), "alt": alt, "cases": set(),
+                                 "level": level, "kind": kind})
         out["other"] = sorted({n[1] for n in ast_walk(ast) if n[0] == "func" and n[1] in SELECTOR_FNS
                                and id(n) not in covered})
         measures = any(x[0] == "ref" and self.idx.measure(x[1]) and not self.idx.column(home, x[1])
@@ -688,10 +734,24 @@ class HomeEngine:
             subject = any(x[0] == "func" and x[1] == "SWITCH" and x[2] and is_it(x[2][0])
                           or x[0] == "bin" and x[1] == "=" and (is_it(x[2]) or is_it(x[3])) for x in ast_walk(ast))
             switch = subject and measures and self.disconnected(call["column"][0])
+            c = call["column"]
             for u in ctx.get("usage") or []:
-                c = call["column"]
-                call["cases"].add("i" if c in u["grouping"] else ("iii" if switch else "ii") if c in u["filters"]
-                                  else None)
+                if call["kind"] == "scope":           # true / false known from the visual's grouping
+                    call["cases"].add("scope")
+                    continue
+                levels = {(t, col): set() for t, col, _lv in u.get("levels") or ()}
+                for t, col, lv in u.get("levels") or ():
+                    levels[(t, col)].add(str(lv).lower())
+                if call["level"]:                     # the row's level value: grouped by that level or the date
+                    grouped = call["level"].lower() in levels.get(c, set()) or (c in u["grouping"] and c not in levels)
+                else:                                 # one value per row: the column itself, not a level of it
+                    grouped = c in u["grouping"] and c not in levels
+                if grouped:
+                    call["cases"].add("i")
+                elif c in u["filters"] or self.disconnected(c[0]):   # no filter there: the variable's default
+                    call["cases"].add("iii" if switch else "ii")
+                else:
+                    call["cases"].add(None)
         out["resolved"] = bool(out["calls"]) and not out["other"] and bool(ctx.get("usage")) and \
             all(None not in c["cases"] for c in out["calls"])
         return out
@@ -700,8 +760,21 @@ class HomeEngine:
         sel = self.selector_cases(ast, ctx)
         if not sel["resolved"]:
             return ""
-        return ", ".join(dict.fromkeys(f"{c['column'][0]}[{c['column'][1]}]" for c in sel["calls"]
-                                       if case in c["cases"]))
+        return ", ".join(dict.fromkeys(f"{c['column'][0]}[{c['column'][1]}]" + (f".[{c['level']}]" if c["level"] else "")
+                                       for c in sel["calls"] if case in c["cases"]))
+
+    def shape_selector_in_scope(self, ast, ctx) -> str:
+        cols = self._case_columns(ast, ctx, "scope")
+        return T("selector_in_scope", "detail", columns=cols) if cols else ""
+
+    def in_scope_check(self, ctx) -> str:
+        calls = [c for c in ctx["_sel"]["calls"] if c["kind"] == "scope"]
+        vis = sorted({u["visual"] for u in ctx.get("usage") or [] for c in calls if c["column"] in u["grouping"]})
+        if not vis:
+            return ""
+        return T("selector_in_scope", "totals", columns=", ".join(dict.fromkeys(f"{t}[{c}]" for t, c in
+                                                                                (x["column"] for x in calls))),
+                 visuals=", ".join(vis))
 
     def shape_selector(self, ast, ctx) -> str:
         fns = sorted({n[1] for n in ast_walk(ast) if n[0] == "func" and n[1] in SELECTOR_FNS}) \
@@ -747,11 +820,12 @@ class HomeEngine:
     # the detectors the library's shape rules name (dax_shape.detector.name); tests/test_library.py checks the names
     SHAPES = {"distinct_count": shape_distinct_count, "scope_flag": shape_scope_flag, "per_entity": shape_per_entity,
               "running_total": shape_running_total, "snapshot": shape_snapshot,
-              "related_far": shape_related_far, "many_to_many": shape_many_to_many,
+              "related_far": shape_related_far,
               "relationship_unmapped": shape_relationship_unmapped,
               "parameter_table": shape_parameter_table, "unclassified": shape_unclassified,
               "selector": shape_selector, "selector_row_value": shape_selector_row_value,
               "selector_filter_pv": shape_selector_filter_pv, "selector_switch_pv": shape_selector_switch_pv,
+              "selector_in_scope": shape_selector_in_scope,
               "calc_agg": shape_calc_agg, "calc_row": shape_calc_row}
 
     # ---- matching ------------------------------------------------------------------------------------
@@ -779,6 +853,8 @@ class HomeEngine:
                         check = self.scope_check(ast, home_table)
                     elif r.id in ("selector_filter_pv", "selector_switch_pv"):
                         check = self.pv_check(r.id, ctx)
+                    elif r.id == "selector_in_scope":
+                        check = self.in_scope_check(ctx)
                     out.append(Match(r, detail, check=check))
         if not column:
             ids = {m.rule.id for m in out}
@@ -986,13 +1062,111 @@ class HomeEngine:
                 if ch and ch not in col_homes:
                     col_homes.append(ch)
         h = self._decide(canon, ms, dep_homes, col_homes)
-        h.prereqs = self.relationship_prereqs(ast, m.get("table") or "")[0] +             self.bridge_prereqs(ast, m.get("table") or "", self.usage.get(canon, ()))
+        h.reads, h.blocked_by = self._passed(dep_homes, col_homes)
+        need = self.mv_rows(ast, m.get("table") or "", stack, collapse, ignore) if h.reads else None
+        if need and h.home != TODO:              # its own logic needs rows the MV does not keep
+            h.home, h.rule = "mv", "mv_rows"
+            h.incorta_function = _L.pattern("mv_rows")["implementations"][0]["incorta"]
+            h.reason = T("mv_rows", "reason", ref=_ref(need["ref"]), mv=need["mv"], columns=need["columns"])
+        usage = self.usage.get(canon, ())
+        h.prereqs = self.relationship_prereqs(ast, m.get("table") or "")[0] + \
+            self.bridge_prereqs(ast, m.get("table") or "", usage) + self.m2m_prereqs(ast, m.get("table") or "", usage)
         for p in h.prereqs:
             if p["type"] not in ("key_flag", "bridge_mv"):   # exact; a key flag's tab adds a check if it scopes it
                 h.checks.append(T("schema_join", "measure", text=p["text"], type=p["type"], reason=p["reason"]))
+        h.prereqs += [{"type": "mv_read", "function": "", "tables": [r["mv"]], "columns": [], "text": "",
+                       "measure_read": r["ref"],
+                       "reason": T("mv_read", "reason_column" if r["column"] else "reason", ref=_ref(r["ref"]),
+                                   mv=r["mv"])} for r in h.reads]
         h.needs_check = bool(h.checks)
         self._homes[key] = h
         return h
+
+    def kept(self, name: str) -> frozenset:
+        """The columns <name>_MV keeps: the grouping and filter columns of every visual that uses the measure (or a
+        measure on it)."""
+        return frozenset(c for u in self.usage.get(self.idx.measure(name) or name, ()) for c in u["grouping"] | u["filters"])
+
+    def _passed(self, dep_homes: list[Home], col_homes: list[Home]) -> tuple[list, list]:
+        """(reads, blocked_by) from what the measure uses: an mv dependency is read from its MV (not what that MV
+        reads in turn), a todo one blocks it; otherwise their own reads and blocks pass up."""
+        reads, blocked = [], []
+
+        def add(r):
+            if not any(x["ref"] == r["ref"] for x in reads):
+                reads.append(r)
+        for d in dep_homes:
+            if d.home == TODO:
+                blocked.append(d.name)
+            else:
+                blocked += d.blocked_by
+            if d.home == "mv":
+                add({"ref": d.name, "mv": measure_mv(d.name), "columns": self.kept(d.name), "column": False})
+            elif d.home != TODO:
+                for r in d.reads:
+                    add(r)
+        for c in col_homes:
+            if c.home == TODO:
+                blocked.append(c.name)
+            elif c.home == "mv":
+                add({"ref": c.name, "mv": measure_mv(c.name), "columns": None, "column": True})
+        return reads, list(dict.fromkeys(blocked))
+
+    def _reads_of(self, ref: str, stack, collapse, ignore) -> list[dict]:
+        canon = self.idx.measure(ref)
+        if not canon or canon in stack:
+            return []
+        h = self.measure_home(canon, stack, collapse, ignore)
+        if h.home == "mv":
+            return [{"ref": canon, "mv": measure_mv(canon), "columns": self.kept(canon), "column": False}]
+        return [] if h.home == TODO else list(h.reads)
+
+    def mv_rows(self, ast, home: str, stack=frozenset(), collapse=frozenset(), ignore=frozenset()) -> dict | None:
+        """The first read an own context change cannot get from the MV: [Y] (or a measure that reads Y's MV) inside
+        CALCULATE / CALCULATETABLE filters, an iterator, FILTER or a to-date function over a column <Y>_MV does not
+        keep (a whole table: its rows). Filter removal needs no extra rows. None when every read is a plain one."""
+        if isinstance(ast, DaxSyntaxError):
+            return None
+        created = set(_vars(ast))
+        ctx_fns = {"CALCULATE", "CALCULATETABLE", "FILTER"} | set(ITER_FNS) | set(TODATE_FNS)
+
+        def cols_of(x, skip_removal: bool) -> set:
+            out = set()
+            if not isinstance(x, tuple) or not x:
+                return out
+            if x[0] == "func" and skip_removal and x[1] in REMOVAL_FNS:
+                return out
+            c = self._col(x, home) if x[0] == "col" else None
+            if c:
+                return {tuple(c)}
+            t = self._table(x)
+            if t:
+                return {(t, "*")}
+            for ch in x[1:]:
+                for y in (ch if isinstance(ch, list) else [ch]):
+                    out |= cols_of(y, skip_removal) if isinstance(y, tuple) else set()
+            return out
+
+        for n in ast_walk(ast):
+            if n[0] != "func" or n[1] not in ctx_fns or not n[2]:
+                continue
+            for i, a in enumerate(n[2]):
+                reads = [r for x in ast_walk(a) if self._measure_ref(x, created)
+                         for r in self._reads_of(x[1], stack, collapse, ignore) if not r["column"]]
+                if not reads:
+                    continue
+                calc = n[1] in ("CALCULATE", "CALCULATETABLE")
+                need = set()
+                for j, b in enumerate(n[2]):
+                    if j != i:
+                        need |= cols_of(b, skip_removal=calc)
+                for r in reads:
+                    missing = sorted(c for c in need if c not in r["columns"])
+                    if missing:
+                        return {"ref": r["ref"], "mv": r["mv"],
+                                "columns": ", ".join(T("mv_rows", "all_rows", table=t) if c == "*" else f"{t}[{c}]"
+                                                     for t, c in missing)}
+        return None
 
     def _decide(self, name: str, ms: list[Match], dep_homes: list[Home], col_homes: list[Home]) -> Home:
         own_match = None
@@ -1015,6 +1189,8 @@ class HomeEngine:
         h = Home(name, own_home, own_rule.id, own_rule.incorta_function, reason, bool(checks), checks, ms,
                  own_home=own_home)
         for inp in dep_homes + col_homes:
+            if inp.home in ("mv", TODO):          # read from its MV / wait for its decision (measure_home)
+                continue
             if rank_of(inp.home) > rank_of(h.home):
                 h.home, h.rule, h.inherited_from = inp.home, "inherits", inp.name
                 h.incorta_function = T("inherits", "function", ref=_ref(inp.name))
