@@ -142,3 +142,12 @@ def test_reasons_report_groups_inherited_homes_under_their_source():
     assert r["rows"] == [{"home": "todo", "rule": "selector", "functions": "HASONEVALUE, SELECTEDVALUE",
                           "own": 1, "inherited": 2, "measures": 3}]
     assert "| 1 | todo | selector | HASONEVALUE, SELECTEDVALUE | 1 | 2 | 3 | 1 |" in reasons_markdown([r])
+
+
+def test_presentation_variable_reference_is_one_setting(monkeypatch):
+    """Formulas write the placeholder until incorta_capabilities.yaml presentation_variables is confirmed."""
+    L = lib()
+    assert L.pv_ref("pv_x") == "<PV_REF:pv_x>" and not L.pv_confirmed
+    monkeypatch.setitem(L.capabilities, "presentation_variables",
+                        {"ref_syntax": "SYNTAX({name})", "confirmed": True, "placeholder": "<PV_REF:{name}>"})
+    assert L.pv_ref("pv_x") == "SYNTAX(pv_x)" and L.pv_confirmed

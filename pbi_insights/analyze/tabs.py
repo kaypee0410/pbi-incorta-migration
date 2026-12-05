@@ -108,8 +108,10 @@ class TabAnalyzer:
         self.idx = ModelIndex(self.model)
         self.deps = measure_dependencies(self.model, self.idx)
         self.engine = HomeEngine(self.model, self.graph, self.deps, data.get("sources"), self.settings)
+        self._pages: dict = {}
         self.rows = {m["name"]: m for m in data.get("measures", [])}
         self.plans = {p["id"]: p for p in data.get("plans", []) if p.get("id")}
+        self.engine.usage = self.usage()          # before any home: the engine caches homes
 
     # ---- measures --------------------------------------------------------------------------------------
     def agg_tables(self, name: str) -> list[str]:
@@ -269,7 +271,12 @@ class TabAnalyzer:
         return "unrelated"
 
     # ---- one tab -----------------------------------------------------------------------------------------
-    def tab(self, page: dict, slug: str) -> dict:
+    def page_context(self, page: dict) -> dict:
+        """The tab's data visuals, slicers, page / report filters, grain and dashboard filter columns, computed once
+        (the usage pre-pass and tab() share them)."""
+        key = page.get("name")
+        if key in self._pages:
+            return self._pages[key]
         name = page["name"]
         visuals = [v for v in self.report.get("visuals", []) if v.get("page") == name]
         data_visuals = [self.visual_entry(v) for v in visuals if not v.get("decorative") and not v.get("is_slicer")]
@@ -310,6 +317,36 @@ class TabAnalyzer:
         grain_list = [{"table": t, "column": c, "sources": src} for (t, c), src in grain.items()]
         # dashboard filters (slicers, page and report filters) apply to every visual; a visual filter to its visual
         dash_cols = [k for k, src in grain.items() if any(s not in ("grouping", "visual filter") for s in src)]
+
+        self._pages[key] = {"data_visuals": data_visuals, "slicers": slicers, "filters": filters, "grain": grain,
+                            "grain_list": grain_list, "dash_cols": dash_cols}
+        return self._pages[key]
+
+    def usage(self) -> dict[str, list[dict]]:
+        """measure -> one context per data visual whose measure closure holds it: its grouping columns and the
+        filter columns it sees (the tab's slicers, page and report filters, its own visual filters). The home engine
+        reads it (many-to-many crossing, selector cases)."""
+        out: dict[str, list[dict]] = {}
+        for page in self.report.get("pages", []):
+            try:
+                pc = self.page_context(page)
+            except Exception:  # noqa: BLE001 - tab() reports the page; its measures get no usage
+                log.exception("usage of tab %s", page.get("name"))
+                continue
+            for v in pc["data_visuals"]:
+                own = {tuple(f["field"]) for f in v["filters"] if f["field_kind"] != "Measure" and f["resolved"]}
+                u = {"tab": page.get("name"), "visual": v["id"],
+                     "grouping": frozenset(tuple(g) for g in v["grouping"]),
+                     "filters": frozenset(set(pc["dash_cols"]) | own)}
+                for n in ordered_closure(v["measures"], self.deps):
+                    out.setdefault(n, []).append(u)
+        return out
+
+    def tab(self, page: dict, slug: str) -> dict:
+        name = page["name"]
+        pc = self.page_context(page)
+        data_visuals, slicers, filters = pc["data_visuals"], pc["slicers"], pc["filters"]
+        grain, grain_list, dash_cols = pc["grain"], pc["grain_list"], pc["dash_cols"]
 
         # measures: closure (dependencies first) + implicit aggregates
         bound = list(dict.fromkeys(m for v in data_visuals for m in v["measures"]))
@@ -509,7 +546,8 @@ class TabAnalyzer:
     def schema_prereqs(self, order: list[str], tables: list[str], measures: list[dict],
                        grain: list[tuple] = ()) -> list[dict]:
         """Relationship-function prerequisites of the closure's measures (key flags scoped by the tab's grain), then a
-        source_mv per table of the tab built with Power Query steps. One entry per (type, tables, columns), with the
+        source_mv per table of the tab built with Power Query steps and a calc_table_mv per DAX calculated table a
+        measure of the tab aggregates. One entry per (type, tables, columns), with the
         measures that need it."""
         out: dict[tuple, dict] = {}
         by_name = {m["name"]: m for m in measures}
@@ -529,11 +567,14 @@ class TabAnalyzer:
                         m["needs_check"] = True
                 add(p, [name])
         for t in dict.fromkeys(tables):
+            users = [m["name"] for m in measures if t in m["agg_tables"]]
             why = self.engine.source_mv(t)
             if why:
-                users = [m["name"] for m in measures if t in m["agg_tables"]]
                 add({"type": "source_mv", "tables": [t], "columns": [],
                      "reason": T("source_mv", "reason", table=t, why=why)}, users)
+            calc = self.engine.calc_table_mv(t)
+            if calc and users:
+                add({"type": "calc_table_mv", "tables": [t], "columns": [], "reason": calc}, users)
         return list(out.values())
 
     def own_column(self, table: str, g: tuple):

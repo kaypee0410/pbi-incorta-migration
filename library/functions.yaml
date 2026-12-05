@@ -452,6 +452,13 @@ functions:
     incorta: "isNull({x})"
     spark_sql: "{x} IS NULL"
     layers: [physical_formula, business_view, insight, result_set, mv]
+  ISONORAFTER:
+    groups: [scalar]
+    incorta: null
+    spark_sql: null
+    layers: [result_set, mv]
+    notes: "ISONORAFTER(d, MAX(d), DESC) in FILTER(ALLSELECTED(d), ...) is d <= MAX(d) (ASC: d >= MAX(d)): a running total (running_total)"
+    sources: [incorta-result-sets]
   ISCROSSFILTERED:
     groups: [selector]
     incorta: null

@@ -5,10 +5,13 @@ patterns:
     order: 260
     title: "Reads the user's selection"
     dax_shape:
-      description: "SELECTEDVALUE / ISFILTERED / HASONEVALUE / ISINSCOPE"
-      detector: {kind: functions, groups: [selector]}
+      description: "SELECTEDVALUE / ISFILTERED / HASONEVALUE / ISINSCOPE that no selector case resolves"
+      detector: {kind: shape, name: selector}
       applies_to: [measure, column]
-    context: ["IF(HASONEVALUE(x) / ISINSCOPE(x), RANKX(...)[, BLANK()]) is a rank blank on totals, not a selector (the selector match is dropped)"]
+    context:
+      - "IF(HASONEVALUE(x) / ISINSCOPE(x), RANKX(...)[, BLANK()]) is a rank blank on totals, not a selector (the selector match is dropped)"
+      - "SELECTEDVALUE(c[, alt]) and IF(HASONEVALUE(c), VALUES(c)[, alt]) read one value: selector_row_value / selector_filter_pv / selector_switch_pv when every visual that uses the measure groups or filters by c"
+      - "what stays: ISFILTERED, ISINSCOPE, ISCROSSFILTERED, a HASONEVALUE guard, a one-value read of an expression, or a visual where c is neither grouped nor filtered"
     home: todo
     reason: "reads the user's selection: decide a presentation variable or a filter"
     needs_check: true
@@ -17,6 +20,8 @@ patterns:
         incorta: "presentation variable (check)"
         sql_template: null
         result_set: null
+    texts:
+      detail: "{functions}"
     known_differences: []
     sources: [practice]
     verified: {tests: [tests/test_incorta_homes.py]}

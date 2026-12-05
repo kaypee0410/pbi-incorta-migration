@@ -518,6 +518,8 @@ class Translator:
             self.pattern("Ratio")
             return SafeDiv(num, den, alt)
         if name == "IF":
+            if len(a) > 1 and _one_value_read(a[0], a[1]):      # IF(HASONEVALUE(c), VALUES(c)[, alt]) = SELECTEDVALUE
+                return self.func("SELECTEDVALUE", [a[1][2][0]] + list(a[2:3]), ctx)
             c = self.cond(a[0], ctx)
             then = self.tr(a[1], ctx) if len(a) > 1 else Null()
             other = self.tr(a[2], ctx) if len(a) > 2 else Null()
@@ -552,6 +554,13 @@ class Translator:
             self.note("SELECTEDVALUE becomes 'the single value in each row of the visual' (COUNT DISTINCT = 1).")
             return Case(((Bin("=", Agg("COUNT", Col(*col), col[0], True, ctx.pred), Lit(1)),
                           Agg("MAX", Col(*col), col[0], False, ctx.pred)),), alt)
+        if name == "ISONORAFTER":                    # one pair: a >= b (ASC, the default) / a <= b (DESC)
+            if len(a) not in (2, 3):
+                return self.review("ISONORAFTER over several pairs (a lexicographic comparison)")
+            order = str(a[2][1]).upper() if len(a) == 3 and a[2][0] in ("name", "str") else "ASC"
+            if order not in ("ASC", "DESC"):
+                return self.review(f"ISONORAFTER with sort order {order}")
+            return Bin(">=" if order == "ASC" else "<=", self.tr(a[0], ctx), self.tr(a[1], ctx))
         if name == "HASONEVALUE":
             col = self.column_arg(a[0], ctx) if a else None
             if not col:
@@ -1134,6 +1143,13 @@ def _coalesce0(x):
 # ----------------------------------------------------------------------------------------- explanation
 _WORD = {"SUM": "sum of", "AVERAGE": "average of", "MIN": "minimum of", "MAX": "maximum of", "COUNT": "count of",
          "COUNTA": "count of", "DISTINCTCOUNT": "distinct count of", "MEDIAN": "median of"}
+
+
+def _one_value_read(cond, then) -> bool:
+    """IF(HASONEVALUE(c), VALUES(c) | DISTINCT(c), ...): the one value of c, as SELECTEDVALUE(c, ...) reads it."""
+    return (isinstance(cond, tuple) and cond[:2] == ("func", "HASONEVALUE") and len(cond[2]) == 1
+            and isinstance(then, tuple) and then[0] == "func" and then[1] in ("VALUES", "DISTINCT")
+            and len(then[2]) == 1 and then[2][0] == cond[2][0] and then[2][0][0] == "col")
 
 
 def explain(n, depth: int = 0) -> str:

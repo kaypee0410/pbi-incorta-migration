@@ -205,6 +205,8 @@ def _trigger(rule: str, dax: str) -> str:
     det = (p.get("dax_shape") or {}).get("detector") or {}
     if det.get("kind") == "functions":
         want = L.groups(*det.get("groups") or [])
+    elif rule == "selector" or rule.startswith("selector_"):
+        want = L.group("selector")
     elif rule == "unclassified":
         want = {f for f in fns if f not in L.known_functions}
     elif rule == "relationship_unmapped":

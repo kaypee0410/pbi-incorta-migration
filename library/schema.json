@@ -3,167 +3,595 @@
   "$id": "pbi-insights/library/schema.json",
   "title": "Pattern library (functions.yaml, patterns/*.yaml, incorta_capabilities.yaml)",
   "$defs": {
-    "layer": {"enum": ["physical_formula", "business_view", "insight", "result_set", "mv"]},
-    "text": {"type": "string"},
-    "texts": {"type": "object", "additionalProperties": {"type": "string"}},
+    "layer": {
+      "enum": [
+        "physical_formula",
+        "business_view",
+        "insight",
+        "result_set",
+        "mv"
+      ]
+    },
+    "text": {
+      "type": "string"
+    },
+    "texts": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "string"
+      }
+    },
     "functions": {
       "type": "object",
-      "required": ["version", "functions"],
+      "required": [
+        "version",
+        "functions"
+      ],
       "additionalProperties": false,
       "properties": {
-        "version": {"const": 1},
+        "version": {
+          "const": 1
+        },
         "functions": {
           "type": "object",
-          "propertyNames": {"pattern": "^[A-Z][A-Z0-9_.]*$"},
-          "additionalProperties": {"$ref": "#/$defs/function"}
+          "propertyNames": {
+            "pattern": "^[A-Z][A-Z0-9_.]*$"
+          },
+          "additionalProperties": {
+            "$ref": "#/$defs/function"
+          }
         }
       }
     },
     "function": {
       "type": "object",
-      "required": ["groups", "incorta", "spark_sql", "layers"],
+      "required": [
+        "groups",
+        "incorta",
+        "spark_sql",
+        "layers"
+      ],
       "additionalProperties": false,
       "properties": {
-        "groups": {"type": "array", "items": {"type": "string", "pattern": "^[a-z_]+$"}, "uniqueItems": true},
-        "classified": {"type": "boolean"},
-        "incorta": {"type": ["string", "null"]},
-        "spark_sql": {"type": ["string", "null"]},
-        "layers": {"type": "array", "items": {"$ref": "#/$defs/layer"}, "uniqueItems": true},
+        "groups": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^[a-z_]+$"
+          },
+          "uniqueItems": true
+        },
+        "classified": {
+          "type": "boolean"
+        },
+        "incorta": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "spark_sql": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "layers": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/layer"
+          },
+          "uniqueItems": true
+        },
         "implicit": {
-          "type": "object", "required": ["name", "incorta_function"], "additionalProperties": false,
-          "properties": {"name": {"type": "string"}, "incorta_function": {"type": "string"}}
+          "type": "object",
+          "required": [
+            "name",
+            "incorta_function"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "name": {
+              "type": "string"
+            },
+            "incorta_function": {
+              "type": "string"
+            }
+          }
         },
         "prereq": {
-          "type": "object", "required": ["type", "template"], "additionalProperties": false,
-          "properties": {"type": {"enum": ["schema_join", "base_table", "alias_table"]}, "template": {"type": "string"}}
+          "type": "object",
+          "required": [
+            "type",
+            "template"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "type": {
+              "enum": [
+                "schema_join",
+                "base_table",
+                "alias_table"
+              ]
+            },
+            "template": {
+              "type": "string"
+            }
+          }
         },
-        "notes": {"type": "string"},
-        "sources": {"type": "array", "items": {"type": "string"}}
+        "notes": {
+          "type": "string"
+        },
+        "sources": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
       }
     },
     "detector": {
       "type": "object",
-      "required": ["kind"],
+      "required": [
+        "kind"
+      ],
       "additionalProperties": false,
       "properties": {
-        "kind": {"enum": ["functions", "shape", "context", "default", "plan", "tab", "engine"]},
-        "groups": {"type": "array", "items": {"type": "string"}, "minItems": 1},
-        "name": {"type": "string"},
-        "params": {"type": "object"}
+        "kind": {
+          "enum": [
+            "functions",
+            "shape",
+            "context",
+            "default",
+            "plan",
+            "tab",
+            "engine"
+          ]
+        },
+        "groups": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "minItems": 1
+        },
+        "name": {
+          "type": "string"
+        },
+        "params": {
+          "type": "object"
+        }
       },
       "allOf": [
-        {"if": {"properties": {"kind": {"const": "functions"}}}, "then": {"required": ["groups"]}},
-        {"if": {"properties": {"kind": {"enum": ["shape", "context", "plan", "tab", "engine"]}}},
-         "then": {"required": ["name"]}}
+        {
+          "if": {
+            "properties": {
+              "kind": {
+                "const": "functions"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "groups"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "kind": {
+                "enum": [
+                  "shape",
+                  "context",
+                  "plan",
+                  "tab",
+                  "engine"
+                ]
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "name"
+            ]
+          }
+        }
       ]
     },
     "implementation": {
       "type": "object",
-      "required": ["layer", "incorta"],
+      "required": [
+        "layer",
+        "incorta"
+      ],
       "additionalProperties": false,
       "properties": {
-        "layer": {"$ref": "#/$defs/layer"},
-        "incorta": {"type": "string"},
-        "sql_template": {"type": ["string", "null"], "pattern": "^[a-z0-9_]+$"},
-        "result_set": {"type": ["string", "null"]}
+        "layer": {
+          "$ref": "#/$defs/layer"
+        },
+        "incorta": {
+          "type": "string"
+        },
+        "sql_template": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^[a-z0-9_]+$"
+        },
+        "result_set": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
       }
     },
     "pattern": {
       "type": "object",
-      "required": ["id", "title", "dax_shape", "context", "implementations", "known_differences", "sources", "verified"],
+      "required": [
+        "id",
+        "title",
+        "dax_shape",
+        "context",
+        "implementations",
+        "known_differences",
+        "sources",
+        "verified"
+      ],
       "additionalProperties": false,
       "properties": {
-        "id": {"type": "string", "pattern": "^[a-z][a-z0-9_]*$"},
-        "order": {"type": "integer", "minimum": 1},
-        "title": {"type": "string"},
+        "id": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9_]*$"
+        },
+        "order": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "title": {
+          "type": "string"
+        },
         "dax_shape": {
-          "type": "object", "required": ["description", "detector", "applies_to"], "additionalProperties": false,
+          "type": "object",
+          "required": [
+            "description",
+            "detector",
+            "applies_to"
+          ],
+          "additionalProperties": false,
           "properties": {
-            "description": {"type": "string"},
-            "detector": {"$ref": "#/$defs/detector"},
-            "applies_to": {"type": "array", "minItems": 1, "uniqueItems": true,
-                           "items": {"enum": ["measure", "column", "insight", "tab", "table"]}}
+            "description": {
+              "type": "string"
+            },
+            "detector": {
+              "$ref": "#/$defs/detector"
+            },
+            "applies_to": {
+              "type": "array",
+              "minItems": 1,
+              "uniqueItems": true,
+              "items": {
+                "enum": [
+                  "measure",
+                  "column",
+                  "insight",
+                  "tab",
+                  "table"
+                ]
+              }
+            }
           }
         },
-        "context": {"type": "array", "items": {"type": "string"}},
-        "home": {"type": "string"},
-        "reason": {"type": "string"},
-        "needs_check": {"type": "boolean"},
-        "implementations": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/implementation"}},
-        "checks": {"$ref": "#/$defs/texts"},
-        "texts": {"$ref": "#/$defs/texts"},
-        "known_differences": {"type": "array", "items": {"type": "string"}},
-        "sources": {"type": "array", "minItems": 1, "items": {"type": "string"}},
+        "context": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "home": {
+          "type": "string"
+        },
+        "reason": {
+          "type": "string"
+        },
+        "needs_check": {
+          "type": "boolean"
+        },
+        "implementations": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "$ref": "#/$defs/implementation"
+          }
+        },
+        "checks": {
+          "$ref": "#/$defs/texts"
+        },
+        "texts": {
+          "$ref": "#/$defs/texts"
+        },
+        "known_differences": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "sources": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "string"
+          }
+        },
         "verified": {
-          "type": "object", "additionalProperties": false,
+          "type": "object",
+          "additionalProperties": false,
           "properties": {
-            "tests": {"type": "array", "items": {"type": "string", "pattern": "^tests/.+\\.py$"}},
+            "tests": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "pattern": "^tests/.+\\.py$"
+              }
+            },
             "corpus": {
-              "type": "object", "additionalProperties": false,
-              "properties": {"reports": {"type": "integer", "minimum": 0},
-                             "measures": {"type": "integer", "minimum": 0},
-                             "visuals": {"type": "integer", "minimum": 0},
-                             "as_of": {"type": "string"}}
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "reports": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "measures": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "visuals": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "as_of": {
+                  "type": "string"
+                }
+              }
             }
           }
         }
       },
       "allOf": [
-        {"if": {"required": ["order"]}, "then": {"required": ["home", "reason", "needs_check"]}}
+        {
+          "if": {
+            "required": [
+              "order"
+            ]
+          },
+          "then": {
+            "required": [
+              "home",
+              "reason",
+              "needs_check"
+            ]
+          }
+        }
       ]
     },
     "family": {
       "type": "object",
-      "required": ["family", "description", "patterns"],
+      "required": [
+        "family",
+        "description",
+        "patterns"
+      ],
       "additionalProperties": false,
       "properties": {
-        "family": {"type": "string", "pattern": "^[a-z][a-z0-9_]*$"},
-        "description": {"type": "string"},
-        "patterns": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/pattern"}}
+        "family": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9_]*$"
+        },
+        "description": {
+          "type": "string"
+        },
+        "patterns": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "$ref": "#/$defs/pattern"
+          }
+        }
       }
     },
     "capabilities": {
       "type": "object",
-      "required": ["version", "homes", "tab_classes", "layers", "confirmed_in_practice", "sources"],
+      "required": [
+        "version",
+        "homes",
+        "tab_classes",
+        "layers",
+        "confirmed_in_practice",
+        "sources"
+      ],
       "additionalProperties": false,
       "properties": {
-        "version": {"const": 1},
+        "version": {
+          "const": 1
+        },
         "homes": {
-          "type": "array", "minItems": 2,
+          "type": "array",
+          "minItems": 2,
           "items": {
-            "type": "object", "required": ["id", "layer", "description"], "additionalProperties": false,
-            "properties": {"id": {"type": "string"}, "layer": {"oneOf": [{"$ref": "#/$defs/layer"}, {"type": "null"}]},
-                           "direct": {"type": "boolean"}, "decide": {"type": "boolean"},
-                           "description": {"type": "string"}}
+            "type": "object",
+            "required": [
+              "id",
+              "layer",
+              "description"
+            ],
+            "additionalProperties": false,
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "layer": {
+                "oneOf": [
+                  {
+                    "$ref": "#/$defs/layer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "direct": {
+                "type": "boolean"
+              },
+              "decide": {
+                "type": "boolean"
+              },
+              "description": {
+                "type": "string"
+              }
+            }
           }
         },
         "tab_classes": {
           "type": "array",
-          "items": {"type": "object", "required": ["id", "when"], "additionalProperties": false,
-                    "properties": {"id": {"type": "string"}, "when": {"type": "string"}}}
+          "items": {
+            "type": "object",
+            "required": [
+              "id",
+              "when"
+            ],
+            "additionalProperties": false,
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "when": {
+                "type": "string"
+              }
+            }
+          }
         },
         "layers": {
           "type": "object",
-          "propertyNames": {"$ref": "#/$defs/layer"},
+          "propertyNames": {
+            "$ref": "#/$defs/layer"
+          },
           "additionalProperties": {
-            "type": "object", "required": ["name", "supports", "sources"], "additionalProperties": false,
-            "properties": {"name": {"type": "string"}, "supports": {"type": "array", "items": {"type": "string"}},
-                           "does_not_support": {"type": "array", "items": {"type": "string"}},
-                           "requires": {"type": "string"},
-                           "sources": {"type": "array", "items": {"type": "string"}}}
+            "type": "object",
+            "required": [
+              "name",
+              "supports",
+              "sources"
+            ],
+            "additionalProperties": false,
+            "properties": {
+              "name": {
+                "type": "string"
+              },
+              "supports": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "does_not_support": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "requires": {
+                "type": "string"
+              },
+              "sources": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              }
+            }
           }
         },
         "confirmed_in_practice": {
           "type": "array",
-          "items": {"type": "object", "required": ["id", "text"], "additionalProperties": false,
-                    "properties": {"id": {"type": "string"}, "text": {"type": "string"},
-                                   "patterns": {"type": "array", "items": {"type": "string"}}}}
+          "items": {
+            "type": "object",
+            "required": [
+              "id",
+              "text"
+            ],
+            "additionalProperties": false,
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "text": {
+                "type": "string"
+              },
+              "patterns": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              }
+            }
+          }
         },
-        "not_in_docs": {"type": "array", "items": {"type": "string"}},
+        "not_in_docs": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
         "sources": {
           "type": "object",
-          "additionalProperties": {"type": "object", "required": ["url", "confirms"], "additionalProperties": false,
-                                   "properties": {"url": {"type": ["string", "null"]}, "confirms": {"type": "string"}}}
+          "additionalProperties": {
+            "type": "object",
+            "required": [
+              "url",
+              "confirms"
+            ],
+            "additionalProperties": false,
+            "properties": {
+              "url": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "confirms": {
+                "type": "string"
+              }
+            }
+          }
+        },
+        "presentation_variables": {
+          "type": "object",
+          "required": [
+            "ref_syntax",
+            "confirmed",
+            "placeholder"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "ref_syntax": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "confirmed": {
+              "type": "boolean"
+            },
+            "placeholder": {
+              "type": "string"
+            },
+            "note": {
+              "type": "string"
+            }
+          }
         }
       }
     }

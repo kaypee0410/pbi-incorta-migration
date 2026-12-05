@@ -25,10 +25,13 @@ def model_and_layout():
     sales = next(t for t in m["model"]["tables"] if t["name"] == "Sales")
     sales["measures"].append({"name": "Listed Sales",
                               "expression": "CALCULATE([Total Sales], TREATAS(VALUES(SkuList[SKU]), Sales[SKU]))"})
+    sales["measures"].append({"name": "Listed SKUs", "expression": "COUNTROWS(SkuList)"})
     lay = layout()
     lay["sections"].append({"name": "s9", "displayName": "Listed", "ordinal": 9, "width": 1280, "height": 720,
                             "filters": "[]", "config": "{}",
-                            "visualContainers": [_visual(1, "card", {"Values": [("Sales", "Listed Sales", "Measure")]})]})
+                            "visualContainers": [_visual(1, "card", {"Values": [("Sales", "Listed Sales", "Measure")]}),
+                                                 _visual(2, "card", {"Values": [("Sales", "Listed SKUs", "Measure")]},
+                                                         220)]})
     return m, lay
 
 
@@ -110,7 +113,7 @@ def test_sheets_and_tabs_folder(result):
         assert name in bp.sheetnames
     prereqs = list(bp["Schema Prereqs"].iter_rows(values_only=True))
     types = sorted(r[0] for r in prereqs[1:])
-    assert types == ["key_flag", "key_flag", "scope_flag", "source_mv"]            # deduplicated report-wide
+    assert types == ["calc_table_mv", "key_flag", "key_flag", "scope_flag", "source_mv"]   # deduplicated report-wide
     key = next(r for r in prereqs if r[0] == "key_flag" and "SkuList" in r[1])
     assert key[3].endswith(".in_skulist_keys") and key[7].endswith(key[3].split(".")[0])   # X's MV -> Y's MV
     assert " -> " in key[7]
@@ -154,3 +157,13 @@ def test_flag_sql_runs_in_duckdb():
 def test_run_order_puts_x_before_y():
     mvs = [{"name": "Y_MV", "after": ["X_MV"]}, {"name": "Z_MV"}, {"name": "X_MV"}]
     assert [m["name"] for m in run_order(mvs)] == ["Z_MV", "X_MV", "Y_MV"]
+
+
+def test_a_calculated_table_is_a_prerequisite_not_a_home(result):
+    """COUNTROWS(SkuList) keeps its own home; SkuList (a DAX calculated table) is a calc_table_mv prerequisite."""
+    res, _said, _out = result
+    plan = res.data["incorta"]
+    assert next(m for m in plan["measures"] if m["measure"] == "Listed SKUs")["home"] == "insight_formula"
+    tab = next(t for t in plan["tab_closure"]["tabs"] if t["name"] == "Listed")
+    calc = [p for p in tab["schema_prereqs"] if p["type"] == "calc_table_mv"]
+    assert [p["tables"] for p in calc] == [["SkuList"]] and "Listed SKUs" in calc[0]["measures"]

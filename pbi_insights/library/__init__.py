@@ -151,6 +151,17 @@ class Library:
     def todo_home(self) -> str:
         return next(h["id"] for h in self.capabilities["homes"] if h.get("decide"))
 
+    def pv_ref(self, name: str) -> str:
+        """How a formula reads presentation variable `name`: the confirmed syntax, else the placeholder."""
+        pv = self.capabilities.get("presentation_variables") or {}
+        syntax = pv.get("ref_syntax") if pv.get("confirmed") and pv.get("ref_syntax") else None
+        return (syntax or pv.get("placeholder") or "<PV_REF:{name}>").format(name=name)
+
+    @property
+    def pv_confirmed(self) -> bool:
+        pv = self.capabilities.get("presentation_variables") or {}
+        return bool(pv.get("confirmed") and pv.get("ref_syntax"))
+
     @property
     def tab_classes(self) -> tuple:
         return tuple(c["id"] for c in self.capabilities["tab_classes"])

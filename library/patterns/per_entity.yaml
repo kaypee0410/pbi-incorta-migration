@@ -33,7 +33,7 @@ patterns:
     order: 190
     title: "Running total"
     dax_shape:
-      description: "CALCULATE with FILTER(ALL(date), date <= MAX(date))"
+      description: "CALCULATE with FILTER(ALL(date), date <= MAX(date)), or FILTER(ALLSELECTED(date), ISONORAFTER(date, MAX(date), DESC)) (the quick-measure form)"
       detector: {kind: shape, name: running_total}
       applies_to: [measure]
     context: ["the FILTER(ALL(d)) of a running total is not a level-based total: the filter_removal match on ALL / ALLSELECTED / REMOVEFILTERS is dropped"]

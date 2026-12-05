@@ -386,13 +386,38 @@ class IncortaPlanner:
         self.checks.append(c)
         return c["id"]
 
-    def formula(self, ir, level_dims=None, rank_dims=None, inline=False):
+    def formula(self, ir, level_dims=None, rank_dims=None, inline=False, plan=None):
         f = ToolFormula("incorta", namer=self.names.full, key_of=self.key_of, level_dims=level_dims,
-                        rank_dims=rank_dims, typer=self.ctype)
+                        rank_dims=rank_dims, typer=self.ctype, pv=self._pv_refs(plan))
         try:
             return f.r(current_rows(ir, getattr(self, "pm", None))), f.used
         except _Unsupported:
             return None, f.used
+
+    def _pv_refs(self, plan=None) -> dict:
+        """(table, column) -> how a formula reads its presentation variable (selector cases ii / iii), except for the
+        insight's own grouping columns, where SELECTEDVALUE is the row's value (case i)."""
+        eng = getattr(self, "home_engine", None)
+        if eng is None or not eng.pvs:
+            return {}
+        dims = {(d["table"], d["column"]) for d in (plan or {}).get("dims") or []}
+        return {c: lib().pv_ref(e["name"]) for c, e in eng.pvs.items() if c not in dims}
+
+    def presentation_variables(self) -> list[dict]:
+        """The presentation variables the formulas read (selector cases ii / iii); one Manual Check while the syntax
+        is not confirmed (library/incorta_capabilities.yaml presentation_variables)."""
+        eng = getattr(self, "home_engine", None)
+        out = [{"name": e["name"], "table": t, "column": c, "bound_to": f"{t}[{c}]", "kind": ", ".join(e["kinds"]),
+                "default": ", ".join(e["defaults"]), "reference": lib().pv_ref(e["name"]),
+                "measures": list(e["measures"])}
+               for (t, c), e in sorted((eng.pvs if eng else {}).items())]
+        if out and not lib().pv_confirmed:
+            ph = lib().pv_ref("name")
+            self.check(", ".join(p["name"] for p in out), T("selector_filter_pv", "manual_check", manual=MANUAL,
+                                                            placeholder=ph),
+                       ", ".join(dict.fromkeys(m for p in out for m in p["measures"])),
+                       T("selector_filter_pv", "syntax_unconfirmed", placeholder=ph), "High")
+        return out
 
     def key_of(self, table: str) -> str | None:
         t = self.table_rows.get(table) if hasattr(self, "table_rows") else None
@@ -2875,7 +2900,7 @@ class IncortaPlanner:
         text, _ = self.formula(
             ir, level_dims=lambda n: self._dims_except(plan, n.tables, n.columns, n.keep),
             rank_dims=lambda n: self._dims_except(plan, [x for x in n.over if isinstance(x, str)],
-                                                  [x for x in n.over if isinstance(x, Col)]))
+                                                  [x for x in n.over if isinstance(x, Col)]), plan=plan)
         return text
 
     def _dims_except(self, plan, tables, columns, keep=()) -> list[str]:
@@ -3196,6 +3221,7 @@ class IncortaPlanner:
                 "rows": t.get("rows"), "status": t["status"], "notes": t["notes"] + ([t["reason"]] if t.get("reason") else []),
                 "types": {self.names.column(name, c): self.ctype(name, c) for c in loaded}})
         needs = [m for m in self.measure_rows if m["status"] == NEEDS_DESIGN]
+        pvs = self.presentation_variables()          # before the summary: its Manual Check counts
         summary = {
             "report": self.report_name, "schema": self.names.schema, "business_schema": self.names.bs,
             "dashboard": self.report_name, "tabs": [p.get("name") for p in self.report.get("pages", [])],
@@ -3224,6 +3250,7 @@ class IncortaPlanner:
                 "dashboard_filters": self.filters, "decisions": self.decisions, "manual_checks": self.checks,
                 "filter_reach": {"before": self.reach_before, "after": self.reach_after},
                 "pq_lineage": self._lineage(), "tab_closure": self.tab_closure, "flags": self.flags,
+                "presentation_variables": pvs,
                 "names": {"schema": self.names.schema, "business_schema": self.names.bs,
                           "objects": self.names.objects, "raw": self.names.raw,
                           "columns": {f"{t}[{c}]": self.names.column(t, c) for (t, c) in self.cols}}}

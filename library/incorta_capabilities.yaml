@@ -102,6 +102,15 @@ not_in_docs:
   - "Fiscal years and custom calendars for ago() / toDate(): hence the time-series check."
   - "The base-table page names many-to-many joins as something a base table can handle; the library still sends many-to-many to an MV (safer)."
 
+# How an Incorta formula reads a presentation variable. The library's formula templates write the placeholder;
+# ref_syntax ({name} = the variable's name) replaces it once confirmed. While ref_syntax is null the placeholder stays
+# in the formula and the build plan carries a Manual Check (confirm the syntax, then replace it).
+presentation_variables:
+  ref_syntax: null
+  confirmed: false
+  placeholder: "<PV_REF:{name}>"
+  note: "to be confirmed on the target Incorta version"
+
 sources:
   incorta-formula-column:
     url: "https://docs.incorta.com/latest/concepts-physical-schema-table-formula-column"

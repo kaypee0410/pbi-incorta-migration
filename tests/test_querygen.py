@@ -265,3 +265,19 @@ def test_the_test_run_knows_every_table_a_query_reads(model):
     _index_join_keys(con, model, frames, lambda t: f"vw_{t.lower()}")
     indexed = {r[0] for r in con.execute("SELECT tbl_name FROM sqlite_master WHERE type = 'index'")}
     assert indexed == {"vw_sales", "vw_store"}
+
+
+@pytest.mark.parametrize("order, op", [("DESC", "<="), ("ASC", ">="), ("", ">=")])
+def test_isonorafter_is_the_comparison_it_stands_for(order, op):
+    """ISONORAFTER(d, MAX(d), DESC) (Power BI's running-total quick measure) is d <= MAX(d); ASC (the default) >=."""
+    arg = f", {order}" if order else ""
+    quick, _ = _query(f"CALCULATE([Total], FILTER(ALLSELECTED(Sales[Day]), ISONORAFTER(Sales[Day], MAX(Sales[Day]){arg})))",
+                      REGION)
+    hand, _ = _query(f"CALCULATE([Total], FILTER(ALLSELECTED(Sales[Day]), Sales[Day] {op} MAX(Sales[Day])))", REGION)
+    assert quick.sql == hand.sql and quick.reviews == hand.reviews
+
+
+def test_isonorafter_over_several_pairs_is_flagged():
+    plan, _ = _query("CALCULATE([Total], FILTER(ALL(Sales), ISONORAFTER(Sales[Day], MAX(Sales[Day]), DESC, "
+                     "Sales[Amount], MAX(Sales[Amount]), DESC)))", REGION)
+    assert any("ISONORAFTER" in r for r in plan.reviews)

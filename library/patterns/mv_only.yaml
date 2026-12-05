@@ -3,47 +3,48 @@ description: "Logic an insight cannot express: the measure's home is a materiali
 patterns:
   - id: many_to_many
     order: 220
-    title: "Many-to-many relationship"
+    title: "Filter crossing a many-to-many relationship"
     dax_shape:
-      description: "A many-to-many relationship on the aggregated table"
+      description: "A grouping column or filter of a visual that uses the measure comes from the far side of a many-to-many relationship of the aggregated table, and is not that relationship's key"
       detector: {kind: shape, name: many_to_many}
       applies_to: [measure]
-    context: []
+    context:
+      - "the visuals that use the measure (its usage: grouping columns, slicers, page / report / visual filters), dependencies included"
+      - "the far side filters the aggregated table only through the relationship (a one-direction relationship filters from its 'to' table only)"
+      - "no crossing column: the measure keeps the home its own DAX gives"
+      - "only the relationship's key crosses: bridge_mv, the measure keeps its home"
     home: mv
-    reason: "a many-to-many relationship has no Incorta join: resolve it in an MV"
+    reason: "a filter crosses a many-to-many relationship on a column the aggregated table does not have: resolve it in an MV"
     needs_check: false
     implementations:
       - layer: mv
-        incorta: "MV"
+        incorta: "MV at the grain of the aggregated table and the crossing columns"
         sql_template: null
         result_set: null
     texts:
-      detail: "many-to-many {from_table} - {to_table}"
+      detail: "a filter on {columns} crosses the many-to-many {from_table} - {to_table}; {fact} has no such column, so no flag can carry it"
     known_differences:
-      - "A base table can handle a many-to-many join (Incorta docs); the library keeps the MV (safer)."
+      - "A static 0/1 flag cannot carry a slicer value from a column the aggregated table does not have: only a crossing on the relationship key is exact without an MV (bridge_mv)."
     sources: [incorta-base-table]
     verified: {tests: [tests/test_incorta_homes.py]}
 
-  - id: calculated_table
-    order: 230
-    title: "Aggregates a DAX calculated table"
+  - id: bridge_mv
+    title: "Many-to-many bridge (distinct keys)"
     dax_shape:
-      description: "Aggregates a DAX calculated table"
-      detector: {kind: shape, name: calculated_table}
+      description: "Only the many-to-many relationship's key crosses it (a grouping column or slicer on the far table's key)"
+      detector: {kind: shape, name: "HomeEngine.m2m_crossings (key only)"}
       applies_to: [measure]
-    context: []
-    home: mv
-    reason: "a DAX calculated table is rebuilt as an MV"
-    needs_check: false
+    context:
+      - "the bridge's key is unique: both ends join to it child -> parent, and the slicer / grouping column sits on the bridge's key, which filters both ends"
     implementations:
       - layer: mv
-        incorta: "MV"
+        incorta: "<near>_<far>_BRIDGE_MV: SELECT DISTINCT key FROM both ends (UNION)"
         sql_template: null
         result_set: null
     texts:
-      detail: "aggregates calculated table {tables}"
+      reason: "build a bridge MV of the distinct {key} values of {near} and {far} (UNION, DISTINCT): both join to it child -> parent; put the slicer / grouping column on the bridge's key, which then filters both ({columns}); the measure keeps its home"
     known_differences: []
-    sources: [project-spec]
+    sources: [incorta-base-table]
     verified: {tests: [tests/test_incorta_homes.py]}
 
   - id: table_build

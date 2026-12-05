@@ -36,6 +36,19 @@ library/
   keeps a function out of the known set (a measure that calls it is `unclassified`). `implicit` maps a visual's
   implicit aggregate (Sum, CountDistinct ...) to its Incorta function; `prereq` makes TREATAS / CROSSFILTER /
   USERELATIONSHIP schema prerequisites.
+- **Usage.** Some shape detectors read where the measure is used (`ctx["usage"]`, from `TabAnalyzer.usage()`: per
+  visual that shows the measure or a measure that depends on it, its grouping columns and its slicer / page / report /
+  visual filter columns). `many_to_many` fires only when such a column crosses a many-to-many relationship to reach
+  the aggregated table (only the relationship's key crossing: `bridge_mv` prerequisite, the home stays). The selector
+  cases (`selector.yaml`) resolve SELECTEDVALUE / IF(HASONEVALUE(c), VALUES(c)) by where `c` is used: grouping column
+  (`selector_row_value`), slicer / filter column (`selector_filter_pv`) or a disconnected table switching measures
+  (`selector_switch_pv`); `selector` (todo) is what no case resolves. A measure on no tab keeps the todo.
+- **Presentation variables.** `incorta_capabilities.yaml` `presentation_variables` holds how a formula reads one
+  (`ref_syntax`, `{name}` = the variable). Until `confirmed: true` the formulas write the placeholder
+  (`<PV_REF:name>`) and the build plan carries one High Manual Check; `plan["presentation_variables"]` lists each
+  variable, the filter it is bound to, its default (SELECTEDVALUE's alternate) and the measures that read it.
+- **Calculated tables** are no reason for a home: `calc_table_mv` is a schema prerequisite of the tab (the table's
+  MV first; exact, since Power BI computes it at refresh and no slicer changes its rows).
 
 The library is loaded once per process (`lib()`, cached). `PBI_LIBRARY_DIR` points the engine at another copy (for
 an experiment); the default is `library/` in the repository.

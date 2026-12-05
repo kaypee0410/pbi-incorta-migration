@@ -51,6 +51,27 @@ patterns:
     sources: [project-spec]
     verified: {tests: [tests/test_incorta_tabs.py]}
 
+  - id: calc_table_mv
+    title: "Aggregates a DAX calculated table"
+    dax_shape:
+      description: "A measure aggregates a DAX calculated table"
+      detector: {kind: shape, name: "HomeEngine.calc_tables (tabs.schema_prereqs)"}
+      applies_to: [table]
+    context:
+      - "the measure keeps the home its own DAX gives; the table is built first as its own MV"
+      - "exact: Power BI computes a calculated table at refresh, so no slicer or filter changes its rows"
+      - "field and what-if parameter tables are not calculated tables here (parameter_table)"
+    implementations:
+      - layer: mv
+        incorta: "the table's MV (Materialized view (calculated table) in the source map), before the insights that use it"
+        sql_template: null
+        result_set: null
+    texts:
+      reason: "build the {table} MV first (a DAX calculated table: computed at refresh, no slicer changes its rows); its measures keep their homes"
+    known_differences: []
+    sources: [project-spec]
+    verified: {tests: [tests/test_incorta_homes.py, tests/test_incorta_tabs.py]}
+
   - id: source_mv
     title: "Table built with Power Query steps"
     dax_shape:

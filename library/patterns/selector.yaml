@@ -1,0 +1,80 @@
+family: selector
+description: "One value of the user's selection (SELECTEDVALUE(c[, alt]), IF(HASONEVALUE(c), VALUES(c)[, alt])), by where c is used in the visuals that show the measure (its usage, dependencies included). Every call and every visual must resolve, else the selector rule (todo) stays."
+patterns:
+  - id: selector_row_value
+    order: 255
+    title: "One value read on the visual's rows"
+    dax_shape:
+      description: "SELECTEDVALUE(c[, alt]) / IF(HASONEVALUE(c), VALUES(c)[, alt]) where c is a grouping column of the visual"
+      detector: {kind: shape, name: selector_row_value}
+      applies_to: [measure]
+    context: ["c is a grouping column of every visual that uses the measure where it is not a filter column"]
+    home: insight_formula
+    reason: "the one value is the row's value of the grouping column"
+    needs_check: false
+    implementations:
+      - layer: insight
+        incorta: "if(distinct(c) = 1, max(c), alt): the row's value; alt on total rows, as in Power BI"
+        sql_template: null
+        result_set: null
+    texts:
+      detail: "{columns} grouped by the visual"
+    known_differences: []
+    sources: [incorta-aggregation]
+    verified: {tests: [tests/test_incorta_homes.py]}
+
+  - id: selector_filter_pv
+    order: 256
+    title: "Value of a dashboard filter (presentation variable)"
+    dax_shape:
+      description: "SELECTEDVALUE(c[, alt]) / IF(HASONEVALUE(c), VALUES(c)[, alt]) where c is a slicer or filter column of the visual, the value used as a scalar (dates, numbers, comparisons)"
+      detector: {kind: shape, name: selector_filter_pv}
+      applies_to: [measure]
+    context: ["the presentation variable is bound to the dashboard filter on c; its default is SELECTEDVALUE's alternate (blank without one)"]
+    home: insight_formula
+    reason: "the selected value is a presentation variable bound to the dashboard filter"
+    needs_check: true
+    implementations:
+      - layer: insight
+        incorta: "<PV_REF:name> in the formula (incorta_capabilities.yaml presentation_variables)"
+        sql_template: null
+        result_set: null
+    checks:
+      pv: "presentation variable {name} bound to the dashboard filter on {column} (default {default}): Power BI gives {default} when several values are selected; {syntax}"
+    texts:
+      detail: "{columns} filtered on the tab: presentation variable"
+      name: "pv_{column}"
+      kind: "filter value"
+      syntax_unconfirmed: "confirm the presentation variable syntax (incorta_capabilities.yaml presentation_variables.ref_syntax), then replace {placeholder}"
+      syntax_confirmed: "written as {ref}"
+      default_blank: "blank"
+      manual_check: "{manual} presentation variable syntax: the formulas write {placeholder}; set presentation_variables.ref_syntax in library/incorta_capabilities.yaml once confirmed on the target Incorta version"
+    known_differences:
+      - "Several selected values: Power BI's SELECTEDVALUE gives the alternate; a single-value presentation variable keeps one value (check)."
+    sources: [practice]
+    verified: {tests: [tests/test_incorta_homes.py]}
+
+  - id: selector_switch_pv
+    order: 257
+    title: "Parameter table switching measures (presentation variable)"
+    dax_shape:
+      description: "SWITCH / IF on SELECTEDVALUE(P[c]) choosing between measures, P a disconnected parameter table filtered on the tab"
+      detector: {kind: shape, name: selector_switch_pv}
+      applies_to: [measure]
+    context: ["P has no relationship; the presentation variable lists P[c]'s values; the formula is case(<PV_REF:name> = v1, m1, <PV_REF:name> = v2, m2, ..., else)"]
+    home: insight_formula
+    reason: "a parameter table switching measures is a presentation variable with a list of values"
+    needs_check: true
+    implementations:
+      - layer: insight
+        incorta: "case(<PV_REF:name> = v1, m1, <PV_REF:name> = v2, m2, ..., else)"
+        sql_template: null
+        result_set: null
+    checks:
+      pv: "presentation variable {name} lists the values of {column} (default {default}); {syntax}"
+    texts:
+      detail: "{columns} switches measures: presentation variable with a list"
+      kind: "parameter switch"
+    known_differences: []
+    sources: [practice]
+    verified: {tests: [tests/test_incorta_homes.py]}

@@ -59,8 +59,9 @@ class ToolFormula:
     names the column counted for COUNTROWS; `level_dims` / `rank_dims` are the insight's grouping columns
     used for groupBy() in level-based totals and ranks (empty: groupBy() with no columns)."""
 
-    def __init__(self, tool: str, namer=None, key_of=None, level_dims=None, rank_dims=None, typer=None):
+    def __init__(self, tool: str, namer=None, key_of=None, level_dims=None, rank_dims=None, typer=None, pv=None):
         self.tool = tool
+        self.pv = pv or {}                 # (table, column) -> how the formula reads its presentation variable
         self.typer = typer                 # (table, column) -> "string" / "long" / ... for casts in concat()
         self.namer = namer
         self.key_of = key_of
@@ -177,6 +178,9 @@ class ToolFormula:
         if (len(n.whens) == 1 and isinstance(default, Null) and _is_one_value_guard(n.whens[0][0])
                 and isinstance(n.whens[0][1], Rank)):
             return self.r(n.whens[0][1])            # IF(HASONEVALUE(x), RANKX(...)): hide the total row instead
+        pv = self._pv_read(n)
+        if pv is not None:                          # SELECTEDVALUE(c, alt) of a dashboard filter: its variable
+            return pv
         if t == "tableau":
             parts = [f"IF {self.r(c)} THEN {self.r(v)}" if i == 0 else f"ELSEIF {self.r(c)} THEN {self.r(v)}"
                      for i, (c, v) in enumerate(n.whens)]
@@ -186,10 +190,25 @@ class ToolFormula:
         if t == "quicksight":
             args = [x for c, v in n.whens for x in (self.r(c), self.r(v))]
             return f"ifelse({', '.join(args)}, {self.r(default)})"
+        conds = [_unparen(self.r(c)) for c, _v in n.whens]
+        if len(n.whens) > 1 and self.pv and all(any(ref in c for ref in self.pv.values()) for c in conds):
+            # a parameter table switching measures (selector case iii): case(<PV> = v1, m1, <PV> = v2, m2, else)
+            args = [x for c, (_w, v) in zip(conds, n.whens) for x in (c, self.r(v))]
+            return f"case({', '.join(args + [self.r(default)])})"
         out = self.r(default)
-        for c, v in reversed(n.whens):
-            out = f"if({_unparen(self.r(c))}, {self.r(v)}, {out})"
+        for c, v in zip(reversed(conds), [v for _c, v in reversed(n.whens)]):
+            out = f"if({c}, {self.r(v)}, {out})"
         return out
+
+    def _pv_read(self, n: Case) -> str | None:
+        """SELECTEDVALUE(c, alt) = case(distinct(c) = 1, max(c), alt) where c has a presentation variable here (a
+        dashboard filter column the insight does not group by): the variable, whose default is alt."""
+        if not self.pv or len(n.whens) != 1 or not _is_one_value_guard(n.whens[0][0]):
+            return None
+        g, v = n.whens[0][0].left.arg, n.whens[0][1]
+        if isinstance(v, Agg) and v.func == "MAX" and not v.distinct and isinstance(v.arg, Col) and isinstance(g, Col)                 and (g.table, g.column) == (v.arg.table, v.arg.column):
+            return self.pv.get((g.table, g.column))
+        return None
 
     def agg(self, a: Agg) -> str:
         t = self.tool

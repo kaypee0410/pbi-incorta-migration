@@ -106,9 +106,9 @@ MEASURE_CASES = [
     ("COUNTROWS(TOPN(5, Sales, Sales[Amount]))", "topn", "result_set"),
     ("CALCULATE([Total], FILTER(ALL(Calendar[Date]), Calendar[Date] <= MAX(Calendar[Date])))", "running_total",
      "result_set"),
+    ("CALCULATE([Total], FILTER(ALLSELECTED(Calendar[Date]), ISONORAFTER(Calendar[Date], MAX(Calendar[Date]), DESC)))",
+     "running_total", "result_set"),                      # the quick-measure form
     ("SUMX(Product, COUNTROWS(RELATEDTABLE(Sales)))", "relatedtable", "result_set"),
-    ("COUNTROWS(Tags)", "many_to_many", "mv"),
-    ("COUNTROWS(CalcT)", "calculated_table", "mv"),
     ("COUNTROWS(UNION(VALUES(Sales[ProductID]), VALUES(Budget[ProductID])))", "table_build", "mv"),
     ("CALCULATE(SUM(Contract[Value]), FILTER(Contract, Contract[Start] <= MAX(Calendar[Date]) && "
      "Contract[End] >= MAX(Calendar[Date])))", "snapshot", "mv"),
@@ -345,5 +345,85 @@ def test_settings_from_env():
 
 def test_every_rule_is_tested():
     tested = {c[1] for c in MEASURE_CASES} | {"parameter_table", "calc_column_row", "calc_column_agg",
-                                              "ignore_filter"}       # tab context: tests/test_ignore_filter.py
+                                              "ignore_filter",       # tab context: tests/test_ignore_filter.py
+                                              "many_to_many",        # usage: test_many_to_many_only_when_...
+                                              "selector_row_value", "selector_filter_pv",
+                                              "selector_switch_pv"}  # usage: test_selector_cases
     assert {r.id for r in RULES} == tested - {"arithmetic"}           # arithmetic is the default, not a table row
+
+
+def test_a_calculated_table_keeps_the_measure_home_and_is_a_prerequisite():
+    """Aggregating a DAX calculated table is not a reason for an MV home: the table is computed at refresh (no slicer
+    changes its rows), so it is built first as its own MV and the measure keeps the home its own DAX gives."""
+    e = engine({"M": "COUNTROWS(CalcT)", "R": "RANKX(ALL(CalcT[ProductID]), [M])"})
+    assert e.measure_home("M").home == "insight_formula" and e.measure_home("R").home == "rank"
+    assert "CalcT" in e.calc_tables and "CalcT" in e.calc_table_mv("CalcT") and e.calc_table_mv("Sales") == ""
+
+
+def ctx(grouping=(), filters=()) -> dict:
+    """One visual's usage context (analyze/tabs.py TabAnalyzer.usage)."""
+    return {"tab": "T", "visual": "T-01", "grouping": frozenset(grouping), "filters": frozenset(filters)}
+
+
+@pytest.mark.parametrize("usage, home, rule, bridge", [
+    ([], "insight_formula", "aggregate", False),                                       # on no tab
+    ([ctx(grouping=[("Tags", "Tag")])], "insight_formula", "aggregate", False),        # the near side: no crossing
+    ([ctx(filters=[("Segment", "SegmentID")])], "insight_formula", "aggregate", True),  # only the key crosses
+    ([ctx(grouping=[("Segment", "Name")])], "mv", "many_to_many", False),              # another far column
+    ([ctx(), ctx(filters=[("Segment", "Name")])], "mv", "many_to_many", False),        # on one visual is enough
+])
+def test_many_to_many_only_when_a_filter_crosses_it(usage, home, rule, bridge):
+    """Tags[SegmentID] *-* Segment[SegmentID], one direction (Segment filters Tags)."""
+    e = engine({"Tag Rows": "COUNTROWS(Tags)", "Twice": "[Tag Rows] * 2"})
+    e.usage = {"Tag Rows": usage}
+    h = e.measure_home("Tag Rows")
+    assert (h.home, h.rule) == (home, rule), h.reason
+    assert [p["type"] for p in h.prereqs] == (["bridge_mv"] if bridge else [])
+    assert not h.needs_check
+    assert e.measure_home("Twice").home == home                  # a measure on it follows (inherits)
+
+
+def test_many_to_many_one_direction_does_not_filter_back():
+    """Tags does not filter Segment (one direction, Segment is the 'to' table): a Tags column crosses nothing."""
+    e = engine({"Segments": "COUNTROWS(Segment)"})
+    e.usage = {"Segments": [ctx(grouping=[("Tags", "Tag")])]}
+    assert e.measure_home("Segments").rule != "many_to_many"
+
+
+CAT, MONTH, PARAM = ("Product", "Category"), ("Calendar", "Date"), ("Param", "Param")
+SWITCH = 'SWITCH(SELECTEDVALUE(Param[Param]), "Amount", [Total], "Qty", SUM(Sales[Qty]))'
+
+
+@pytest.mark.parametrize("dax, usage, rule, home", [
+    # (i) the grouping column: the row's value, no prompt
+    ('SELECTEDVALUE(Product[Category], "All")', [ctx(grouping=[CAT])], "selector_row_value", "insight_formula"),
+    ('IF(HASONEVALUE(Product[Category]), VALUES(Product[Category]), "All")', [ctx(grouping=[CAT])],
+     "selector_row_value", "insight_formula"),
+    # (ii) a slicer / filter column used as a scalar: presentation variable
+    ("CALCULATE([Total], Calendar[Date] <= SELECTEDVALUE(Calendar[Date]))", [ctx(filters=[MONTH])],
+     "selector_filter_pv", "insight_formula"),
+    # (iii) a disconnected parameter table switching measures: presentation variable with a list
+    (SWITCH, [ctx(filters=[PARAM])], "selector_switch_pv", "insight_formula"),
+    # what stays a decision
+    ('SELECTEDVALUE(Product[Category], "All")', [], "selector", "todo"),                       # on no tab
+    ('SELECTEDVALUE(Product[Category], "All")', [ctx(grouping=[CAT]), ctx()], "selector", "todo"),  # one visual: no
+    ('IF(ISFILTERED(Product[Category]), 1, 0)', [ctx(filters=[CAT])], "selector", "todo"),
+    ('IF(HASONEVALUE(Product[Category]), [Total])', [ctx(grouping=[CAT])], "selector", "todo"),     # a guard
+])
+def test_selector_cases(dax, usage, rule, home):
+    e = engine({**BASE, "M": dax, "On M": "[M]"})
+    e.usage = {"M": usage}
+    h = e.measure_home("M")
+    assert rule in [m.rule.id for m in h.matches] and h.home == home, (h.rule, h.reason)
+    if rule != "selector":
+        assert "selector" not in [m.rule.id for m in h.matches] and "parameter_table" not in [m.rule.id for m in h.matches]
+    assert e.measure_home("On M").home == home                 # inherited measures follow
+
+
+def test_presentation_variables_are_registered_with_their_default():
+    e = engine({"M": 'IF(SELECTEDVALUE(Calendar[Date], DATE(2025, 1, 31)) > DATE(2024, 12, 31), 1, 0)', "S": SWITCH, **BASE})
+    e.usage = {"M": [ctx(filters=[MONTH])], "S": [ctx(filters=[PARAM])]}
+    hm, hs = e.measure_home("M"), e.measure_home("S")
+    assert hm.needs_check and "pv_calendar_date" in hm.checks[0] and "<PV_REF:pv_calendar_date>" in hm.checks[0]
+    assert e.pvs[MONTH]["measures"] == ["M"] and e.pvs[MONTH]["defaults"] == ["DATE(2025, 1, 31)"]
+    assert e.pvs[PARAM]["kinds"] == ["parameter switch"] and e.pvs[PARAM]["defaults"] == ["blank"]
