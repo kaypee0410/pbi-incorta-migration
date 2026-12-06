@@ -34,11 +34,15 @@ def apply(plan: dict, path) -> int:
     n = 0
     for d in plan.get("decisions") or []:
         r = rec.get(str(d["id"]).lower()) or rec.get(str(d["topic"]).strip().lower())
-        if not r or not str(r.get("choice", "")).strip():
+        if not r or not (str(r.get("choice", "")).strip() or isinstance(r.get("columns"), dict)):
             continue
-        d["status"], d["choice"] = DECIDED, str(r["choice"]).strip().lower().strip("()")
+        d["status"], d["choice"] = DECIDED, str(r.get("choice") or "").strip().lower().strip("()")
+        if isinstance(r.get("columns"), dict):          # a choice per column (the PV filter entry)
+            d["columns"] = {str(k): str(v) for k, v in r["columns"].items()}
         d["owner"], d["date"] = str(r.get("owner") or d.get("owner") or ""), str(r.get("date") or d.get("date") or "")
         n += 1
+    from .plan import pv_filters
+    pv_filters(plan)                                    # a recorded PV filter choice rewrites those filters
     summ = plan.setdefault("summary", {})
     summ["decisions_decided"] = n
     summ["decisions"] = sum(1 for d in plan.get("decisions") or [] if d.get("status") != DECIDED)

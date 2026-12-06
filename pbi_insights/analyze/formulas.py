@@ -10,6 +10,7 @@ Incorta specifics (docs.incorta.com, built-in functions): strings in double quot
 """
 from __future__ import annotations
 
+from ..library import lib
 from .ir import (Agg, BlankArith, Bin, Case, Col, CorrAgg, Fn, InList, IsNull, Lit, Lookup, Null, OuterCol, Rank,
                  Review, SafeDiv, Scalar, Star, TimeShift, Total, Un, context_values, walk)
 
@@ -251,17 +252,25 @@ class ToolFormula:
 
     def _pv_typed(self, ref: str, col: Col, alt) -> str:
         """One typed variable per column (the dashboard filter's type): where the formula uses it as another type
-        (SELECTEDVALUE's alternate is a number on a text column, say) convert it with Incorta's conversion functions."""
+        (SELECTEDVALUE's alternate is a number on a text column, say) convert it with Incorta's documented conversion
+        functions (incorta_capabilities.yaml conversion_functions): a text variable read as a whole number is
+        long(double($pv)), as a decimal double($pv); a whole-number variable read as text string($pv). No documented
+        form (a decimal or date read as text, a date read as a number): the variable as is, marked pv_convert_missing."""
         if not isinstance(alt, Lit) or isinstance(alt.value, bool) or self.typer is None:
             return ref
         want = "number" if isinstance(alt.value, (int, float)) else "string" if isinstance(alt.value, str) else None
         typ = str(self.typer(col.table, col.column) or "string")
-        have = "number" if typ in ("long", "double", "int", "bigint", "decimal") else             "date" if typ in ("date", "timestamp") else "string"
-        if want is None or want == have:
+        have = "long" if typ in ("long", "int", "bigint") else "double" if typ in ("double", "decimal") else             "date" if typ in ("date", "timestamp") else "string"
+        if want is None or want == have or (want == "number" and have in ("long", "double")):
             return ref
-        fn = ("long" if isinstance(alt.value, int) else "double") if want == "number" else "string"
-        self.used.add(f"pv_convert:{fn}")
-        return f"{fn}({ref})"
+        key = {("string", "number"): "string_as_long" if isinstance(alt.value, int) else "string_as_double",
+               ("long", "string"): "long_as_string"}.get((have, want))
+        out = lib().convert(key, ref) if key else None
+        if out is None:
+            self.used.add("pv_convert_missing")
+            return ref
+        self.used.add(f"pv_convert:{lib().convert(key, '')}")
+        return out
 
     def agg(self, a: Agg) -> str:
         t = self.tool

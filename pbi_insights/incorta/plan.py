@@ -451,23 +451,28 @@ class IncortaPlanner:
                    and any(isinstance(x, Col) and (x.table, x.column) in eng.pvs for x in walk(n.whens[0][0]))
                    for n in walk(tr.ir))
 
+    def _period_column(self, t: str, c: str) -> bool:
+        """A date / period column: its variable's type is date, or a word of its name is a period word
+        (incorta_capabilities.yaml presentation_variables.period_words)."""
+        words = set(re.findall(r"[a-z]+", re.sub(r"([a-z])([A-Z])", r"\1 \2", c).lower()))
+        return self.pv_type(t, c) == "date" or bool(words & set(lib().pv["period_words"]))
+
     def presentation_variables(self) -> list[dict]:
         """The presentation variables the formulas read (selector cases ii / iii), each typed from its column with the
-        column's values and SELECTEDVALUE's alternate as default. The dashboard filter on the column is written
-        `column = $<name>` (one selection drives both); single value, noted where Power BI's slicer allowed several;
-        a measure reading one inside a result set is a Manual Check (library/incorta_capabilities.yaml)."""
+        column's values and SELECTEDVALUE's alternate as default. The slicer on the column is either driven by the
+        variable (option a: `column = $<name>`, single-select) or a normal multi-select filter plus a separate prompt
+        (option b): one Decision Log entry per report, default (a) for date / period columns and (b) for the others;
+        pv_filters() writes the filters from it (again after recorded decisions). A measure reading a variable inside
+        a result set is a Manual Check (library/incorta_capabilities.yaml)."""
         eng = getattr(self, "home_engine", None)
-        out = []
+        out, defaults = [], {}
         for (t, c), e in sorted((eng.pvs if eng else {}).items()):
             ref = lib().pv_ref(e["name"])
             flts = [f for f in self.filters if (f["table"], f["column"]) == (t, c)]
-            notes = []
+            default = "a" if self._period_column(t, c) else "b"
             for f in flts:
                 f.setdefault("field", self._bv_col(t, c))
                 f.setdefault("notes", [])
-                f.update(pv=e["name"], condition=T("selector_filter_pv", "filter_condition", field=f["field"], ref=ref),
-                         type=T("selector_filter_pv", "filter_type", field=f["field"], ref=ref))
-                f["notes"].append(T("selector_filter_pv", "filter_note", field=f["field"], ref=ref))
                 mode = str(f.get("mode") or "")
                 if mode and mode.lower() not in ("basic", "dropdown"):
                     single = T("selector_filter_pv", "range_note", column=f"{t}[{c}]", visual=f.get("visual", ""), mode=mode)
@@ -475,24 +480,25 @@ class IncortaPlanner:
                     single = T("selector_filter_pv", "single_note", column=f"{t}[{c}]", visual=f.get("visual", ""))
                 else:
                     single = ""
-                if single:
-                    f["notes"].append(single)
-                    notes.append(single)
+                f.update(pv=e["name"], pv_default=default, pv_single=single)
+            if flts:
+                defaults[f"{t}[{c}]"] = default
             out.append({"name": e["name"], "table": t, "column": c, "bound_to": f"{t}[{c}]",
                         "kind": ", ".join(e["kinds"]), "type": self.pv_type(t, c),
                         "values": T("selector_filter_pv", "values", source=self.names.full(t, c)),
-                        "default": ", ".join(e["defaults"]), "reference": ref,
-                        "filters": [f"{f['tab']}: {f['condition']}" for f in flts], "measures": list(e["measures"]),
-                        "notes": list(dict.fromkeys(notes))})
-        refs = {p["reference"]: p for p in out}
+                        "default": ", ".join(e["defaults"]), "reference": ref, "filters": [],
+                        "measures": list(e["measures"]), "notes": []})
+        if defaults:
+            opt = {"a": T("selector_filter_pv", "option_a"), "b": T("selector_filter_pv", "option_b")}
+            self.decision(T("selector_filter_pv", "decision_topic"),
+                          T("selector_filter_pv", "decision", n=sum(1 for f in self.filters if f.get("pv")),
+                            filters=", ".join(defaults),
+                            defaults=", ".join(f"{k} {opt[v]}" for k, v in defaults.items())),
+                          T("selector_filter_pv", "decision_options"),
+                          T("selector_filter_pv", "decision_recommendation"),
+                          T("selector_filter_pv", "decision_reason"))
+            self.decisions[-1]["pv_defaults"] = defaults
         for i in self.insight_rows:
-            used = sorted({r for f in i.get("formulas") or [] for r in refs if r in f["formula"]})
-            for r in used:
-                for f in self.filters:
-                    if f.get("pv") == refs[r]["name"] and f["tab"] == i["tab"]:
-                        note = T("selector_filter_pv", "filter_note", field=f["field"], ref=r)
-                        if note not in i["notes"]:
-                            i["notes"].append(note)
             rs = i.get("result_set_spec") or {}
             in_rs = [mn for mn in rs.get("formulas") or {} if self._reads_pv(mn)]
             if in_rs and not lib().pv["result_sets"]:
@@ -1574,11 +1580,13 @@ class IncortaPlanner:
                                         if lib().pv_ref(e["name"]) in text}))
                 row["placement"] = (T("selector_filter_pv", "placement", insights=", ".join(direct), pvs=pvs) if direct
                                     else T("selector_filter_pv", "placement_readers", pvs=pvs))
+                types = ", ".join(sorted({self.pv_type(t, c) for (t, c), e in self.home_engine.pvs.items()
+                                          if lib().pv_ref(e["name"]) in text}))
                 if conv:
-                    types = sorted({self.pv_type(t, c) for (t, c), e in self.home_engine.pvs.items()
-                                    if lib().pv_ref(e["name"]) in text})
-                    row["notes"].append(T("selector_filter_pv", "convert_note", pvs=pvs, types=", ".join(types),
-                                          functions=", ".join(f"{f}()" for f in conv)))
+                    row["notes"].append(T("selector_filter_pv", "convert_note", pvs=pvs, types=types,
+                                          functions=", ".join(conv)))
+                if "pv_convert_missing" in used:
+                    row["notes"].append(T("selector_filter_pv", "convert_missing", manual=MANUAL, pvs=pvs, types=types))
             elif per_insight:
                 row["placement"] = T("ratio_logic", "placement_per_insight")
             elif len(direct) >= 2 or via:
@@ -3716,6 +3724,60 @@ def topn_text(spec: dict) -> str:
              checks="".join(T("topn", "spec_check", check=c) for c in spec["checks"]))
 
 
+
+def pv_filters(plan: dict) -> None:
+    """Write each dashboard filter a formula reads (a presentation variable's column) from the Decision Log entry
+    "Slicers read by SELECTEDVALUE": option (a) `column = $<name>`, single-select (one selection drives both); option
+    (b) a normal multi-select filter plus the variable as its own prompt. A recorded choice (decisions/<report>.json:
+    "choice" for every filter, "columns" {"T[c]": "a"} per column) overrides the default per column ((a) for date /
+    period columns, (b) for the others). Idempotent: run after the plan is built and again after recorded decisions."""
+    topic = T("selector_filter_pv", "decision_topic")
+    d = next((x for x in plan.get("decisions") or [] if x.get("topic") == topic), None)
+    if d is None:
+        return
+    decided = d.get("status") == "Decided"
+    choice = str(d.get("choice") or "").strip("() ").lower() if decided else ""
+    per_col = {str(k).strip().lower(): str(v).strip("() ").lower() for k, v in (d.get("columns") or {}).items()}
+    marks = (T("selector_filter_pv", "filter_note", field="", ref="").split(":")[0],
+             T("selector_filter_pv", "filter_note_b", ref="").split(":")[0])
+    pvs = {v["name"]: v for v in plan.get("presentation_variables") or []}
+    for v in pvs.values():
+        v["filters"], v["notes"] = [], []
+    chosen = {}
+    for f in plan.get("dashboard_filters") or []:
+        if not f.get("pv"):
+            continue
+        ref, col = lib().pv_ref(f["pv"]), f.get("pbi_field") or ""
+        opt = per_col.get(col.lower()) or (choice if choice in ("a", "b") else "") or f.get("pv_default") or "a"
+        base = f.setdefault("notes_base", list(f.get("notes") or []))
+        via = [T("selector_filter_pv", "decided_note", option=(T("selector_filter_pv", "option_a") if opt == "a" else T("selector_filter_pv", "option_b")),
+                 decision=d["id"])] if decided and (col.lower() in per_col or choice in ("a", "b")) else []
+        if opt == "a":
+            f.update(pv_option="a", condition=T("selector_filter_pv", "filter_condition", field=f["field"], ref=ref),
+                     type=T("selector_filter_pv", "filter_type", field=f["field"], ref=ref))
+            f["notes"] = base + [T("selector_filter_pv", "filter_note", field=f["field"], ref=ref)] + \
+                ([f["pv_single"]] if f.get("pv_single") else []) + via
+        else:
+            f.update(pv_option="b", condition="", type=T("selector_filter_pv", "filter_type_b", ref=ref))
+            f["notes"] = base + [T("selector_filter_pv", "filter_note_b", ref=ref)] + via
+        chosen[(f["tab"], f["pv"])] = f
+        v = pvs.get(f["pv"])
+        if v is not None:
+            v["filters"].append(f"{f['tab']}: " + (f["condition"] or f"{f['field']} ({T('selector_filter_pv', 'option_b')})"))
+            if opt == "a" and f.get("pv_single") and f["pv_single"] not in v["notes"]:
+                v["notes"].append(f["pv_single"])
+    for i in plan.get("insights") or []:
+        i["notes"] = [n for n in i.get("notes") or [] if not n.startswith(marks)]
+        for (tab, name), f in sorted(chosen.items()):
+            ref = lib().pv_ref(name)
+            if tab == i["tab"] and any(ref in x["formula"] for x in i.get("formulas") or []):
+                i["notes"].append(T("selector_filter_pv", "filter_note", field=f["field"], ref=ref) if f["pv_option"] == "a"
+                                  else T("selector_filter_pv", "filter_note_b", ref=ref))
+    s = plan.get("summary")
+    if s is not None:
+        s["pv_filters"] = {o: sum(1 for f in plan.get("dashboard_filters") or [] if f.get("pv_option") == o)
+                           for o in ("a", "b")}
+
 RISK_ORDER = {"High": 0, "Medium": 1, "Low": 2}
 
 
@@ -3823,6 +3885,7 @@ def build_plan(data: dict, schema: str | None = None, business_schema: str | Non
     own step)."""
     planner = IncortaPlanner(data, schema, business_schema, report_name)
     plan = planner.build()
+    pv_filters(plan)                      # the default options; decisions.apply() writes them again when recorded
     if classify:
         classify_tabs(plan)
     if check_data:

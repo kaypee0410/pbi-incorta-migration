@@ -570,9 +570,10 @@
         "presentation_variables": {
           "type": "object",
           "required": [
-            "ref_syntax",
             "layers",
             "multi_select",
+            "period_words",
+            "ref_syntax",
             "result_sets",
             "sources"
           ],
@@ -607,6 +608,39 @@
               "type": "array",
               "items": {
                 "type": "string"
+              }
+            },
+            "period_words": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          }
+        },
+        "conversion_functions": {
+          "type": "object",
+          "required": [
+            "source",
+            "functions",
+            "pv"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "source": {
+              "type": "string"
+            },
+            "functions": {
+              "type": "object",
+              "additionalProperties": {
+                "type": "string"
+              }
+            },
+            "pv": {
+              "type": "object",
+              "additionalProperties": {
+                "type": "string",
+                "pattern": "\\{ref\\}"
               }
             }
           }

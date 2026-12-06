@@ -86,6 +86,9 @@ class Library:
         homes = set(self.home_order) | {self.todo_home}
         groups = {g for f in self.functions.values() for g in f.get("groups") or []}
         sources = set(self.capabilities.get("sources") or {})
+        conv = (self.capabilities.get("conversion_functions") or {}).get("source")
+        if conv and conv not in sources:
+            raise LibraryError(f"conversion_functions: source {conv!r} not in incorta_capabilities.yaml sources")
         for s in (self.capabilities.get("presentation_variables") or {}).get("sources") or []:
             if s not in sources:
                 raise LibraryError(f"presentation_variables: source {s!r} not in incorta_capabilities.yaml sources")
@@ -158,6 +161,12 @@ class Library:
         """How a formula or a filter reads presentation variable `name` (incorta_capabilities.yaml
         presentation_variables.ref_syntax, from the Incorta docs: $<name>)."""
         return self.capabilities["presentation_variables"]["ref_syntax"].format(name=name)
+
+    def convert(self, key: str, ref: str) -> str | None:
+        """A presentation variable read as another type (incorta_capabilities.yaml conversion_functions.pv:
+        string_as_long, string_as_double, long_as_string); None when the docs give no conversion for it."""
+        t = ((self.capabilities.get("conversion_functions") or {}).get("pv") or {}).get(key)
+        return t.format(ref=ref) if t else None
 
     @property
     def pv(self) -> dict:

@@ -112,10 +112,32 @@ presentation_variables:
            "business view (only through a documented workaround: not used)"]
   multi_select: false
   result_sets: false
+  # Slicers read by SELECTEDVALUE (Decision Log): (a) the variable drives the dashboard filter, or (b) a normal
+  # multi-select filter plus a separate variable. Default (a) for a date / period column: its type is date, or a word
+  # of its name is one of these.
+  period_words: [date, year, quarter, month, week, day, period, fiscal, fy, qtr, yr, mon]
   note: "A measure that reads a variable lives in the insights' formula pills; the dashboard filter on the column is written value = ${name}, so one selection drives both. Single value (the docs do not cover multi-select); result sets not covered by the docs."
   sources: [incorta-presentation-variable, incorta-derived-variable, incorta-global-variable]
 
+# Incorta's conversion functions (the documented signatures). A presentation variable keeps its column's type; a
+# formula that uses it as another type converts it with these.
+conversion_functions:
+  source: incorta-conversion
+  functions:
+    long: "long(double)"
+    int: "int(double)"
+    double: "double(string)"
+    string: "string(int)"
+    parseDouble: "parseDouble(string, mask)"
+  pv:
+    string_as_long: "long(double({ref}))"
+    string_as_double: "double({ref})"
+    long_as_string: "string({ref})"
+
 sources:
+  incorta-conversion:
+    url: "https://docs.incorta.com/latest/references-built-in-functions-conversion"
+    confirms: "Conversion functions: long(double), int(double), double(string), string(int), parseDouble(string, mask)."
   incorta-presentation-variable:
     url: "https://docs.incorta.com/latest/concepts-presentation-variable/"
     confirms: "Presentation variables: a value the dashboard user selects, read by insight formulas and filters."
