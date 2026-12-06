@@ -74,8 +74,8 @@ def _ins(plan, vtype, n):
 
 
 def test_one_fact_object_with_prior_period_copies(plan):
-    mv = next(m for m in plan["mvs"] if m["kind"] == "Prior-period MV")
-    assert mv["name"] == "Sales_PM_MV"
+    mv = next(m for m in plan["mvs"] if m["name"] == "Sales_PM_MV")
+    assert mv["kind"] == "Period MV"                                 # prior-period and period-to-date copies
     assert "CAST(add_months(Day, 1) AS TIMESTAMP) AS Day" in mv["sql"] and "Amount AS Amount_PM" in mv["sql"]
     assert "'current' AS Row_Type" in mv["sql"] and "'prior_copy' AS Row_Type" in mv["sql"]
     assert "UNION ALL" in mv["sql"] and "pm_row" not in mv["sql"]
@@ -95,14 +95,17 @@ def test_one_fact_object_with_prior_period_copies(plan):
     assert cols and all(r["source"].startswith("PM_DEMO.Sales_PM_MV.") for r in cols)
 
 
-def test_a_date_grouping_keeps_ago_and_ytd_stays_a_manual_check(plan):
+def test_a_date_grouping_keeps_ago_and_ytd_reads_the_period_copies(plan):
     by_month = _ins(plan, "tableEx", 1)
     assert by_month["base_table"] == "PM_DEMO.Sales_PM_MV"
     m = next(r for r in plan["measures"] if r["measure"] == "Sales PM")
     assert "ago(" in m["formula"] and "Sales_PM_MV.Amount," in m["formula"]      # the copies hold 0 in Amount
-    ytd = _ins(plan, "card", 1)
-    mc = [c for c in plan["manual_checks"] if "time-series measures" in str(c)]
-    assert len(mc) == 1 and ytd["id"] in str(mc[0]) and _ins(plan, "card", 0)["id"] not in str(mc[0])
+    ytd = _ins(plan, "card", 1)                                                  # no date grouping: period copies
+    assert {f["measure"]: f["formula"] for f in ytd["formulas"]}["Sales YTD"] == "sum(PM_DEMO.Sales_PM_MV.Amount_YTD)"
+    assert not [c for c in plan["manual_checks"] if "time-series measures" in str(c)]
+    (mc,) = [c for c in plan["manual_checks"] if c.get("period_one")]           # no date filter: the check stays
+    assert mc["risk"] == "Medium" and mc["insights"] == [ytd["id"]] and "exact when the dashboard selects one month" \
+        in mc["issue"]
 
 
 def test_counts_keep_the_current_rows(plan):

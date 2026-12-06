@@ -10,6 +10,15 @@ patterns:
         name: "IncortaPlanner._pm_mvs"
         params:
           months: {Month: 1, Quarter: 3, Year: 12}
+          todate_suffix: {Year: YTD, Quarter: QTD, Month: MTD}
+          max_rows_default: 50000000      # PERIOD_MV_MAX_ROWS: above it, period to date is a result set
+          # the date grain of a column by the words of its name (a date column is Day; automatic levels as they are)
+          grain_words:
+            Day: [day, date]
+            Week: [week, wk]
+            Month: [month, mon, mth, yyyymm, period]
+            Quarter: [quarter, qtr]
+            Year: [year, yr, fy]
       applies_to: [insight]
     context:
       - "every ago() of the insight aggregates one fact"
@@ -29,6 +38,21 @@ patterns:
       suffix_n: "P{n}{part}"
       name: "{fact}_PM_MV"
       kind: "Prior-period MV"
+      kind_period: "Period MV"
+      suffix_lag: "{suffix}L"
+      suffix_moved: "{prefix}_{suffix}"
+      grain_period: "one row per {fact} row (Row_Type 'current'), one copy per row and offset (Row_Type 'prior_copy'), and one copy per row and later month of its period ({periods}: Row_Type '<period>_copy')"
+      rule_period: "period to date or a period back without a date grouping: one fact with period copies"
+      reason_period: "period-to-date and prior-period measures in insights with no date grouping ({suffixes} columns over {fact}[{date}]); every insight on {fact} reads it"
+      note_period: "Row_Type '{suffix}_copy': each {fact} row copied into the later months of its {part}{lag}{move} (the date moved forward, the summed columns 0, <column>_{suffix} = the column); sum(<column>_{suffix}) for one month is its {part} to date"
+      note_period_lag: ", from the next month on (through the previous month-end)"
+      note_period_move: ", {months} months later"
+      note_estimate: "about {rows} rows: {fact_rows} {fact} rows x {factor} (1 + the average copies per row)"
+      note_estimate_unknown: "the {fact} row count is not saved in the .pbix: the MV holds {factor} rows per {fact} row on average"
+      block_period: "copies into the later months of the {part}{lag}{move}"
+      row_type_period: "'{suffix}_copy' AS Row_Type"
+      move_spark_k: "add_months({date}, {months} + k.k)"
+      move_duckdb_k: "CAST({date} + INTERVAL ({months} + k.k) MONTH AS DATE)"
       grain: "one row per {fact} row (Row_Type 'current') plus one copy per row and offset (Row_Type 'prior_copy')"
       rule: "ago() without a date grouping: one fact with prior-period copies"
       reason: "measures with DATEADD / PARALLELPERIOD / PREVIOUSMONTH in insights with no date grouping ({suffixes} columns over {fact}[{date}]); every insight on {fact} reads it, so a slicer on {fact}'s own columns reaches all of them"
@@ -54,5 +78,6 @@ patterns:
       union: "\nUNION ALL\n"
     known_differences:
       - "A moved date past the end of the date table has no Date row: Power BI's DATEADD drops it too (no difference)."
+      - "Period copies give the period to date of one month: a quarter, a year or several months selected add up each month's value (check)."
     sources: [incorta-analytic, project-spec]
-    verified: {tests: [tests/test_prior_period.py]}
+    verified: {tests: [tests/test_prior_period.py, tests/test_periods.py]}

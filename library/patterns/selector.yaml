@@ -77,6 +77,29 @@ patterns:
     sources: [incorta-presentation-variable, incorta-derived-variable, incorta-global-variable]
     verified: {tests: [tests/test_incorta_homes.py, tests/test_selector_cases.py]}
 
+  - id: parameter_prompt
+    title: "Slicer on a parameter table: a prompt only"
+    dax_shape:
+      description: "A slicer on a table with no active relationship (none, or only inactive ones): it filters no data"
+      detector: {kind: plan, name: "IncortaPlanner._insights (slicers on disconnected tables)"}
+      applies_to: [tab]
+    context:
+      - "not a dashboard filter, not in filter reach, not in the 'one selection or two' decision (it lists connected columns only)"
+      - "the presentation variable is created even when no formula reads the column as one value (noted)"
+    implementations:
+      - layer: insight
+        incorta: "presentation variable prompt $<name> (no dashboard filter)"
+        sql_template: null
+        result_set: null
+    texts:
+      kind: "prompt only (parameter table)"
+      note: "{column} is on a table with no active relationship: the slicer filters no data, so it is a presentation variable prompt only (no dashboard filter)"
+      unread: "no formula reads {column} as one value: check what uses this slicer"
+      filter: "{tab}: prompt only ({ref})"
+    known_differences: []
+    sources: [incorta-presentation-variable]
+    verified: {tests: [tests/test_periods.py]}
+
   - id: selector_switch_pv
     order: 257
     title: "Parameter table switching measures (presentation variable)"

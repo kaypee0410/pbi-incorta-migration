@@ -354,7 +354,8 @@ def test_every_rule_is_tested():
     tested = {c[1] for c in MEASURE_CASES} | {"parameter_table", "calc_column_row", "calc_column_agg",
                                               "ignore_filter",       # tab context: tests/test_ignore_filter.py
                                               "selector_row_value", "selector_filter_pv",
-                                              "selector_switch_pv", "selector_in_scope"}  # usage: test_selector_cases
+                                              "selector_switch_pv", "selector_in_scope",  # usage: test_selector_cases
+                                              "manual_period_to_date", "date_filter_shift"}   # tests/test_periods.py
     assert {r.id for r in RULES} == tested - {"arithmetic"}           # arithmetic is the default, not a table row
 
 

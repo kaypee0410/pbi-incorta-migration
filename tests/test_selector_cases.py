@@ -8,7 +8,9 @@ One tab: a table grouped by Product[Category] with
 and slicers on Limit[Value] and Metric[Name].
 Main also has Big Twice ([Big] * 2: Big would be a business-view formula, it stays per insight) and Over Label
 (Limit[Label] is text, compared with a whole number: long(double($pv_limit_label))); the Limit[Value] slicer is saved single-select.
-A fourth tab, Asof: a card with As Of = SELECTEDVALUE(Sales[Date]) and a slicer on Sales[Date] (a date: option a).
+A fourth tab, Asof: a card with As Of = SELECTEDVALUE(Sales[Date]) and Cat Label, slicers on Sales[Date] (a date:
+option a) and Product[Category] (connected, not a period: option b).
+Limit and Metric have no relationship (parameter tables): their slicers are prompts only (parameter_prompt).
 A third tab, Run: Run Big ignores the Sales[Region] slicer (a result set) and reads $pv_limit_value.
 A second tab, Months: a chart grouped by the Month level of Sales[Date] (an automatic date level) with
    Month Label  SELECTEDVALUE(Sales[Date].[Month], "-")                 (i)   the row's month name
@@ -89,8 +91,9 @@ def layout() -> dict:
                                                   ("Y", "Sales", "Month Label", "Measure"),
                                                   ("Y", "Sales", "Scoped", "Measure")]),
               _visual(2, "slicer", [("Values", "Tags", "Tag", "Column")], 220)]
-    asof = [_visual(1, "card", [("Values", "Sales", "As Of", "Measure")]),
-            _visual(2, "slicer", [("Values", "Sales", "Date", "Column")], 220)]
+    asof = [_visual(1, "card", [("Values", "Sales", "As Of", "Measure"), ("Values", "Sales", "Cat Label", "Measure")]),
+            _visual(2, "slicer", [("Values", "Sales", "Date", "Column")], 220),
+            _visual(3, "slicer", [("Values", "Product", "Category", "Column")], 440)]
     return {"sections": [{"name": f"s{i}", "displayName": n, "ordinal": i, "width": 1280, "height": 720,
                           "filters": "[]", "config": "{}", "visualContainers": v}
                          for i, (n, v) in enumerate((("Main", vcs), ("Months", months), ("Run", run_tab),
@@ -118,13 +121,17 @@ def test_each_case_is_an_insight_formula(plan):
     r = rows(plan)
     assert {n: r[n]["home"] for n in ("Cat Label", "Big", "Pick")} == dict.fromkeys(("Cat Label", "Big", "Pick"),
                                                                                     "insight_formula")
-    assert r["Cat Label"]["rule"] == "selector_row_value" and not r["Cat Label"]["needs_check"]
+    assert r["Cat Label"]["rule"] == "selector_row_value"         # grouped on Main (i), filtered on Asof (ii)
     assert r["Big"]["needs_check"] and r["Pick"]["needs_check"]
 
 
 def test_formulas_read_the_row_value_or_the_presentation_variable(plan):
     r = rows(plan)
-    assert r["Cat Label"]["formula"] == 'if(distinct(SELECTOR.Product.Category) = 1, max(SELECTOR.Product.Category), "All")'
+    main = next(i for i in plan["insights"] if i["tab"] == "Main" and "Cat Label" in i["measures"])
+    assert {f["measure"]: f["formula"] for f in main["formulas"]}["Cat Label"] == \
+        'if(distinct(SELECTOR.Product.Category) = 1, max(SELECTOR.Product.Category), "All")'    # the row's value (i)
+    asof = next(i for i in plan["insights"] if i["tab"] == "Asof" and "Cat Label" in i["measures"])
+    assert {f["measure"]: f["formula"] for f in asof["formulas"]}["Cat Label"] == "$pv_product_category"   # (ii)
     assert "> $pv_limit_value, 1, 0)" in r["Big"]["formula"] and "Limit.Value" not in r["Big"]["formula"]
     assert r["Pick"]["formula_expanded"].startswith('case($pv_metric_name = "Amount", sum(SELECTOR.Sales.Amount), '
                                                     '$pv_metric_name = "Rows", ')
@@ -133,36 +140,52 @@ def test_formulas_read_the_row_value_or_the_presentation_variable(plan):
 def test_presentation_variables_are_typed_with_values_and_default(plan):
     """1. $<name> syntax, no syntax Manual Check; 3. typed from the column, the column's values, the default."""
     pvs = {p["name"]: p for p in plan["presentation_variables"]}
-    assert sorted(pvs) == ["pv_limit_label", "pv_limit_value", "pv_metric_name", "pv_sales_date"]
+    assert sorted(pvs) == ["pv_limit_label", "pv_limit_value", "pv_metric_name", "pv_product_category", "pv_sales_date"]
     v = pvs["pv_limit_value"]
     assert (v["bound_to"], v["type"], v["default"], v["reference"]) == ("Limit[Value]", "long", "100, 1", "$pv_limit_value")
     assert v["values"] == "the distinct values of SELECTOR.Limit.Value"
     assert (pvs["pv_metric_name"]["kind"], pvs["pv_metric_name"]["type"], pvs["pv_metric_name"]["default"]) == \
-        ("parameter switch", "string", "blank")
+        ("parameter switch, prompt only (parameter table)", "string", "blank")
     assert pvs["pv_sales_date"]["type"] == "date"
     assert not [c for c in plan["manual_checks"] if "syntax" in c["issue"]]
 
 
-def test_one_decision_per_report_with_a_default_per_filter(plan):
-    """Slicers read by SELECTEDVALUE: one Decision Log entry; default (a) for a date / period column, (b) otherwise."""
+def test_parameter_tables_are_prompts_only(plan):
+    """0. A slicer on a table with no relationship filters no data: a presentation variable prompt only, no dashboard
+    filter, not in the decision, no filter-reach check."""
+    pvs = {p["name"]: p for p in plan["presentation_variables"]}
+    for name in ("pv_limit_value", "pv_limit_label", "pv_metric_name"):
+        assert pvs[name]["prompt_only"] and pvs[name]["filters"] and "prompt only" in pvs[name]["filters"][0], name
+        assert any("filters no data" in n for n in pvs[name]["notes"])
+    assert not pvs["pv_sales_date"].get("prompt_only")
+    assert not [f for f in plan["dashboard_filters"] if f["table"] in ("Limit", "Metric")]
+    assert not [c for c in plan["manual_checks"] if "Limit[" in c["issue"] or "Metric[" in c["issue"]]
+    assert plan["summary"]["pv_prompts"] == 3
+    assert {(x["table"], x["column"]) for x in plan["parameter_prompts"]} == {
+        ("Limit", "Value"), ("Limit", "Label"), ("Metric", "Name")}
+
+
+def test_one_decision_per_report_lists_connected_columns_only(plan):
+    """Slicers read by SELECTEDVALUE: one Decision Log entry over connected columns; default (a) for a date / period
+    column, (b) otherwise."""
     (d,) = [x for x in plan["decisions"] if x["topic"] == "Slicers read by SELECTEDVALUE: one selection or two"]
-    assert d["pv_defaults"] == {"Limit[Label]": "b", "Limit[Value]": "b", "Metric[Name]": "b", "Sales[Date]": "a"}
+    assert d["pv_defaults"] == {"Product[Category]": "b", "Sales[Date]": "a"}
     assert d["status"] == "Proposed" and "(a) the presentation variable drives the dashboard filter" in d["options"]
-    assert plan["summary"]["pv_filters"] == {"a": 1, "b": 4}
+    assert plan["summary"]["pv_filters"] == {"a": 1, "b": 1}
 
 
 def test_the_dashboard_filter_follows_its_option(plan):
     """(a) the variable drives the filter: `column = $<name>`, single-select, noted where Power BI allowed several;
     (b) a normal multi-select filter, the variable its own prompt."""
     f = {(x["tab"], x["pbi_field"]): x for x in plan["dashboard_filters"]}
-    date, lim = f[("Asof", "Sales[Date]")], f[("Main", "Limit[Value]")]
+    date, cat = f[("Asof", "Sales[Date]")], f[("Asof", "Product[Category]")]
     assert date["pv_option"] == "a" and date["condition"].endswith(" = $pv_sales_date")
     assert "presentation variable, single value" in date["type"]
     assert [n for n in date["notes"] if "allows several values" in n]              # Power BI allowed several
-    assert lim["pv_option"] == "b" and lim["condition"] == "" and "multi-select" in lim["type"]
-    assert any(n.startswith("two selections (option b)") for n in lim["notes"])
-    main = next(i for i in plan["insights"] if i["tab"] == "Main" and "Big" in i["measures"])
-    assert any("$pv_limit_value" in n and n.startswith("two selections") for n in main["notes"])
+    assert cat["pv_option"] == "b" and cat["condition"] == "" and "multi-select" in cat["type"]
+    assert any(n.startswith("two selections (option b)") for n in cat["notes"])
+    card = next(i for i in plan["insights"] if i["tab"] == "Asof" and "Cat Label" in i["measures"])
+    assert any("$pv_product_category" in n and n.startswith("two selections") for n in card["notes"])
 
 
 def test_a_recorded_choice_overrides_the_default(plan, tmp_path):
@@ -173,17 +196,15 @@ def test_a_recorded_choice_overrides_the_default(plan, tmp_path):
     p = copy.deepcopy(plan)
     rec = tmp_path / "selector.json"
     rec.write_text(json.dumps({"Slicers read by SELECTEDVALUE: one selection or two": {
-        "choice": "a", "columns": {"Limit[Label]": "b"}, "owner": "owner", "date": "2026-12-06"}}), encoding="utf-8")
+        "choice": "a", "columns": {"Sales[Date]": "b"}, "owner": "owner", "date": "2026-12-06"}}), encoding="utf-8")
     assert apply(p, rec) == 1
     f = {(x["tab"], x["pbi_field"]): x for x in p["dashboard_filters"]}
-    assert f[("Main", "Limit[Value]")]["condition"].endswith(" = $pv_limit_value")      # (a) for all ...
-    assert not [n for n in f[("Main", "Limit[Value]")]["notes"] if "allows several" in n]  # saved single-select
-    assert f[("Main", "Limit[Label]")]["pv_option"] == "b"                                 # ... but this column
-    assert any(n.startswith("(a) chosen in the Decision Log") for n in f[("Main", "Limit[Value]")]["notes"])
-    assert p["summary"]["pv_filters"] == {"a": 4, "b": 1}
-    main = next(i for i in p["insights"] if i["tab"] == "Main" and "Big" in i["measures"])
-    assert any("$pv_limit_value" in n and "one selection drives both" in n for n in main["notes"])
-    assert not any("$pv_limit_value" in n and n.startswith("two selections") for n in main["notes"])
+    assert f[("Asof", "Product[Category]")]["condition"].endswith(" = $pv_product_category")    # (a) for all ...
+    assert f[("Asof", "Sales[Date]")]["pv_option"] == "b"                                       # ... but this one
+    assert any(n.startswith("(a) chosen in the Decision Log") for n in f[("Asof", "Product[Category]")]["notes"])
+    assert p["summary"]["pv_filters"] == {"a": 1, "b": 1}
+    card = next(i for i in p["insights"] if i["tab"] == "Asof" and "Cat Label" in i["measures"])
+    assert any("$pv_product_category" in n and "one selection drives both" in n for n in card["notes"])
 
 
 @pytest.mark.parametrize("typ, alt, want, used", [
@@ -253,5 +274,6 @@ def test_the_workbook_specs_the_filters_and_variables(plan):
     wb = openpyxl.load_workbook(plan["_workbook"])
     flt = [[c.value for c in r] for r in wb["Incorta Dashboard Filters"].iter_rows(min_row=2)]
     assert any(r[5] and r[5].endswith(" = $pv_sales_date") and r[6] == "pv_sales_date" for r in flt)
+    assert not [r for r in flt if r[2] and r[2].startswith(("Limit[", "Metric["))]            # prompts only
     pv = {r[0].value: [c.value for c in r] for r in wb["Presentation Variables"].iter_rows(min_row=2)}
     assert pv["pv_limit_value"][1:4] == ["$pv_limit_value", "long", "Limit[Value]"]

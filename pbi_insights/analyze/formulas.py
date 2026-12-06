@@ -337,9 +337,13 @@ class ToolFormula:
             mod = f'toDate({d}, "{n.part}")'
         self.mods.append(mod)
         try:
-            return self.r(n.expr)
+            out = self.r(n.expr)
         finally:
             self.mods.pop()
+        if n.kind == "todate" and n.n:              # through the previous month-end: at month grain, the period to
+            self.used.add("toDate_lag")              # date less the month itself (0, not blank, in its first month)
+            return f"({out} - {self.r(n.expr)})"
+        return out
 
     def total(self, n: Total) -> str:
         t = self.tool

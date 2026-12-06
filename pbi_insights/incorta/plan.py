@@ -23,7 +23,7 @@ from ..analyze.dax_translate import SQL_GAP_PREFIXES, ModelIndex, Translator
 from ..analyze.formulas import ToolFormula, _Unsupported
 from ..analyze.graph import RelGraph
 from ..analyze.ir import (Agg, Bin, Case, Col, CorrAgg, Fn, Lit, Lookup, Rank, Review, SafeDiv, Scalar, Star, TimeShift,
-                          Total, aggs_in, conjuncts, context_values, top_aggs, transform, walk)
+                          Total, aggs_in, children, conjuncts, context_values, top_aggs, transform, walk)
 from ..extract.mquery import split_top_level
 from ..library import T, lib
 from . import sparksql
@@ -149,6 +149,7 @@ class MVPartFormula(ToolFormula):
 
 
 PM_MONTHS = dict(lib().param("prior_period_mv", "months"))
+GRAIN_ORDER = ["Day", "Week", "Month", "Quarter", "Year"]          # finest first
 
 
 def pm_suffix(n: int, part: str) -> str:
@@ -158,36 +159,112 @@ def pm_suffix(n: int, part: str) -> str:
     return T("prior_period_mv", "suffix_n", n=n, part=part[0])
 
 
+def months_shift(months: int) -> tuple:
+    """A move of `months` months as (n, part): 12 -> (1, Year), 3 -> (1, Quarter), 2 -> (2, Month)."""
+    return (months // 12, "Year") if months % 12 == 0 else (months // 3, "Quarter") if months % 3 == 0 else \
+        (months, "Month")
+
+
+def period_suffix(part: str, lag: int = 0, move: int = 0) -> str:
+    """The column suffix of a period copy spec: YTD, QTD, MTD; through the previous month-end YTDL; the previous
+    year's PY_YTD."""
+    sfx = dict(lib().param("prior_period_mv", "todate_suffix"))[part]
+    if lag:
+        sfx = T("prior_period_mv", "suffix_lag", suffix=sfx)
+    if move:
+        sfx = T("prior_period_mv", "suffix_moved", prefix=pm_suffix(*months_shift(move)), suffix=sfx)
+    return sfx
+
+
+def period_kmin(lag: int, move: int) -> int:
+    """The first month offset a fact row is copied to: the row itself carries its own period to date (k = 0) unless
+    the period ends at the previous month-end (lag) or is moved (move)."""
+    return lag if (lag or move) else 1
+
+
+def period_copies(part: str, lag: int = 0, move: int = 0) -> float:
+    """Average copies per fact row of one period spec (each row lands in the later months of its period)."""
+    plen = PM_MONTHS[part]
+    kmin = period_kmin(lag, move)
+    return sum(max(0, (plen - 1 - pos) - kmin + 1) for pos in range(plen)) / plen
+
+
 def pm_sql(source: str, columns: list[str], date: str, summed: list[str], shifts: list[tuple], dialect: str = "spark",
-           date_type: str = "date") -> str:
-    """The prior-period MV: the current rows (Row_Type = 'current', each <col>_<suffix> = 0) UNION ALL, for each
-    shift (n, part), a copy of the rows with the date moved forward by the offset (Row_Type = 'prior_copy', the
-    summed columns 0, <col>_<suffix> = the column). A dashboard filter on the month then selects the previous
-    month's rows as <col>_PM; sums need no filter, counts keep Row_Type = 'current'."""
+           date_type: str = "date", periods: list[tuple] = ()) -> str:
+    """The prior-period / period MV: the current rows (Row_Type = 'current', each <col>_<suffix> = 0, except the
+    period to date of a spec with no lag and no move, which the row carries itself) UNION ALL, for each shift (n,
+    part), a copy of the rows with the date moved forward by the offset (Row_Type = 'prior_copy', the summed columns 0,
+    <col>_<suffix> = the column), UNION ALL, for each period spec (part, lag, move), each row copied into the later
+    months of its period (Row_Type = '<suffix>_copy', CROSS JOIN the month offsets). A dashboard filter on one month
+    then selects the previous month's rows as <col>_PM and the period to date as sum(<col>_YTD); sums need no filter,
+    counts keep Row_Type = 'current'."""
     def t(key, **kw):
         return T("prior_period_mv", key, **kw)
 
+    def ts(x):
+        return t("move_timestamp", moved=x) if date_type == "timestamp" else x
+
     def moved(k):
         months = shifts[k][0] * PM_MONTHS[shifts[k][1]]
-        x = t("move_duckdb" if dialect == "duckdb" else "move_spark", date=date, months=months)
-        return t("move_timestamp", moved=x) if date_type == "timestamp" else x
+        return ts(t("move_duckdb" if dialect == "duckdb" else "move_spark", date=date, months=months))
     sfx = [pm_suffix(n, part) for n, part in shifts]
+    psfx = [period_suffix(*x) for x in periods]
     blocks = []
-    for k in range(-1, len(shifts)):
+    for k in range(-1, len(shifts) + len(periods)):
+        period = k >= len(shifts)
         sel = []
         for c in columns:
             if k >= 0 and c == date:
-                sel.append(t("select_moved", moved=moved(k), column=c))
+                if period:
+                    part, lag, move = periods[k - len(shifts)]
+                    sel.append(t("select_moved", column=c, moved=ts(t(
+                        "move_duckdb_k" if dialect == "duckdb" else "move_spark_k", date=date, months=move))))
+                else:
+                    sel.append(t("select_moved", moved=moved(k), column=c))
             elif k >= 0 and c in summed:
                 sel.append(t("select_zero", column=c))
             else:
                 sel.append(c)
         for j, sf in enumerate(sfx):
             sel += [t("select_shifted" if j == k else "select_zero_shifted", column=c, suffix=sf) for c in summed]
-        sel.append(t("row_type_current") if k < 0 else t("row_type_copy"))
-        what = t("block_current") if k < 0 else t("block_copy", n=shifts[k][0], part=shifts[k][1].lower())
-        blocks.append(lib().sql("prior_period_block", what=what, select=",\n  ".join(sel), source=source))
+        for j, sf in enumerate(psfx):
+            own = (k == len(shifts) + j) or (k < 0 and not periods[j][1] and not periods[j][2])
+            sel += [t("select_shifted" if own else "select_zero_shifted", column=c, suffix=sf) for c in summed]
+        if k < 0:
+            sel.append(t("row_type_current"))
+            blocks.append(lib().sql("prior_period_block", what=t("block_current"), select=",\n  ".join(sel),
+                                    source=source))
+        elif not period:
+            sel.append(t("row_type_copy"))
+            blocks.append(lib().sql("prior_period_block", what=t("block_copy", n=shifts[k][0],
+                                                                  part=shifts[k][1].lower()),
+                                    select=",\n  ".join(sel), source=source))
+        else:
+            j = k - len(shifts)
+            part, lag, move = periods[j]
+            plen = PM_MONTHS[part]
+            sel.append(t("row_type_period", suffix=psfx[j]))
+            what = t("block_period", part=part.lower(), lag=t("note_period_lag") if lag else "",
+                     move=t("note_period_move", months=move) if move else "")
+            blocks.append(lib().sql("period_copy_block", what=what, select=",\n  ".join(sel), source=source,
+                                    ks=", ".join(f"({i})" for i in range(plen)), kmin=period_kmin(lag, move),
+                                    plen=plen, date=date))
     return t("union").join(blocks)
+
+
+def period_check_sql(c: str, suffix: str, month: str, part: str, lag: int, move: int) -> str:
+    """DuckDB: the months where sum(<c>_<suffix>) of the period MV (_pm) differs from the running sum of <c> over the
+    fact's rows (_f) from the start of the period of (month - move) through (month - move - lag)."""
+    unit = part.lower()
+    return (f"WITH ms AS (SELECT {month} m, sum({c}) v FROM _f GROUP BY 1), "
+            f"spine AS (SELECT CAST(unnest(generate_series((SELECT min(m) FROM ms), (SELECT max(m) FROM ms) + "
+            f"INTERVAL 36 MONTH, INTERVAL 1 MONTH)) AS DATE) t), "
+            f"exp AS (SELECT s.t, sum(ms.v) v FROM spine s JOIN ms ON ms.m <= s.t - INTERVAL ({move + lag}) MONTH "
+            f"AND ms.m >= date_trunc('{unit}', s.t - INTERVAL ({move}) MONTH) GROUP BY 1 HAVING sum(ms.v) <> 0), "
+            f"got AS (SELECT {month.replace('_f', '_pm')} t, sum({c}_{suffix}) v FROM _pm GROUP BY 1 "
+            f"HAVING sum({c}_{suffix}) <> 0) "
+            f"SELECT count(*) FROM got FULL JOIN exp ON got.t = exp.t WHERE got.t IS NULL OR exp.t IS NULL "
+            f"OR abs(got.v - exp.v) > 1e-6 * greatest(1, abs(exp.v))")
 
 
 def current_rows(ir, facts):
@@ -213,9 +290,9 @@ class PriorPeriodFormula(ToolFormula):
     column of the fact reads <col>_<suffix>. Anything else in the shift (toDate, a shift of another size, a count)
     is not rendered."""
 
-    def __init__(self, fact: str, shifts: list[tuple], summed: set, **kw):
+    def __init__(self, fact: str, shifts: list[tuple], summed: set, periods: list[tuple] = (), **kw):
         super().__init__("incorta", **kw)
-        self.fact, self.shifts, self.summed = fact, shifts, summed
+        self.fact, self.shifts, self.summed, self.periods = fact, shifts, summed, list(periods)
         self.shift = None
 
     def col(self, c) -> str:
@@ -229,13 +306,48 @@ class PriorPeriodFormula(ToolFormula):
         return super().agg(a)
 
     def time_shift(self, n) -> str:
-        if n.kind != "ago" or (n.n, n.part) not in self.shifts or self.shift:
+        if self.shift:
             raise _Unsupported()
-        self.shift = pm_suffix(n.n, n.part)
+        spec = period_spec(n)
+        if spec is not None:                       # period to date: <col>_YTD ... (the copies hold it)
+            if spec[:3] not in self.periods:
+                raise _Unsupported()
+            self.shift, inner = period_suffix(*spec[:3]), spec[3]
+        elif n.kind == "ago" and (n.n, n.part) in self.shifts and not isinstance(n.expr, TimeShift):
+            self.shift, inner = pm_suffix(n.n, n.part), n.expr
+        else:
+            raise _Unsupported()
         try:
-            return self.r(n.expr)
+            return self.r(inner)
         finally:
             self.shift = None
+
+
+def period_spec(n) -> tuple | None:
+    """A period-to-date TimeShift (toDate, or the ago() of one: the previous year's) -> (part, lag, move, expr), else
+    None."""
+    if n.kind == "todate" and not isinstance(n.expr, TimeShift) and n.part in PM_MONTHS:
+        return n.part, n.n, 0, n.expr
+    inner = n.expr if n.kind == "ago" and isinstance(n.expr, TimeShift) else None
+    if inner is not None and inner.kind == "todate" and n.part in PM_MONTHS and inner.part in PM_MONTHS \
+            and not isinstance(inner.expr, TimeShift):
+        return n.expr.part, n.expr.n, n.n * PM_MONTHS[n.part], n.expr.expr
+    return None
+
+
+def top_shifts(ir) -> list:
+    """The outermost TimeShift nodes of an IR (a previous year's period to date is one: ago(toDate(...)))."""
+    out = []
+
+    def go(n):
+        if isinstance(n, TimeShift):
+            out.append(n)
+            return
+        for c in children(n):
+            go(c)
+    if ir is not None:
+        go(ir)
+    return out
 
 
 def _removal_kinds(ir) -> set[str]:
@@ -488,6 +600,29 @@ class IncortaPlanner:
                         "values": T("selector_filter_pv", "values", source=self.names.full(t, c)),
                         "default": ", ".join(e["defaults"]), "reference": ref, "filters": [],
                         "measures": list(e["measures"]), "notes": []})
+        # slicers on parameter tables (no active relationship): a prompt only, never a dashboard filter
+        by_col: dict[tuple, list] = {}
+        for x in getattr(self, "prompts", []):
+            by_col.setdefault((x["table"], x["column"]), []).append(x)
+        pvs = {(v["table"], v["column"]): v for v in out}
+        for (t, c), xs in sorted(by_col.items()):
+            v = pvs.get((t, c))
+            if v is None:
+                snake = re.sub(r"[^a-z0-9]+", "_", f"{t} {c}".lower()).strip("_") or "t"
+                e = {"name": T("selector_filter_pv", "name", column=snake), "kinds": [], "defaults": [], "measures": []}
+                v = {"name": e["name"], "table": t, "column": c, "bound_to": f"{t}[{c}]",
+                     "kind": "", "type": self.pv_type(t, c),
+                     "values": T("selector_filter_pv", "values", source=self.names.full(t, c)),
+                     "default": T("selector_filter_pv", "default_blank"), "reference": lib().pv_ref(e["name"]),
+                     "filters": [], "measures": [], "notes": []}
+                out.append(v)
+            v["prompt_only"] = True
+            v["kind"] = ", ".join([k for k in [v["kind"], T("parameter_prompt", "kind")] if k])
+            v["prompts"] = sorted({x["tab"] for x in xs})
+            v["filters"] = [T("parameter_prompt", "filter", tab=tab, ref=v["reference"]) for tab in v["prompts"]]
+            v["notes"] = [T("parameter_prompt", "note", column=f"{t}[{c}]")] + (
+                [] if v["measures"] else [T("parameter_prompt", "unread", column=f"{t}[{c}]")])
+        out.sort(key=lambda v: (v["table"], v["column"]))
         if defaults:
             opt = {"a": T("selector_filter_pv", "option_a"), "b": T("selector_filter_pv", "option_b")}
             self.decision(T("selector_filter_pv", "decision_topic"),
@@ -1556,7 +1691,7 @@ class IncortaPlanner:
             row["formula_expanded"], row["features"] = text, sorted(used)
             per_insight = bool({"groupBy", "rank", "inscope", "pv"} & used)   # a variable is read per insight
             conv = sorted(u.split(":", 1)[1] for u in used if u.startswith("pv_convert:"))
-            pattern = m.get("pattern") or ""
+            pattern = "" if "pv" in used else m.get("pattern") or ""      # a variable: per insight, never an MV
             if pattern.startswith("Mixed grain"):
                 row["placement"] = T("additive_parts", "placement")
                 row["notes"].append(T("additive_parts", "measure_note"))
@@ -2625,6 +2760,7 @@ class IncortaPlanner:
     def _insights(self):
         rows, filters = [], []
         self._kpi_ts = []
+        self.prompts: list[dict] = []
         for p in self.static:
             rows.append({"id": p["id"], "dashboard": self.report_name, "tab": p.get("page"), "title": p.get("title") or "",
                          "pbi_visual": p.get("visual_type"), "visualization": VISUAL_MAP.get(p.get("visual_type"),
@@ -2645,7 +2781,12 @@ class IncortaPlanner:
                 viz = "Listing table"
             if vt == "slicer":
                 for d in dims:
+                    if self._parameter_slicer(p.get("page"), d["table"]):
+                        self.prompts.append({"tab": p.get("page"), "visual": p["id"], "table": d["table"],
+                                             "column": d["column"]})       # parameter_prompt: filters no data
+                        continue
                     filters.append({"tab": p.get("page"), "field": self._bv_col(d["table"], d["column"]),
+                                    "grain": self._column_grain(d["table"], d["column"]),
                                     "pbi_field": f"{d['table']}[{d['column']}]", "visual": p["id"],
                                     "table": d["table"], "column": d["column"], "object": self.names.object(d["table"]),
                                     "notes": [], "single": p.get("slicer_single"), "mode": p.get("slicer_mode"),
@@ -2686,6 +2827,9 @@ class IncortaPlanner:
                 notes.append(T("prior_period_mv", "insight_note", measures=", ".join(pm_done), mv=pmv))
                 objects.add(f"{self.names.schema}.{pmv}")
                 ts = [mn for mn in ts if mn not in pm_done]
+            period_rs = self._period_route(p, mnames, dims, pm_done, notes)
+            if period_rs:
+                ts = []
             if ts and not any(d["table"] in date_tables for d in dims):
                 notes.append(T("time_shift", "no_date_grouping", manual=MANUAL, measures=", ".join(ts)))
                 self._kpi_ts.append(p["id"])
@@ -2742,6 +2886,7 @@ class IncortaPlanner:
                          + list(p.get("notes") or [])[:3], "status": status,
                          "expected_rows": run.get("rows", "") if run.get("status") == "Runs" else "",
                          "reconciled": "-" if vt == "slicer" else "Not yet", "result_set_spec": rs_spec,
+                         "period_result_set": period_rs,
                          "base_fields": [], "base_text": ""})
         return rows, filters
 
@@ -2755,49 +2900,201 @@ class IncortaPlanner:
                 out.append((tr.ir, m["name"]))
         return out
 
+    def _parameter_slicer(self, tab: str, table: str) -> bool:
+        """A slicer on `table` filters no data (parameter_prompt): the table has no active relationship and no data
+        visual of the tab aggregates it or groups by it (a model without relationships still filters its own table)."""
+        if self.home_engine is None or not self.home_engine.disconnected(table):
+            return False
+        read_as_value = {t for t, _c in self.home_engine.pvs}       # SELECTEDVALUE reads: not an aggregation
+        for t in self.tab_closure.get("tabs", []):
+            if t.get("name") != tab:
+                continue
+            for v in t.get("visuals") or []:
+                if str(v.get("visual_type") or "").lower().endswith("slicer"):
+                    continue
+                grouped = any(g and g[0] == table for g in v.get("grouping") or [])
+                if grouped or (table in (v.get("agg_tables") or []) and table not in read_as_value):
+                    return False
+        return True
+
+    def _column_grain(self, t: str, c: str, level: str | None = None) -> str | None:
+        """The date grain of a column: an automatic date level, a date column (Day), or a period word of its name
+        (library prior_period_mv grain_words); None for any other column."""
+        if level:
+            return {"year": "Year", "quarter": "Quarter", "month": "Month", "day": "Day"}.get(str(level).lower())
+        if self.ctype(t, c) in ("date", "timestamp"):
+            return "Day"
+        words = set(re.findall(r"[a-z]+", re.sub(r"([a-z])([A-Z])", r"\1 \2", str(c)).lower()))
+        for grain in GRAIN_ORDER:
+            if words & set(lib().param("prior_period_mv", "grain_words")[grain]):
+                return grain
+        return None
+
+    def _date_grain(self, p: dict, tables: set) -> str | None:
+        """The finest date grain an insight groups by on the date tables of its time-series measures."""
+        levels = {(x[0], x[1]): x[2] for x in self._visual(p["id"]).get("levels") or []}
+        gs = [g for d in p.get("dims") or [] if d["table"] in tables
+              for g in [self._column_grain(d["table"], d["column"], levels.get((d["table"], d["column"])))] if g]
+        return min(gs, key=GRAIN_ORDER.index) if gs else None
+
+    def _period_route(self, p: dict, mnames: list, dims: list, pm_done: dict, notes: list) -> str:
+        """Per insight, where its period-to-date and whole-period measures are exact (manual_period_to_date,
+        date_filter_shift): the period MV checks (skipped in pv_filters() where a single-select presentation variable
+        on a column of that grain guarantees one period), the date grain checks of toDate() / ago(), and the result set
+        of a period MV over PERIOD_MV_MAX_ROWS (its Result set text, returned)."""
+        tops = {mn: top_shifts(self.mindex[mn]["translation"].ir) for mn in mnames
+                if mn in self.mindex and self.mindex[mn].get("translation") is not None}
+        tops = {mn: ns for mn, ns in tops.items() if ns}
+        if not tops:
+            return ""
+        iid, tab = p["id"], p.get("page")
+        periodic = [mn for mn, ns in tops.items() if any(period_spec(n) for n in ns)]
+        if iid in self.period_too_big:
+            info = self.period_too_big[iid]
+            self.check(iid, T("manual_period_to_date", "too_big_issue", fact=info["fact"], rows=f"{info['rows']:,}",
+                              max=f"{self.home_engine.settings.period_mv_max_rows:,}" if self.home_engine else ""),
+                       T("manual_period_to_date", "too_big_impact", insights=iid),
+                       T("manual_period_to_date", "too_big_action", date=f"{info['fact']}[{info['date']}]"),
+                       rule="manual_period_to_date", cause=T("manual_period_to_date", "too_big_cause"),
+                       insights=[iid], measures=periodic)
+            return T("manual_period_to_date", "result_set", date=f"{info['fact']}[{info['date']}]",
+                     measures=", ".join(f"[{m}]" for m in periodic))
+        if pm_done:
+            mv = self.pm_insights[iid]
+            on_mv = [mn for mn in periodic if mn in pm_done]
+            if on_mv:
+                self.check(iid, T("manual_period_to_date", "one_month", measures=", ".join(on_mv), mv=mv),
+                           T("manual_period_to_date", "one_month_impact"),
+                           T("manual_period_to_date", "one_month_action"), rule="manual_period_to_date",
+                           cause=T("manual_period_to_date", "one_month_cause"), insights=[iid], measures=on_mv)
+                self.checks[-1]["period_one"] = {"tab": tab, "grain": "Month"}
+            whole = {}
+            for mn in pm_done:
+                for n in tops.get(mn, []):
+                    if n.kind == "ago" and n.whole and period_spec(n) is None:
+                        whole.setdefault(n.part, []).append(mn)
+            for part, ms in sorted(whole.items()):
+                ms = list(dict.fromkeys(ms))
+                self.check(iid, T("date_filter_shift", "one_period", measures=", ".join(ms), mv=mv, part=part.lower()),
+                           T("date_filter_shift", "one_period_impact", part=part.lower()),
+                           T("date_filter_shift", "one_period_action", part=part.lower()), rule="date_filter_shift",
+                           cause=T("date_filter_shift", "one_period_cause", part=part.lower()), insights=[iid],
+                           measures=ms)
+                self.checks[-1]["period_one"] = {"tab": tab, "grain": part}
+            return ""
+        dtables = {n.date.table for ns in tops.values() for n in ns}
+        if not any(d["table"] in dtables for d in dims):
+            return ""
+        grain = self._date_grain(p, dtables)
+        if grain is None:
+            return ""
+        coarse, fine, lag, shift = [], [], [], {}
+        for mn, ns in tops.items():
+            for n in ns:
+                spec = period_spec(n)
+                if spec is not None:
+                    td = n if n.kind == "todate" else n.expr
+                    if GRAIN_ORDER.index(grain) > GRAIN_ORDER.index("Month"):
+                        coarse.append(mn)
+                    elif grain in ("Day", "Week") and (td.whole or td.n):
+                        fine.append(mn)
+                    if td.n:
+                        lag.append(mn)
+                elif n.kind == "ago" and n.whole and n.part != grain:
+                    shift.setdefault((n.part, n.n), []).append(mn)
+        g = grain.lower()
+        if coarse:
+            ms = list(dict.fromkeys(coarse))
+            self.check(iid, T("manual_period_to_date", "coarse", measures=", ".join(ms), grain=g),
+                       T("manual_period_to_date", "coarse_impact", grain=g),
+                       T("manual_period_to_date", "coarse_action", grain=g), rule="manual_period_to_date",
+                       cause=T("manual_period_to_date", "coarse_cause", grain=g), insights=[iid], measures=ms)
+        if fine:
+            ms = list(dict.fromkeys(fine))
+            issue = T("manual_period_to_date", "fine", manual=MANUAL, measures=", ".join(ms), grain=g)
+            notes.append(issue)
+            self.check(iid, issue.replace(MANUAL, "").strip(), T("manual_period_to_date", "fine_impact", grain=g),
+                       T("manual_period_to_date", "fine_action"), "High", rule="manual_period_to_date",
+                       cause=T("manual_period_to_date", "fine_cause", grain=g), insights=[iid], measures=ms)
+        if lag:
+            notes.append(T("manual_period_to_date", "lag_note"))
+        for (part, n), ms in sorted(shift.items()):
+            ms = list(dict.fromkeys(ms))
+            issue = T("date_filter_shift", "grain", manual=MANUAL, measures=", ".join(ms), part=part.lower(), n=n,
+                      grain=g)
+            notes.append(issue)
+            self.check(iid, issue.replace(MANUAL, "").strip(), T("date_filter_shift", "grain_impact", part=part.lower()),
+                       T("date_filter_shift", "grain_action", part=part.lower()), "High", rule="date_filter_shift",
+                       cause=T("date_filter_shift", "grain_cause", part=part.lower(), grain=g), insights=[iid],
+                       measures=ms)
+        return ""
+
     def _pm_mvs(self):
-        """ago() needs a date grouping in the insight. An insight with ago() measures (DATEADD, PARALLELPERIOD,
-        PREVIOUSMONTH, SAMEPERIODLASTYEAR) and no date grouping reads <fact>_PM_MV instead: the fact's rows UNION
-        ALL a copy of the rows with the date moved forward by the offset, with <col>_PM columns; the measure is
-        sum(<col>_PM). The PM MV then is the fact's Incorta object: every insight, join and business view on the fact
-        reads it (one fact, so a slicer on the fact's own columns reaches every insight); <fact>_MV is its source."""
+        """ago() and toDate() need a date grouping in the insight. An insight with time-series measures and no date
+        grouping reads <fact>_PM_MV instead: the fact's rows UNION ALL a copy moved forward by each ago() offset
+        (<col>_PM ...) UNION ALL, for each period to date (YTD / QTD / MTD, through the previous month-end, the previous
+        year's), the rows copied into the later months of their period (<col>_YTD ...); the measure is sum(<col>_PM) /
+        sum(<col>_YTD). The MV then is the fact's Incorta object: every insight, join and business view on the fact
+        reads it (one fact, so a slicer on the fact's own columns reaches every insight); <fact>_MV is its source.
+        Period copies that would pass PERIOD_MV_MAX_ROWS are not built: those insights are result sets (a check)."""
         self.pm_insights: dict[str, str] = {}
         self.pm_formulas: dict[str, dict] = {}
         self.pm: dict[str, dict] = {}
         self.pm_source: dict[str, str] = {}
+        self.period_too_big: dict[str, dict] = {}            # insight id -> {fact, rows, measures}
         rels = self.model.get("relationships", [])
         want: dict[str, dict] = {}
         for p in self.plans:
             dims = p.get("dims") or []
             mnames = [x["name"] if isinstance(x, dict) else x for x in p.get("measures") or []]
-            shifts = {mn: [n for n in walk(self.mindex[mn]["translation"].ir) if isinstance(n, TimeShift)]
-                      for mn in mnames if mn in self.mindex and self.mindex[mn].get("translation") is not None
-                      and self.mindex[mn]["translation"].ir is not None}
-            ago = [n for v in shifts.values() for n in v if n.kind == "ago" and n.part in PM_MONTHS]
-            if not ago or any(d["table"] in {n.date.table for n in ago} for d in dims):
+            tops = [n for mn in mnames if mn in self.mindex and self.mindex[mn].get("translation") is not None
+                    for n in top_shifts(self.mindex[mn]["translation"].ir)]
+            ago = [n for n in tops if n.kind == "ago" and n.part in PM_MONTHS and period_spec(n) is None
+                   and not any(isinstance(x, TimeShift) for x in walk(n.expr))]
+            periods = [period_spec(n) for n in tops if period_spec(n) is not None]
+            if not (ago or periods) or any(d["table"] in {n.date.table for n in tops} for d in dims):
                 continue
-            facts = {a.table for n in ago for a in aggs_in(n.expr)}
+            exprs = [n.expr for n in ago] + [x[3] for x in periods]
+            facts = {a.table for e in exprs for a in aggs_in(e)}
             if len(facts) != 1:
                 continue
             fact = facts.pop()
-            date_tables = {n.date for n in ago}
+            date_tables = {n.date for n in tops}
             rel = [r for r in rels if r.get("from_table") == fact and r.get("active", True)
                    and any(r.get("to_table") == d.table and r.get("to_column") == d.column for d in date_tables)]
             if len(rel) != 1 or len(date_tables) != 1:
                 continue
-            w = want.setdefault(fact, {"date": rel[0]["from_column"], "shifts": [], "summed": set(), "plans": []})
-            w["shifts"] += [s for s in dict.fromkeys((n.n, n.part) for n in ago) if s not in w["shifts"]]
-            for n in ago:
-                for a in aggs_in(n.expr):
+            w = want.setdefault(fact, {"date": rel[0]["from_column"], "shifts": [], "periods": [], "summed": set(),
+                                       "plans": []})
+            w["shifts"] += [x for x in dict.fromkeys((n.n, n.part) for n in ago) if x not in w["shifts"]]
+            w["periods"] += [x for x in dict.fromkeys(x[:3] for x in periods) if x not in w["periods"]]
+            for e in exprs:
+                for a in aggs_in(e):
                     if a.func == "SUM" and not isinstance(a.arg, Star):
                         w["summed"] |= {c.column for c in walk(a.arg) if isinstance(c, Col) and c.table == fact}
-            w["plans"].append((p, mnames))
+            w["plans"].append((p, mnames, bool(periods)))
         for p in self.plans:                     # sums a visual takes of a fact column (implicit measures)
             for ln in p.get("lineage") or []:
                 if ln.get("kind") == "Implicit measure" and str(ln.get("field", "")).lower().startswith("sum(") \
                         and ln.get("column") and ln["column"][0] in want:
                     want[ln["column"][0]]["summed"].add(ln["column"][1])
+        max_rows = self.home_engine.settings.period_mv_max_rows if self.home_engine else \
+            int(lib().param("prior_period_mv", "max_rows_default"))
         for fact, w in want.items():
+            fact_rows = (self.table_rows.get(fact) or {}).get("rows")
+            factor = 1 + len(w["shifts"]) + sum(period_copies(*x) for x in w["periods"])
+            if w["periods"] and fact_rows and fact_rows * factor > max_rows:
+                for p, mnames, needs in w["plans"]:   # too big: those insights become result sets
+                    if needs:
+                        self.period_too_big[p["id"]] = {"fact": fact, "rows": int(fact_rows * factor),
+                                                        "date": w["date"]}
+                w["periods"] = []
+                w["plans"] = [x for x in w["plans"] if not x[2]]
+                factor = 1 + len(w["shifts"])
+            w["factor"], w["fact_rows"] = factor, fact_rows
+        for fact, w in want.items():
+            if not w["plans"]:
+                continue
             # the copies must add nothing to a current sum: zero every column a SUM of the fact reads
             for m in self.measures:
                 tr = m.get("translation")
@@ -2819,19 +3116,35 @@ class IncortaPlanner:
             name = T("prior_period_mv", "name", fact=ident(fact))
             source = self.names.object(fact)
             shifts = sorted(w["shifts"], key=lambda x: x[0] * PM_MONTHS[x[1]])
+            periods = sorted(w["periods"], key=lambda x: (-PM_MONTHS[x[0]], x[1], x[2]))
             summed = [col(c) for c in pbi_cols if c in w["summed"]]
             sql = pm_sql(source, [col(c) for c in pbi_cols], col(w["date"]), summed, shifts,
-                         date_type=self.ctype(fact, w["date"]))
-            sfx = ", ".join(pm_suffix(*x) for x in shifts)
-            mv = {"name": name, "pbi_table": fact, "kind": T("prior_period_mv", "kind"),
-                  "grain": T("prior_period_mv", "grain", fact=fact), "language": "Spark SQL",
-                  "sql": sql, "reads": [source], "columns": pbi_cols + ["Row_Type"],
-                  "key": "", "serves": [], "rule": T("prior_period_mv", "rule"),
-                  "reason": T("prior_period_mv", "reason", suffixes=sfx, fact=fact, date=w["date"]),
-                  "notes": [T("prior_period_mv", "note_rows", fact=fact, suffix=pm_suffix(*shifts[0]), date=w["date"]),
-                            T("prior_period_mv", "note_counts"), T("prior_period_mv", "note_end")],
-                  "reviews": [], "decision": "", "status": PROPOSED, "pm": {"fact": fact, "shifts": shifts,
-                  "summed": summed, "date": col(w["date"]), "columns": [col(c) for c in pbi_cols]}}
+                         date_type=self.ctype(fact, w["date"]), periods=periods)
+            sfx = ", ".join([pm_suffix(*x) for x in shifts] + [period_suffix(*x) for x in periods])
+            notes = [T("prior_period_mv", "note_rows", fact=fact, suffix=pm_suffix(*shifts[0]), date=w["date"])] \
+                if shifts else []
+            notes += [T("prior_period_mv", "note_period", suffix=period_suffix(*x), fact=fact, part=x[0].lower(),
+                        lag=T("prior_period_mv", "note_period_lag") if x[1] else "",
+                        move=T("prior_period_mv", "note_period_move", months=x[2]) if x[2] else "") for x in periods]
+            notes += [T("prior_period_mv", "note_counts"), T("prior_period_mv", "note_end")]
+            estimate = int(w["fact_rows"] * w["factor"]) if w["fact_rows"] else None
+            if periods:
+                notes.append(T("prior_period_mv", "note_estimate", rows=f"{estimate:,}", fact_rows=f"{w['fact_rows']:,}",
+                               fact=fact, factor=f"{w['factor']:.2f}") if estimate is not None else
+                             T("prior_period_mv", "note_estimate_unknown", fact=fact, factor=f"{w['factor']:.2f}"))
+            mv = {"name": name, "pbi_table": fact,
+                  "kind": T("prior_period_mv", "kind_period" if periods else "kind"),
+                  "grain": T("prior_period_mv", "grain_period", fact=fact, periods=", ".join(
+                      period_suffix(*x) for x in periods)) if periods else T("prior_period_mv", "grain", fact=fact),
+                  "language": "Spark SQL", "sql": sql, "reads": [source], "columns": pbi_cols + ["Row_Type"],
+                  "key": "", "serves": [], "rule": T("prior_period_mv", "rule_period" if periods else "rule"),
+                  "reason": T("prior_period_mv", "reason_period" if periods else "reason", suffixes=sfx, fact=fact,
+                              date=w["date"]),
+                  "notes": notes, "reviews": [], "decision": "", "status": PROPOSED,
+                  "pm": {"fact": fact, "shifts": shifts, "periods": periods, "summed": summed, "date": col(w["date"]),
+                         "columns": [col(c) for c in pbi_cols]}}
+            if periods:
+                mv["estimated_rows"] = estimate
             # the PM MV is the fact's Incorta object from here on: insights, joins, business views read it
             self.names.raw.setdefault(fact, src_name or ident(fact))
             self.names.objects[fact] = name
@@ -2839,14 +3152,14 @@ class IncortaPlanner:
             self.names.mv_only.setdefault(fact, set()).add("Row_Type")
             self.pm[fact] = mv
             self.pm_source[fact] = source
-            for p, mnames in w["plans"]:
+            for p, mnames, _needs in w["plans"]:
                 out = {}
                 for mn in mnames:
                     tr = (self.mindex.get(mn) or {}).get("translation")
                     if tr is None or tr.ir is None:
                         continue
-                    f = PriorPeriodFormula(fact, shifts, w["summed"], namer=self.names.full, key_of=self.key_of,
-                                           typer=self.ctype)
+                    f = PriorPeriodFormula(fact, shifts, w["summed"], periods=periods, namer=self.names.full,
+                                           key_of=self.key_of, typer=self.ctype)
                     try:
                         out[mn] = f.r(current_rows(tr.ir, self.pm))
                     except _Unsupported:
@@ -2897,7 +3210,8 @@ class IncortaPlanner:
                 for c in missing:                      # MV-only columns the saved rows lack: not summed, any value
                     df[c] = None
                 con.register("_f", df)
-                sql = pm_sql("_f", pm["columns"], pm["date"], pm["summed"], pm["shifts"], dialect="duckdb")
+                sql = pm_sql("_f", pm["columns"], pm["date"], pm["summed"], pm["shifts"], dialect="duckdb",
+                             periods=[tuple(x) for x in pm.get("periods") or []])
                 con.execute(f"CREATE TABLE _pm AS {sql}")
                 bad, detail = 0, []
                 for n, part in pm["shifts"]:
@@ -2912,6 +3226,14 @@ class IncortaPlanner:
                         bad += k
                         if k:
                             detail.append(f"{c}_{s}: {k} month(s) differ")
+                for part, lag, move in [tuple(x) for x in pm.get("periods") or []]:
+                    s_ = period_suffix(part, lag, move)
+                    d_ = f"CAST(date_trunc('month', CAST({pm['date']} AS DATE)) AS DATE)"
+                    for c in pm["summed"]:
+                        k = con.execute(period_check_sql(c, s_, d_, part, lag, move)).fetchone()[0]
+                        bad += k
+                        if k:
+                            detail.append(f"{c}_{s_}: {k} month(s) differ from the running sum")
                 for c in pm["summed"]:
                     a, b = con.execute(f"SELECT (SELECT sum({c}) FROM _pm WHERE Row_Type = 'current'), "
                                        f"(SELECT coalesce(sum({c}), 0) FROM _pm WHERE Row_Type = 'prior_copy')"
@@ -3488,6 +3810,10 @@ class IncortaPlanner:
             "insights": len(self.plans), "dashboard_filters": len(self.filters), "decisions": len(self.decisions),
             "filter_reach_fails_before": len(self.reach_before), "filter_reach_fails": len(self.reach_after),
             "manual_checks": len(self.checks), "manual_check_groups": len(group_checks(self.checks)),
+            "pv_prompts": sum(1 for v in pvs if v.get("prompt_only")),
+            "period_mvs": sum(1 for m in self.mvs if (m.get("pm") or {}).get("periods")),
+            "period_mv_rows": sum(m.get("estimated_rows") or 0 for m in self.mvs if (m.get("pm") or {}).get("periods")),
+            "period_result_sets": len(getattr(self, "period_too_big", {})),
             "excluded_tables": [f"{t['pbi_table']} ({t.get('reason', '')})" for t in self.table_rows.values() if not t["include"]],
             "fact_rows": max([t.get("rows") or 0 for t in included] or [0]),
         }
@@ -3501,7 +3827,7 @@ class IncortaPlanner:
                 "manual_check_groups": group_checks(self.checks),
                 "filter_reach": {"before": self.reach_before, "after": self.reach_after},
                 "pq_lineage": self._lineage(), "tab_closure": self.tab_closure, "flags": self.flags,
-                "presentation_variables": pvs,
+                "presentation_variables": pvs, "parameter_prompts": list(getattr(self, "prompts", [])),
                 "names": {"schema": self.names.schema, "business_schema": self.names.bs,
                           "objects": self.names.objects, "raw": self.names.raw,
                           "columns": {f"{t}[{c}]": self.names.column(t, c) for (t, c) in self.cols}}}
@@ -3734,6 +4060,7 @@ def pv_filters(plan: dict) -> None:
     topic = T("selector_filter_pv", "decision_topic")
     d = next((x for x in plan.get("decisions") or [] if x.get("topic") == topic), None)
     if d is None:
+        _period_checks(plan)
         return
     decided = d.get("status") == "Decided"
     choice = str(d.get("choice") or "").strip("() ").lower() if decided else ""
@@ -3742,7 +4069,8 @@ def pv_filters(plan: dict) -> None:
              T("selector_filter_pv", "filter_note_b", ref="").split(":")[0])
     pvs = {v["name"]: v for v in plan.get("presentation_variables") or []}
     for v in pvs.values():
-        v["filters"], v["notes"] = [], []
+        if not v.get("prompt_only"):                 # a prompt only keeps its text (no dashboard filter)
+            v["filters"], v["notes"] = [], []
     chosen = {}
     for f in plan.get("dashboard_filters") or []:
         if not f.get("pv"):
@@ -3777,6 +4105,29 @@ def pv_filters(plan: dict) -> None:
     if s is not None:
         s["pv_filters"] = {o: sum(1 for f in plan.get("dashboard_filters") or [] if f.get("pv_option") == o)
                            for o in ("a", "b")}
+    _period_checks(plan)
+
+
+def _period_checks(plan: dict) -> None:
+    """The period-copy checks ("exact when the dashboard selects one month / <part>"): skipped on a tab whose date
+    filter is a single-select presentation variable (option a) on a column of that grain, which guarantees one
+    period; kept otherwise (a day-level date column, a multi-select filter). Rewritten with the Manual Check groups
+    and counts each time the filters change."""
+    checks = plan.get("manual_checks") or []
+    if "period_checks" not in plan:
+        plan["period_checks"] = [c for c in checks if c.get("period_one")]
+    if not plan["period_checks"]:
+        return
+    one = {(f.get("tab"), f.get("grain")) for f in plan.get("dashboard_filters") or [] if f.get("pv_option") == "a"}
+    back = [c for c in plan["period_checks"] if (c["period_one"]["tab"], c["period_one"]["grain"]) not in one]
+    plan["manual_checks"] = sorted([c for c in checks if not c.get("period_one")] + back,
+                                   key=lambda c: int(str(c["id"])[2:]) if str(c["id"])[2:].isdigit() else 0)
+    plan["manual_check_groups"] = group_checks(plan["manual_checks"])
+    s = plan.get("summary")
+    if s is not None:
+        s["manual_checks"] = len(plan["manual_checks"])
+        s["manual_check_groups"] = len(plan["manual_check_groups"])
+        s["period_checks_skipped"] = len(plan["period_checks"]) - len(back)
 
 RISK_ORDER = {"High": 0, "Medium": 1, "Low": 2}
 
@@ -3866,6 +4217,8 @@ def classify_tabs(plan: dict) -> dict:
         if rs:
             parts.append(T("per_entity", "result_set_cell", group=_cols_text(v["grouping"]),
                            measures=", ".join(f"[{n}]" for n in rs)))
+        if i.get("period_result_set"):
+            parts.append(i["period_result_set"])
         i["result_set"] = "\n".join(parts)
         checks = [c for m in t.get("measures", []) if m["name"] in homes for c in m.get("checks", [])
                   if not _VISUAL_CHECK.match(c) or c.startswith(f"{v['id']}:")]       # this visual's checks only

@@ -105,6 +105,9 @@ This file is a starter: grow it as the project grows (decisions, conventions, go
 - A measure keeps its own home (`HomeEngine._decide`): an mv measure it uses is read from `<Y>_MV` (additive parts,
   `IncortaPlanner._mv_read_mv`), a todo one makes its status "Blocked by [Y]" (`is_open()` treats it as Needs design);
   only insight-level homes (lookup ... result_set) pass up. A many-to-many crossing is a prerequisite, never a home.
+- Hand-written date filters (`analyze/periods.py`: period to date, a whole period back) are TimeShift, never a running
+  total or ignore_filter; per insight toDate() / ago() at month grain or finer, else the period MV (`<fact>_PM_MV` with
+  period copies, PERIOD_MV_MAX_ROWS, `check_pm`). Slicers on tables with no active relationship are prompts only.
 - Date tables (marked, or a calendar: one row per date, snowflaked only to lookups) are dimensions, never a base by
   fact rules, and the base is never picked by name order (`_choose_base`).
 - Multi-fact insights (no fact reaches the others): a Base Field per measure = the fact it aggregates, with every

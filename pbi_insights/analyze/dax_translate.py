@@ -114,6 +114,7 @@ class _Ctx:
     outer: tuple = ()                # tables whose direct column references mean the OUTER row
     nested: tuple = ()               # outer row contexts reachable with EARLIER
     tkeep: tuple = ()                # conditions of `pred` that come from FILTER(table): not just one column's filter
+    avars: tuple = ()                # ((name, ast), ...): the VARs as written (analyze/periods.py reads the DAX)
 
     def var(self, name: str):
         for n, v in reversed(self.vars):
@@ -258,7 +259,7 @@ class Translator:
         if k == "var":
             c = ctx
             for name, e in n[1]:
-                c = replace(c, vars=c.vars + ((name, self.tr(e, c)),))
+                c = replace(c, vars=c.vars + ((name, self.tr(e, c)),), avars=c.avars + ((name, e),))
             return self.tr(n[2], c)
         if k == "neg":
             x = self.tr(n[1], ctx)
@@ -894,7 +895,38 @@ class Translator:
             return self.review("CALCULATE evaluated per row (context transition): needs a grouped subquery")
         return self._calculate(a, ctx)
 
+    def _period(self, a, ctx: _Ctx):
+        """A hand-written period filter (analyze/periods.py): period to date, or the whole period n back of the
+        anchor -> TimeShift (Incorta toDate() / ago(), the period MV per insight). None for anything else."""
+        from .periods import calculate_spec
+
+        def resolve(x, depth=0):
+            while isinstance(x, tuple) and x and x[0] == "name" and depth < 10:
+                v = next((e for n, e in reversed(ctx.avars) if n.lower() == str(x[1]).lower()), None)
+                if v is None:
+                    break
+                x, depth = v, depth + 1
+            return x
+
+        spec = calculate_spec(a, resolve, lambda n: self.column_arg(n, ctx), self.table_arg)
+        if spec is None:
+            return None
+        d = Col(*spec.date)
+        node = TimeShift(self.tr(a[0], ctx), d, spec.kind, spec.n, spec.part, spec.whole)
+        if spec.move:                                      # the previous year's period to date
+            m = spec.move
+            n, part = (m // 12, "Year") if m % 12 == 0 else (m // 3, "Quarter") if m % 3 == 0 else (m, "Month")
+            node = TimeShift(node, d, "ago", n, part)
+        self.pattern("Time intelligence")
+        if spec.anchor == "SELECTEDVALUE":
+            self.note(f"the date filter reads SELECTEDVALUE({d.table}[{d.column}]): with several dates selected Power BI "
+                      f"has no anchor (blank); Incorta reads the insight's date")
+        return node
+
     def _calculate(self, a, ctx: _Ctx):
+        period = self._period(a, ctx)
+        if period is not None:
+            return period
         expr, filters = a[0], a[1:]
         tfilters = []                                      # (table, condition) of FILTER(table, condition)
         new = keep = independent = shift = removed = None

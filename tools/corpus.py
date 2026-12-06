@@ -26,7 +26,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 SAMPLES = ROOT / "samples"
 GOLDEN = ROOT / "tests" / "corpus" / "_golden"
-SETTINGS_ENV = ("INCORTA_RESULT_SETS", "INCORTA_MULTI_FACT", "TAB_MV_REUSE_MIN")
+SETTINGS_ENV = ("INCORTA_RESULT_SETS", "INCORTA_MULTI_FACT", "TAB_MV_REUSE_MIN", "PERIOD_MV_MAX_ROWS")
 
 
 def sample_files(folder: Path = SAMPLES) -> list[Path]:

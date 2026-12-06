@@ -60,6 +60,7 @@ class IncortaSettings:
     result_sets: bool = True          # INCORTA_RESULT_SETS=on: insights over result sets exist (Incorta 2024.1+)
     multi_fact: str = "stitch"        # INCORTA_MULTI_FACT=stitch | mv
     reuse_min: int = 3                # TAB_MV_REUSE_MIN: visuals sharing one result-set measure -> tab MV
+    period_mv_max_rows: int = 50_000_000   # PERIOD_MV_MAX_ROWS: a bigger period MV -> a result set instead
     warnings: tuple = ()
 
     @classmethod
@@ -83,7 +84,17 @@ class IncortaSettings:
         except ValueError:
             warn.append(f"TAB_MV_REUSE_MIN={raw!r} is not a whole number >= 1: using 3")
             reuse = 3
-        return cls(result_sets=rs == "on", multi_fact=mf, reuse_min=reuse, warnings=tuple(warn))
+        default_max = int(_L.param("prior_period_mv", "max_rows_default"))
+        raw = str(env.get("PERIOD_MV_MAX_ROWS", default_max)).strip().replace("_", "")
+        try:
+            max_rows = int(raw)
+            if max_rows < 1:
+                raise ValueError
+        except ValueError:
+            warn.append(f"PERIOD_MV_MAX_ROWS={raw!r} is not a whole number >= 1: using {default_max}")
+            max_rows = default_max
+        return cls(result_sets=rs == "on", multi_fact=mf, reuse_min=reuse, period_mv_max_rows=max_rows,
+                   warnings=tuple(warn))
 
 
 # ------------------------------------------------------------------------------------------ the rule table
@@ -443,6 +454,37 @@ class HomeEngine:
                 return T("running_total", "detail", table=_text(f["table"]), column=f["ineq_cols"][0])
         return ""
 
+    def period_specs(self, ast, home: str) -> list:
+        """The hand-written period filters of the DAX (analyze/periods.py): period to date (manual_period_to_date)
+        and the whole period n back (date_filter_shift), one per CALCULATE that is one."""
+        from .periods import calculate_spec
+        if isinstance(ast, DaxSyntaxError):
+            return []
+        key = ("periods", id(ast))
+        if key in self._scope:
+            return self._scope[key][1]
+        variables = _vars(ast)
+        out = [s for n in ast_walk(ast) if n[0] == "func" and n[1] == "CALCULATE"
+               for s in [calculate_spec(n[2], lambda x: _resolve(x, variables), lambda x: self._col(x, home),
+                                        self._table)] if s]
+        self._scope[key] = (ast, out)
+        return out
+
+    def _period_detail(self, specs: list, kind: str) -> str:
+        return "; ".join(dict.fromkeys(
+            T("manual_period_to_date", "detail", part=s.part, table=s.date[0], column=s.date[1],
+              lag=T("manual_period_to_date", "detail_lag") if s.n else "",
+              move=T("manual_period_to_date", "detail_move", months=s.move) if s.move else "")
+            if kind == "todate" else
+            T("date_filter_shift", "detail", n=s.n, part=s.part.lower(), table=s.date[0], column=s.date[1])
+            for s in specs if s.kind == kind))
+
+    def shape_manual_period_to_date(self, ast, ctx) -> str:
+        return self._period_detail(self.period_specs(ast, ctx["home"]), "todate")
+
+    def shape_date_filter_shift(self, ast, ctx) -> str:
+        return self._period_detail(self.period_specs(ast, ctx["home"]), "ago")
+
     def shape_snapshot(self, ast, ctx) -> str:
         for f in self._filters(ast):
             by_table = {}
@@ -699,8 +741,11 @@ class HomeEngine:
         if isinstance(ast, DaxSyntaxError):
             return out
         home, covered, variables = ctx["home"], set(), _vars(ast)
+        anchors = {i for sp in self.period_specs(ast, home) for i in sp.anchors}    # a period filter's anchor
         for n in ast_walk(ast):
-            if n[0] != "func":
+            if n[0] != "func" or id(n) in anchors:
+                if isinstance(n, tuple) and n and id(n) in anchors:
+                    covered.add(id(n))
                 continue
             level, kind = None, "read"
             if n[1] == "SELECTEDVALUE" and n[2] and n[2][0][0] == "datepart" and n[2][0][1][0] == "col" \
@@ -818,6 +863,7 @@ class HomeEngine:
     # the detectors the library's shape rules name (dax_shape.detector.name); tests/test_library.py checks the names
     SHAPES = {"distinct_count": shape_distinct_count, "scope_flag": shape_scope_flag, "per_entity": shape_per_entity,
               "running_total": shape_running_total, "snapshot": shape_snapshot,
+              "manual_period_to_date": shape_manual_period_to_date, "date_filter_shift": shape_date_filter_shift,
               "related_far": shape_related_far,
               "relationship_unmapped": shape_relationship_unmapped,
               "parameter_table": shape_parameter_table, "unclassified": shape_unclassified,
@@ -861,6 +907,11 @@ class HomeEngine:
                     sum(1 for x in ast_walk(ast) if x[0] == "func" and x[1] == "COUNTROWS") == \
                     sum(1 for x, _ in self._distinct_counts(ast, home_table) if x[1] == "COUNTROWS"):
                 out.remove(agg)                   # COUNTROWS(VALUES(col)) is distinct(col), not a row count
+            if ids & {"manual_period_to_date", "date_filter_shift"}:     # the period filter is no running total
+                used = {s.removal for s in self.period_specs(ast, home_table)}
+                if all(id(f["table"]) in used for f in self._filters(ast) if f["removal"] and f["ineq_cols"]):
+                    out = [m for m in out if m.rule.id != "running_total"]
+                    ids.discard("running_total")
             if "running_total" in ids:      # the FILTER(ALL(d)) of a running total is not a level-based total
                 out = [m for m in out if m.rule.id != "filter_removal" or m.removal and m.removal["function"] not in
                        ("ALL", "ALLSELECTED", "REMOVEFILTERS")]
@@ -969,6 +1020,7 @@ class HomeEngine:
         if isinstance(ast, DaxSyntaxError):
             return []
         ranked = self._ranked_tables(ast)
+        ranked |= {s.removal for s in self.period_specs(ast, home_table)}    # a period filter's ALL(date): no removal
         return [self._removal(n, home_table) for n in ast_walk(ast)
                 if n[0] == "func" and n[1] in REMOVAL_FNS and id(n) not in ranked]
 

@@ -146,12 +146,16 @@ class Lookup:
 
 @dataclass(frozen=True)
 class TimeShift:
-    """Time intelligence: `expr` evaluated over a shifted ('ago') or period-to-date ('todate') date range."""
+    """Time intelligence: `expr` evaluated over a shifted ('ago') or period-to-date ('todate') date range.
+    todate: n = months left out at the end (0, or 1: through the previous month-end). `whole`: a hand-written date
+    filter (analyze/periods.py) that selects whole periods: ago - the whole period n back, exact where the insight's
+    date grain is `part`; todate - through the end of the anchor's month, exact at month grain or coarser."""
     expr: object
     date: Col
     kind: str                    # ago | todate
     n: int = 1
     part: str = "Month"          # Day Week Month Quarter Year
+    whole: bool = False
 
 
 @dataclass(frozen=True)
@@ -334,7 +338,7 @@ def sql_gaps(node) -> list[str]:
     for n in walk(node):
         why = None
         if isinstance(n, TimeShift):
-            what = (f"{n.part}-to-date" if n.kind == "todate"
+            what = (f"{n.part}-to-date" + (" through the previous month-end" if n.n else "") if n.kind == "todate"
                     else f"{n.n} {n.part.lower()}{'s' if abs(n.n) != 1 else ''} back")
             why = f"time intelligence ({what}): needs a date-offset join to the date table"
         elif isinstance(n, Rank):

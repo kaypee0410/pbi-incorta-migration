@@ -67,6 +67,27 @@ library/
   (`conversion_functions`: a text variable read as a whole number is `long(double($pv))`, as a decimal `double($pv)`,
   a whole number read as text `string($pv)`; no documented form: a Manual Check note). Inside a result set: a High
   Manual Check (not covered by the docs; test it).
+- **Parameter tables** (`parameter_prompt`): a slicer on a table with no active relationship filters no data. It is
+  a presentation variable prompt only: no dashboard filter, no filter-reach check, not in the "one selection or two"
+  decision (connected columns only). The variable exists even when no formula reads the column as one value (noted).
+- **Hand-written date filters** (`analyze/periods.py`, one detector for the engine and the translator):
+  `manual_period_to_date` (FILTER(ALL(date), d <= A / EOMONTH(A, 0 | -1) && YEAR(d) = YEAR(A) [&& QUARTER / MONTH]),
+  A = MAX / SELECTEDVALUE(d), optionally EDATE(A, -12)) and `date_filter_shift` (the whole year / month n back of A,
+  as FILTER(ALL(date), ...) or REMOVEFILTERS(date) + a condition) become TimeShift: home time_series, not
+  running_total, not filter_removal / ignore_filter (their ALL / REMOVEFILTERS node is consumed). No period
+  condition: a cumulative total, still `running_total`. Per insight (`IncortaPlanner._period_route`):
+  - grouped by date at month or finer: toDate() / ago(). Through the previous month-end is toDate() less the month
+    (blank shown as 0 in the period's first month, a note). A month-end bound at day / week grain, or a whole period
+    back at another grain than the period: High check. Grouped by quarter / year: toDate() with a Medium check.
+  - no date grouping: the period MV (`<fact>_PM_MV`, generalised: each fact row also copied into the later months of
+    its period, `<col>_YTD` / `_QTD` / `_MTD`, `_YTDL` through the previous month-end, `PY_YTD` the previous year's;
+    Row_Type '<suffix>_copy'). A Medium check "exact when the dashboard selects one month" (one <part> for a whole
+    period back), skipped where the tab's date filter is a single-select presentation variable (option a) on a column
+    of that grain (`pv_filters` -> `_period_checks`, again after recorded decisions); it stays on a day-level date
+    column or a multi-select filter.
+  - estimated rows (saved fact rows x (1 + average copies: YTD 5.5, QTD 1, MTD 0, + 1 per ago offset)) over
+    PERIOD_MV_MAX_ROWS (default 50,000,000): those insights are result sets (Medium check). `check_pm` verifies in
+    DuckDB that sum(<col>_YTD ...) per month = the running sum from the period start.
 - **Calculated tables** are no reason for a home: `calc_table_mv` is a schema prerequisite of the tab (the table's
   MV first; exact, since Power BI computes it at refresh and no slicer changes its rows).
 
