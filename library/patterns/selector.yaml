@@ -21,7 +21,7 @@ patterns:
       detail: "{columns} grouped by the visual"
     known_differences: []
     sources: [incorta-aggregation]
-    verified: {tests: [tests/test_incorta_homes.py], reports_hit: 1, measures_hit: 4, reconciled_match: 0, reconciled_accepted: 0, reconciled_unexplained: 0, reconciled_not_run: 0}
+    verified: {tests: [tests/test_incorta_homes.py], reports_hit: 1, measures_hit: 4, reconciled_match: 0, reconciled_accepted: 0, reconciled_unexplained: 0, reconciled_not_run: 33}
 
   - id: selector_filter_pv
     order: 256
@@ -75,7 +75,7 @@ patterns:
       - "Several selected values: Power BI's SELECTEDVALUE gives the alternate; a single-value presentation variable keeps one value (the docs cover single values only)."
       - "Result sets: the docs do not say whether a presentation variable applies inside a result set (Manual Check)."
     sources: [incorta-presentation-variable, incorta-derived-variable, incorta-global-variable]
-    verified: {tests: [tests/test_incorta_homes.py, tests/test_selector_cases.py], reports_hit: 2, measures_hit: 16, reconciled_match: 0, reconciled_accepted: 0, reconciled_unexplained: 0, reconciled_not_run: 0}
+    verified: {tests: [tests/test_incorta_homes.py, tests/test_selector_cases.py], reports_hit: 2, measures_hit: 16, reconciled_match: 0, reconciled_accepted: 0, reconciled_unexplained: 0, reconciled_not_run: 311}
 
   - id: parameter_prompt
     title: "Slicer on a parameter table: a prompt only"
@@ -123,7 +123,7 @@ patterns:
       kind: "parameter switch"
     known_differences: []
     sources: [incorta-presentation-variable, incorta-derived-variable]
-    verified: {tests: [tests/test_incorta_homes.py], reports_hit: 2, measures_hit: 8, reconciled_match: 0, reconciled_accepted: 0, reconciled_unexplained: 0, reconciled_not_run: 0}
+    verified: {tests: [tests/test_incorta_homes.py], reports_hit: 2, measures_hit: 8, reconciled_match: 0, reconciled_accepted: 0, reconciled_unexplained: 0, reconciled_not_run: 362}
 
   - id: selector_in_scope
     order: 258

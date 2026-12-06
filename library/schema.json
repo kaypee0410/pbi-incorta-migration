@@ -629,6 +629,22 @@
             }
           }
         },
+        "decisions": {
+          "type": "object",
+          "required": [
+            "description",
+            "texts"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "description": {
+              "type": "string"
+            },
+            "texts": {
+              "$ref": "#/$defs/texts"
+            }
+          }
+        },
         "evidence": {
           "type": "object",
           "required": [

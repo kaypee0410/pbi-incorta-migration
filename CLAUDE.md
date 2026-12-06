@@ -55,9 +55,13 @@ This file is a starter: grow it as the project grows (decisions, conventions, go
 11. Decisions: `incorta/neverblank.py` (end of `build()`) finds measures that keep a value for a dimension member
    without fact rows (rank, ALL() benchmark, HASONEVALUE, blank-as-0 arithmetic; a Total counts only when it clears
    that dimension's filter, by `RelGraph.removal`) and writes one Decision Log entry per (fact, dimension) with
-   `accepts`. `incorta/decisions.py` applies `decisions/<stem>.json` (git-ignored, client material; keys = topic or
-   D#): Status "Decided" with owner, date, choice. A decided choice (a) turns the differences it covers into
-   "Accepted difference (D#)" in the reconcile; any other difference on the insight still counts.
+   `accepts`. `incorta/decisions.py` applies `decisions/<stem>.json` (git-ignored, client material; keys = the entry's
+   `key`: rule id + the objects it is about, `decisions.key()`, never its text or D#; older topic keys still read,
+   `tools/migrate_decisions.py` rewrites them): Status "Decided" with owner, date, choice. A recorded key that matches
+   no entry is "recorded decision not applied: <key>" (plan, warnings, Decision Log, corpus reconcile), never silent.
+   Every `planner.decision()` call passes `rule=` and `about=`. A decided choice (a) turns the differences it covers
+   into "Accepted difference (D#)" in the reconcile; any other difference on the insight still counts. A rule guard
+   that fires goes to `plan["rule_errors"]` (warnings, corpus output), never only to the log.
 
 12. Pattern library (`library/`, read by `pbi_insights/library`: `lib()`, `T(pattern, key, **fields)`): the rule
    table, function groups, homes, tab classes, every check / note / placement / decision text and the SQL templates

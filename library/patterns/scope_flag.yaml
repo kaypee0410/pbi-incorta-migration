@@ -53,7 +53,7 @@ patterns:
     known_differences:
       - "A key set built from the whole filter context matches Power BI only when a cell is one value of each scope column (check)."
     sources: [project-spec]
-    verified: {tests: [tests/test_incorta_tabs.py, tests/test_incorta_homes.py], reports_hit: 1, measures_hit: 8, reconciled_match: 0, reconciled_accepted: 0, reconciled_unexplained: 0, reconciled_not_run: 0}
+    verified: {tests: [tests/test_incorta_tabs.py, tests/test_incorta_homes.py], reports_hit: 1, measures_hit: 8, reconciled_match: 0, reconciled_accepted: 0, reconciled_unexplained: 0, reconciled_not_run: 8}
 
   - id: key_flag
     title: "Key flag"
@@ -73,4 +73,4 @@ patterns:
       reason: "add column {flag} to {y}'s source MV: 1 when {y}[{y_key}] is among the {x}[{x_key}] values, else 0 (EXISTS); it replaces the TREATAS, never a join"
     known_differences: []
     sources: [project-spec]
-    verified: {tests: [tests/test_incorta_tabs.py], reports_hit: 1, measures_hit: 2, reconciled_match: 0, reconciled_accepted: 0, reconciled_unexplained: 0, reconciled_not_run: 0}
+    verified: {tests: [tests/test_incorta_tabs.py], reports_hit: 1, measures_hit: 2, reconciled_match: 0, reconciled_accepted: 0, reconciled_unexplained: 0, reconciled_not_run: 1}

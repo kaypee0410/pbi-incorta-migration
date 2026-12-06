@@ -181,6 +181,12 @@ def _settings():
     return Settings.from_env()
 
 
+def _prep(path: Path) -> dict:
+    """The corpus reconcile's plan: decisions/<stem>.json applied (the folder of this project)."""
+    from pbi_insights.reconcile.corpus import prepare
+    return prepare(path, ROOT / "decisions")
+
+
 def _results(files: list[Path], saved_only_missing: bool = True) -> dict:
     """report file name -> its corpus reconcile result: the saved one, else (a file with saved truth) the comparison
     run again from the saved CSVs."""
@@ -190,7 +196,7 @@ def _results(files: list[Path], saved_only_missing: bool = True) -> dict:
     todo = [f for f in files if f.name not in have
             and (ROOT / "outputs" / f"{_safe(f.stem)}_truth" / "_variants.json").is_file()]
     if todo and saved_only_missing:
-        for r in run_corpus(todo, ROOT / "outputs", _settings(), saved=True, results_dir=RESULTS):
+        for r in run_corpus(todo, ROOT / "outputs", _settings(), saved=True, prep=_prep, results_dir=RESULTS):
             have[r.report] = r
     return {f.name: have[f.name] for f in files if f.name in have}
 
@@ -237,7 +243,7 @@ def reconcile(files: list[Path], refresh: bool = False, saved: bool = False) -> 
         print(f"Power BI Desktop: {st.exe}; open timeout {st.open_timeout:g} s, {st.max_variants or 'all'} variants "
               f"per insight, query timeout {st.query_timeout:g} s, {st.report_minutes:g} min per report")
     try:
-        run_corpus(files, ROOT / "outputs", st, client, DesktopLauncher(st.exe), refresh, saved,
+        run_corpus(files, ROOT / "outputs", st, client, DesktopLauncher(st.exe), refresh, saved, prep=_prep,
                    results_dir=RESULTS)
     finally:
         if client is not None:

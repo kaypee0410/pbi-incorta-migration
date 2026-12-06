@@ -30,6 +30,7 @@ from pathlib import Path
 from . import Limits, _safe, run_reconcile
 from .compare import NOT_RUN, kind
 from .gaps import gap
+from ..incorta.decisions import not_applied_text
 from .truth import Desktop
 
 DONE = "_done.json"
@@ -166,16 +167,22 @@ class FileResult:
     variant_gaps: dict = field(default_factory=dict)
     records: dict = field(default_factory=dict)
     error: str = ""
+    decisions_not_applied: list = field(default_factory=list)      # recorded keys that matched no entry
+    rule_errors: list = field(default_factory=list)                # rules a guard caught (plan["rule_errors"])
 
 
-def prepare(path: Path) -> dict:
-    """The file's analysis and build plan (the corpus settings: the defaults, whatever .env says)."""
+def prepare(path: Path, decisions_dir: Path | str = "decisions") -> dict:
+    """The file's analysis and build plan (the corpus settings: the defaults, whatever .env says), with the recorded
+    decisions of decisions/<stem>.json applied as the pipeline applies them (the reconcile accepts what they cover)."""
     for k in ("INCORTA_RESULT_SETS", "INCORTA_MULTI_FACT", "TAB_MV_REUSE_MIN", "PERIOD_MV_MAX_ROWS"):
         os.environ.pop(k, None)
+    from ..incorta.decisions import apply
     from ..incorta.plan import build_plan
     from ..pipeline import Options, analyze
     data = analyze(path, Options())
-    return {"plan": build_plan(data, report_name=path.stem, check_data=False, classify=True), "data": data}
+    plan = build_plan(data, report_name=path.stem, check_data=False, classify=True)
+    apply(plan, Path(decisions_dir) / f"{path.stem}.json")
+    return {"plan": plan, "data": data}
 
 
 def finished(folder: Path) -> bool:
@@ -249,6 +256,12 @@ def reconcile_file(path: Path, out_dir: Path, settings: Settings, client=None, l
                 vg[g] = vg.get(g, 0) + 1
         res.variant_gaps = dict(sorted(vg.items()))
         res.records = records(plan)
+        res.decisions_not_applied = list(plan.get("decisions_not_applied") or [])
+        res.rule_errors = list(plan.get("rule_errors") or [])
+        for e in res.rule_errors:
+            say(f"{path.name}: {e}")
+        for k in res.decisions_not_applied:
+            say(f"{path.name}: {not_applied_text(k)}")
     except Exception as ex:  # noqa: BLE001 - one file never stops the corpus
         res.error = f"{type(ex).__name__}: {str(ex).splitlines()[0][:200] if str(ex) else ''}"
     res.minutes = round((clock() - t0) / 60, 1)
@@ -294,15 +307,17 @@ def report_markdown(results: list[FileResult], ev: dict) -> str:
     from ..library.evidence import evidence_markdown
     L = ["# Corpus reconcile", "",
          "Per report: insights by their worst variant. Not run reasons are grouped by emulator gap (or run limit).", "",
-         "| report | truth | minutes | " + " | ".join(COLS) + " | error |", "|" + "---|" * (len(COLS) + 4)]
+         "| report | truth | minutes | " + " | ".join(COLS) + " | recorded decisions not applied | error |",
+         "|" + "---|" * (len(COLS) + 5)]
     tot = {c: 0 for c in COLS}
     for r in results:
         for c in COLS:
             tot[c] += r.counts.get(c, 0)
         L.append(f"| {r.report} | {r.truth} | {r.minutes} | " + " | ".join(str(r.counts.get(c, 0)) for c in COLS)
-                 + f" | {r.error} |")
+                 + f" | {len(r.decisions_not_applied)} | {'; '.join(filter(None, [r.error] + r.rule_errors))} |")
     L.append("| **total** |  | " + str(round(sum(r.minutes for r in results), 1)) + " | "
-             + " | ".join(str(tot[c]) for c in COLS) + " |  |")
+             + " | ".join(str(tot[c]) for c in COLS) + " | "
+             + str(sum(len(r.decisions_not_applied) for r in results)) + " |  |")
     gaps: dict[str, dict] = {}
     for r in results:
         for iid, rec in r.records.items():

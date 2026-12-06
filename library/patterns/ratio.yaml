@@ -28,7 +28,7 @@ patterns:
     known_differences:
       - "DIVIDE(x, 0) is BLANK in Power BI: the Incorta formula is if(y != 0, x / y, null)."
     sources: [incorta-aggregation, practice]
-    verified: {tests: [tests/test_incorta.py, tests/test_incorta_homes.py], reports_hit: 9, measures_hit: 108, reconciled_match: 8, reconciled_accepted: 0, reconciled_unexplained: 4, reconciled_not_run: 0}
+    verified: {tests: [tests/test_incorta.py, tests/test_incorta_homes.py], reports_hit: 9, measures_hit: 108, reconciled_match: 10, reconciled_accepted: 1, reconciled_unexplained: 3, reconciled_not_run: 472}
 
   - id: arithmetic
     title: "Arithmetic on measures and literals (default)"
@@ -47,4 +47,4 @@ patterns:
         result_set: null
     known_differences: []
     sources: [incorta-aggregation]
-    verified: {tests: [tests/test_incorta_homes.py], reports_hit: 7, measures_hit: 62, reconciled_match: 0, reconciled_accepted: 0, reconciled_unexplained: 0, reconciled_not_run: 0}
+    verified: {tests: [tests/test_incorta_homes.py], reports_hit: 7, measures_hit: 62, reconciled_match: 10, reconciled_accepted: 0, reconciled_unexplained: 0, reconciled_not_run: 11}

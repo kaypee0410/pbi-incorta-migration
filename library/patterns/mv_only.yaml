@@ -38,7 +38,7 @@ patterns:
       note_reader_context: "reads {ref} from {mv} under its own filter or iterator: write its formula on the MV parts ({parts}) by hand"
     known_differences: []
     sources: [project-spec]
-    verified: {tests: [tests/test_mv_read.py], reports_hit: 1, measures_hit: 2, reconciled_match: 0, reconciled_accepted: 0, reconciled_unexplained: 0, reconciled_not_run: 0}
+    verified: {tests: [tests/test_mv_read.py], reports_hit: 1, measures_hit: 2, reconciled_match: 0, reconciled_accepted: 0, reconciled_unexplained: 0, reconciled_not_run: 2}
 
   - id: mv_rows
     title: "Needs rows an MV does not keep"
@@ -96,7 +96,7 @@ patterns:
         result_set: null
     known_differences: []
     sources: [project-spec]
-    verified: {tests: [tests/test_incorta_homes.py], reports_hit: 1, measures_hit: 4, reconciled_match: 0, reconciled_accepted: 0, reconciled_unexplained: 0, reconciled_not_run: 0}
+    verified: {tests: [tests/test_incorta_homes.py], reports_hit: 1, measures_hit: 4, reconciled_match: 0, reconciled_accepted: 0, reconciled_unexplained: 0, reconciled_not_run: 2}
 
   - id: snapshot
     order: 250

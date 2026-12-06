@@ -76,7 +76,7 @@ patterns:
     known_differences:
       - "A design that dedupes by the fact's row key (sum of max(value) per row key) could be exact for several far values; not confirmed in Incorta, so not generated."
     sources: [incorta-base-table]
-    verified: {tests: [tests/test_incorta_homes.py, tests/test_selector_cases.py], reports_hit: 1, measures_hit: 17, reconciled_match: 0, reconciled_accepted: 0, reconciled_unexplained: 0, reconciled_not_run: 0}
+    verified: {tests: [tests/test_incorta_homes.py, tests/test_selector_cases.py], reports_hit: 1, measures_hit: 17, reconciled_match: 0, reconciled_accepted: 0, reconciled_unexplained: 0, reconciled_not_run: 431}
 
   - id: calc_table_mv
     title: "Aggregates a DAX calculated table"
@@ -97,7 +97,7 @@ patterns:
       reason: "build the {table} MV first (a DAX calculated table: computed at refresh, no slicer changes its rows); its measures keep their homes"
     known_differences: []
     sources: [project-spec]
-    verified: {tests: [tests/test_incorta_homes.py, tests/test_incorta_tabs.py], reports_hit: 1, measures_hit: 198, reconciled_match: 0, reconciled_accepted: 0, reconciled_unexplained: 0, reconciled_not_run: 0}
+    verified: {tests: [tests/test_incorta_homes.py, tests/test_incorta_tabs.py], reports_hit: 1, measures_hit: 198, reconciled_match: 0, reconciled_accepted: 0, reconciled_unexplained: 0, reconciled_not_run: 430}
 
   - id: source_mv
     title: "Table built with Power Query steps"
@@ -117,4 +117,4 @@ patterns:
       reason: "build the {table} MV first ({why}); its measures keep their homes"
     known_differences: []
     sources: [project-spec]
-    verified: {tests: [tests/test_incorta_tabs.py, tests/test_m2sql.py], reports_hit: 9, measures_hit: 438, reconciled_match: 13, reconciled_accepted: 0, reconciled_unexplained: 4, reconciled_not_run: 0}
+    verified: {tests: [tests/test_incorta_tabs.py, tests/test_m2sql.py], reports_hit: 9, measures_hit: 438, reconciled_match: 19, reconciled_accepted: 1, reconciled_unexplained: 3, reconciled_not_run: 554}

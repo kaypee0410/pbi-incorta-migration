@@ -51,9 +51,13 @@ absolute or 1e-6 relative.
 Accepted differences: the never-blank rule (`incorta/neverblank.py`) writes a Decision Log entry "<dimension> rows
 without <fact> rows (never-blank measures)" when a measure keeps a value for a member without fact rows (rank,
 ALL() benchmark, HASONEVALUE, blank-as-0 arithmetic): Power BI lists those members, Incorta does not. Record the choice
-in `decisions/<stem>.json` (git-ignored), keyed by the topic or the D#:
+in `decisions/<stem>.json` (git-ignored), keyed by the entry's Key (Decision Log column): the rule id and the objects
+the decision is about, e.g. `never_blank:<fact>|<dimension>`, so a recorded choice survives new wording and new
+entries. A key that matches no entry is reported as "recorded decision not applied: <key>" (run warnings, Decision Log,
+corpus reconcile). Files keyed by topic still apply; `python tools/migrate_decisions.py` rewrites them (and D# keys)
+to the keys, keeping the old file as `.json.bak`.
 
-    {"<topic>": {"choice": "a", "owner": "...", "date": "YYYY-MM-DD"}}
+    {"<key>": {"choice": "a", "owner": "...", "date": "YYYY-MM-DD"}}
 
 With choice (a) the reconcile accepts the rows Power BI shows only because of those measures (every non-blank value
 on the row is one of them) and rank differences on rows whose ranked value is zero, negative or blank. Any other

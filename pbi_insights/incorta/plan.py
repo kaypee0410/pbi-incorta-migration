@@ -491,10 +491,14 @@ class IncortaPlanner:
         if (t, c) in self.cols:
             self.used.setdefault((t, c), set()).add(why)
 
-    def decision(self, topic, decision, options, recommendation, reason, source="Rule"):
-        d = {"id": f"D{len(self.decisions) + 1}", "round": 1, "topic": topic, "decision": decision,
-             "options": options, "recommendation": recommendation, "reason": reason, "owner": "",
-             "date": self.today, "status": PROPOSED, "source": source}
+    def decision(self, topic, decision, options, recommendation, reason, source="Rule", *, rule: str,
+                 about=()):
+        """A Decision Log entry. `key` (decisions.key: the rule id + the objects it is about, never the text) is what
+        a recorded decision file names; `id` (D#) is the row number of this run."""
+        from .decisions import key as decision_key
+        d = {"id": f"D{len(self.decisions) + 1}", "key": decision_key(rule, about), "round": 1, "topic": topic,
+             "decision": decision, "options": options, "recommendation": recommendation, "reason": reason,
+             "owner": "", "date": self.today, "status": PROPOSED, "source": source}
         self.decisions.append(d)
         return d["id"]
 
@@ -631,7 +635,7 @@ class IncortaPlanner:
                             defaults=", ".join(f"{k} {opt[v]}" for k, v in defaults.items())),
                           T("selector_filter_pv", "decision_options"),
                           T("selector_filter_pv", "decision_recommendation"),
-                          T("selector_filter_pv", "decision_reason"))
+                          T("selector_filter_pv", "decision_reason"), rule="selector_filter_pv")
             self.decisions[-1]["pv_defaults"] = defaults
         for i in self.insight_rows:
             rs = i.get("result_set_spec") or {}
@@ -683,8 +687,16 @@ class IncortaPlanner:
         from .neverblank import add_decisions
         try:
             add_decisions(self)
-        except Exception as ex:  # noqa: BLE001 - a rule failure never stops the plan
-            log.warning("never-blank rule not applied (%s)", type(ex).__name__)
+        except Exception as ex:  # noqa: BLE001 - a rule failure never stops the plan, and is never silent
+            self.rule_error("never_blank", ex)
+
+    def rule_error(self, rule: str, ex: Exception) -> None:
+        """A rule that failed on this report: logged and kept in plan["rule_errors"] (the run's warnings, the corpus
+        reconcile output), so a guard that fires is seen and fixed at its root (CLAUDE.md: robustness)."""
+        text = lib().decision_text("rule_error", rule=rule, error=f"{type(ex).__name__}: "
+                                   f"{str(ex).splitlines()[0][:200]}" if str(ex) else type(ex).__name__)
+        log.warning("%s", text)
+        self.__dict__.setdefault("rule_errors", []).append(text)
 
     # ---- step 1: what the report uses -------------------------------------------------------------------
     def _used_by_report(self):
@@ -1189,16 +1201,18 @@ class IncortaPlanner:
             else:
                 sql = r.sql
             did = ""
-            for topic, question in r.decisions:
-                did = self.decision(f"{name}: {topic}", question, "", "see the decision text",
-                                    "Power Query and Spark SQL differ here; the MV follows Power BI until you decide")
+            for dec in r.decisions:                          # m2sql.PQDecision: read by field, never by position
+                did = self.decision(f"{name}: {dec.topic}", dec.question, "", "see the decision text",
+                                    "Power Query and Spark SQL differ here; the MV follows Power BI until you decide",
+                                    rule=f"power_query.{dec.kind}", about=[name, *dec.objects])
             src = row.get("file_steps") and any("newest" in x for x in row["file_steps"])
             if src:
                 did = self.decision(f"{name}: newest file in a folder", "Power BI reads the newest file of the folder "
                                     f"{row['source_detail']} at every refresh.",
                                     "(a) upload the current file under one fixed name each period; (b) an Incorta folder "
                                     "data source that loads the latest file; (c) load every file and keep the latest in "
-                                    "the MV", "(a)", "simplest to operate and to reconcile")
+                                    "the MV", "(a)", "simplest to operate and to reconcile",
+                                    rule="power_query.newest_file", about=[name])
             out.append({
                 "name": obj, "pbi_table": name, "kind": "Power Query MV", "grain": grain, "language": "Spark SQL",
                 "sql": sql, "reads": reads, "columns": [self.pq.column_of(name, c) for c in r.columns],
@@ -1243,7 +1257,7 @@ class IncortaPlanner:
             f"(a) MV {mv_name} over {ident(name)} (one MV at the table's grain); (b) a small MV for the per-row "
             f"aggregate joined back as a parent, plus physical formula columns that repeat the logic they use",
             "(a)", "; ".join(reasons) + ". Physical formula columns cannot aggregate or use another formula "
-            "column of the same table, and the MV keeps each column readable.")
+            "column of the same table, and the MV keeps each column readable.", rule="calc_column_agg", about=[name])
         return {"name": mv_name, "pbi_table": name, "kind": "Table MV (calculated columns)",
                 "grain": f"one row per {name} row", "language": "Spark SQL", "sql": sp["sql"],
                 "reads": [self.names.object_raw(name)], "columns": sp["columns"], "key": row.get("key", ""),
@@ -1937,7 +1951,7 @@ class IncortaPlanner:
             self.decision(T("additive_parts", "decision_topic"),
                           T("additive_parts", "decision", n=len(by_grain), measures=", ".join(sorted(mixed))),
                           T("additive_parts", "decision_options"), T("additive_parts", "decision_recommendation"),
-                          T("additive_parts", "decision_reason"))
+                          T("additive_parts", "decision_reason"), rule="additive_parts")
 
     def _mv_reference_sql(self, ref_sql: str, rename: dict | None = None) -> tuple[str, set, dict]:
         """The insight's reference SQL (Spark, Incorta object names) with the Incorta column names: (sql, physical
@@ -3656,7 +3670,7 @@ class IncortaPlanner:
             if str(text).startswith(("First target tool", "Where the logic lives")):
                 continue                    # answered by the spec: Incorta, logic placed layer by layer
             self.decision("Workbook finding", text, options, rec, f"from the migration workbook ({did})",
-                          source="Workbook")
+                          source="Workbook", rule="workbook_finding", about=[did])
         composite = [j for j in self.joins if j.get("composite_from")]
         if composite:
             self.decision("Concatenated keys",
@@ -3666,27 +3680,28 @@ class IncortaPlanner:
                           "(a)", "; ".join(f"{j['child_table']}[{j['composite_from'][0]}] → {j['parent_table']}"
                                            f"[{j['composite_from'][1]}]" for j in composite)
                           + ": same result without new key columns. Rows with a blank part do not match in Incorta "
-                            "(Power BI matched blank to blank).")
+                            "(Power BI matched blank to blank).", rule="concatenated_keys")
         for name, row in self.table_rows.items():
             if row.get("reason", "").startswith("measure table"):
                 continue
             if not row["include"] and self.tables[name].get("calculated"):
                 self.decision(f"{name} (calculated table)", f"Do not build {name}",
                               "(a) leave it out; (b) build it as an MV or a presentation variable",
-                              "(a)", row.get("reason", ""))
+                              "(a)", row.get("reason", ""), rule="calc_table_mv", about=[name])
         inactive = [j for j in self.joins if j["status"] == NOT_NEEDED and "inactive" in " ".join(j["notes"])]
         if inactive:
             names = ", ".join(f"{j['child_table']}[{j['child_pbi'][0]}]" for j in inactive)
             self.decision("Inactive relationships", f"No aliases for the {len(inactive)} inactive relationship(s): "
                           f"{names}", "(a) leave them out; (b) an alias of the parent per relationship, with its own join",
-                          "(a)", "no measure activates them with USERELATIONSHIP")
+                          "(a)", "no measure activates them with USERELATIONSHIP", rule="inactive_relationships")
         for m in self.measure_rows:
             if is_open(m["status"]):
                 m["decision"] = self.decision(
                     T("needs_design", "decision_topic", measure=m["measure"]),
                     T("needs_design", "decision", measure=m["measure"]),
                     _design_options(m), "(a)" if "TOPN" in m["dax"].upper() else "",
-                    "; ".join(m["notes"]) or T("needs_design", "decision_reason"), source="Rule")
+                    "; ".join(m["notes"]) or T("needs_design", "decision_reason"), source="Rule",
+                    rule="needs_design", about=[m["measure"]])
         ign = [m for m in self.measure_rows if m.get("ignore_on")]
         if ign:                       # a removal that clears a slicer / filter of its tab (level_based otherwise)
             cols = list(dict.fromkeys(c for m in ign for c in m["ignored_filters"]))
@@ -3997,6 +4012,7 @@ class IncortaPlanner:
                 "pq_lineage": self._lineage(), "tab_closure": self.tab_closure, "flags": self.flags,
                 "calendar_columns": list(getattr(self, "calendar_cols", [])),
                 "date_tables": [t for t in self.tables if self._is_date_table(t)],
+                "rule_errors": list(getattr(self, "rule_errors", [])),
                 "presentation_variables": pvs, "parameter_prompts": list(getattr(self, "prompts", [])),
                 "names": {"schema": self.names.schema, "business_schema": self.names.bs,
                           "objects": self.names.objects, "raw": self.names.raw,

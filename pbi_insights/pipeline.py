@@ -229,6 +229,8 @@ def run(path: str | Path, out_dir: str | Path, options: Options | None = None, p
             classify_tabs(plan)
             from .incorta.decisions import apply as apply_decisions
             apply_decisions(plan, Path(options.decisions_dir) / f"{stem}.json")
+            from .incorta.decisions import warnings as decision_warnings
+            data["summary"].setdefault("warnings", []).extend(decision_warnings(plan) + list(plan.get("rule_errors") or []))
             data["summary"].setdefault("warnings", []).extend((plan.get("tab_closure") or {}).get("warnings") or [])
             if options.reconcile:
                 say(8, "Reconciling every insight with Power BI")

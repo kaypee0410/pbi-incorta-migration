@@ -75,4 +75,4 @@ patterns:
     known_differences:
       - "With several periods selected (or none), max() of the column gives the largest period's value; Power BI the period of the last date (Medium check, skipped when the date filter is a single-select presentation variable at the period's level or finer)."
     sources: [project-spec]
-    verified: {tests: [tests/test_calendar_counts.py], reports_hit: 1, measures_hit: 11, reconciled_match: 0, reconciled_accepted: 0, reconciled_unexplained: 0, reconciled_not_run: 0}
+    verified: {tests: [tests/test_calendar_counts.py], reports_hit: 1, measures_hit: 11, reconciled_match: 0, reconciled_accepted: 0, reconciled_unexplained: 0, reconciled_not_run: 195}

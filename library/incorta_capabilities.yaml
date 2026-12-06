@@ -134,6 +134,14 @@ conversion_functions:
     string_as_double: "double({ref})"
     long_as_string: "string({ref})"
 
+decisions:
+  description: "Recorded decisions (decisions/<report>.json) name a Decision Log entry by its key: the rule id and the objects it is about (incorta/decisions.py key()), never its text. A recorded key that matches no entry is reported, never dropped silently."
+  texts:
+    not_applied: "recorded decision not applied: {key}"
+    not_applied_topic: "Recorded decision not applied"
+    not_applied_reason: "decisions/<report>.json names an entry this run does not have (a rule or the objects changed): check the key, or migrate the file (python tools/migrate_decisions.py)"
+    rule_error: "rule {rule} not applied ({error})"
+
 evidence:
   description: "Each pattern's verified counts (reports_hit, measures_hit, reconciled_match, reconciled_accepted, reconciled_unexplained, reconciled_not_run) come from the corpus run and the corpus reconcile (python tools/corpus.py reconcile / evidence), never by hand. Status: candidate (fewer than candidate_reports reports, no reconciled match), seen (candidate_reports reports or more, no reconciled match), verified (a reconciled match and no unexplained difference), disputed (a reconciled difference no recorded decision covers). Engine mechanisms (inherits, blocked ...) have no status. Candidate marks: insights whose measure homes, own formula or MV rest on a candidate rule (mark: home = a rule of the home rule table, mark: insight below); schema prerequisites on their Schema Prereqs row (mark: prereq)."
   candidate_reports: 2

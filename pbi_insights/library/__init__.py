@@ -127,6 +127,13 @@ class Library:
             raise LibraryError(f"incorta_capabilities.yaml evidence has no text {key!r}")
         return tpl.format(**kw)
 
+    def decision_text(self, key: str, /, **kw) -> str:
+        """A text of incorta_capabilities.yaml `decisions.texts`, filled in."""
+        tpl = ((self.capabilities.get("decisions") or {}).get("texts") or {}).get(key)
+        if tpl is None:
+            raise LibraryError(f"incorta_capabilities.yaml decisions has no text {key!r}")
+        return tpl.format(**kw)
+
     def evidence(self, pid: str) -> dict | None:
         """The rule's corpus and reconcile counts (verified: reports_hit ... reconciled_not_run, written by
         `tools/corpus.py evidence` / `reconcile`), or None when they were never filled in."""

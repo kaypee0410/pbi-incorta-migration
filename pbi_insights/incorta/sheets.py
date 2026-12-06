@@ -125,12 +125,17 @@ def add_incorta_sheets(wb, plan: dict, files: dict | None = None) -> None:
                [[r["insight"], r["tab"], r["title"], r["variant"], r["filter"], r["result"], r["rows_truth"],
                  r["rows_incorta"], r["keys"], r["notes"]] for r in plan["reconciliation"]],
                [60, 150, 220, 140, 220, 260, 80, 80, 260, 360], wrap=(3, 5, 6, 9, 10), nums={7: "#,##0", 8: "#,##0"})
+    from ..library import lib
+    from .decisions import NOT_APPLIED, not_applied_text
     _sheet(wb, "Decision Log",
-           ["ID", "Round", "Topic", "Decision", "Options", "Recommendation", "Reason", "Owner", "Date", "Status",
-            "Source"],
-           [[d["id"], d["round"], d["topic"], d["decision"], d["options"], d["recommendation"], d["reason"],
-             d["owner"], d["date"], d["status"], d["source"]] for d in plan["decisions"]],
-           [40, 50, 170, 300, 380, 120, 420, 90, 80, 90, 90], wrap=(3, 4, 5, 7))
+           ["ID", "Key", "Round", "Topic", "Decision", "Options", "Recommendation", "Reason", "Owner", "Date",
+            "Status", "Source"],
+           [[d["id"], d.get("key", ""), d["round"], d["topic"], d["decision"], d["options"], d["recommendation"],
+             d["reason"], d["owner"], d["date"], d["status"], d["source"]] for d in plan["decisions"]]
+           + [["-", k, "", lib().decision_text("not_applied_topic"), not_applied_text(k), "", "",
+               lib().decision_text("not_applied_reason"), "", "", NOT_APPLIED, "Recorded"]
+              for k in plan.get("decisions_not_applied") or []],
+           [40, 200, 50, 170, 300, 380, 120, 420, 90, 80, 90, 90], wrap=(2, 4, 5, 6, 8))
     groups = plan.get("manual_check_groups") or group_checks(plan["manual_checks"])
     _sheet(wb, "Manual Checks",
            ["ID", "Risk", "Rule", "Cause", "Count", "Affected insights / measures", "Impact", "Required action",

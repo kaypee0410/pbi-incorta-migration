@@ -24,7 +24,7 @@ patterns:
       detail: "{functions}"
     known_differences: []
     sources: [practice]
-    verified: {tests: [tests/test_incorta_homes.py], reports_hit: 2, measures_hit: 5, reconciled_match: 0, reconciled_accepted: 0, reconciled_unexplained: 0, reconciled_not_run: 0}
+    verified: {tests: [tests/test_incorta_homes.py], reports_hit: 2, measures_hit: 5, reconciled_match: 0, reconciled_accepted: 0, reconciled_unexplained: 0, reconciled_not_run: 7}
 
   - id: parameter_table
     order: 270

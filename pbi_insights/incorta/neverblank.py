@@ -202,7 +202,7 @@ def add_decisions(planner) -> list[dict]:
         did = planner.decision(
             T("never_blank", "topic", dim=dim, fact=fact), text,
             T("never_blank", "options", dim=dim, fact=fact),
-            T("never_blank", "recommendation"), T("never_blank", "reason"))
+            T("never_blank", "recommendation"), T("never_blank", "reason"), rule="never_blank", about=[fact, dim])
         d = next(x for x in planner.decisions if x["id"] == did)
         d["accepts"] = {"choice": "a", "fact": fact, "dim": dim, "measures": list(e["measures"]),
                         "insights": list(e["insights"]), "ranks": dict(e["ranks"])}
