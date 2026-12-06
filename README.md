@@ -18,7 +18,9 @@ python app.py
 ```
 
 Open http://127.0.0.1:5001, drop a `.pbix` on the page, choose **Create workbook**, then
-**Download workbook (.xlsx)**. Next time, double-click `run.bat` (it does all of the above).
+**Migration workbook (.xlsx)**; with "Build the Incorta package" on, **Incorta package (.zip)** holds the Incorta
+build (the Incorta Workbook, SQL files, design document, tabs/). Next time, double-click `run.bat` (it does all of
+the above).
 
 If PowerShell blocks `activate`, run `Set-ExecutionPolicy -Scope CurrentUser RemoteSigned` once.
 

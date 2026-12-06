@@ -1,7 +1,8 @@
 """The website with the Incorta option (Flask test client): the run finishes; the page offers the migration workbook
-and the package zip, never the Incorta Workbook on its own; the zip holds <slug>_incorta_workbook.xlsx with the build
-sheets in build order; the migration workbook has no Incorta sheet. The neutral dict model in the fast suite, the
-smallest file of samples/ in the corpus suite (skipped without one)."""
+and the package zip, never the Incorta Workbook on its own, and shows no Incorta tables (MV list, MV and join counts)
+or Incorta hints; the zip holds <slug>_incorta_workbook.xlsx with the build sheets in build order; the migration
+workbook has no Incorta sheet. The neutral dict model in the fast suite, the smallest file of samples/ in the corpus
+suite (skipped without one)."""
 from __future__ import annotations
 
 import io
@@ -52,8 +53,16 @@ def check_site(client, path: Path, seconds: int = 120) -> None:
     # the page offers the migration workbook and the package zip; nothing links the Incorta Workbook on its own
     assert set(d) == {"workbook", "json", "package"}
     assert "incorta_workbook" not in " ".join(d.values()).lower()
-    page = (client.get("/").data.decode() + (ROOT / "static" / "js" / "app.js").read_text(encoding="utf-8")).lower()
+    script = (ROOT / "static" / "js" / "app.js").read_text(encoding="utf-8")
+    page = (client.get("/").data.decode() + script).lower()
     assert "incorta workbook" not in page and "incorta_workbook" not in page
+    assert '"Migration workbook (.xlsx)"' in script and '"Incorta package (.zip)"' in script
+    # no Incorta tables or build instructions: the MV list, MV / join counts and Incorta hints are in the package
+    v = job["view"]
+    assert "mvs" not in v and "schema" not in v and not {"mvs", "joins"} & set(v["counts"])
+    assert "incorta" not in " ".join(g["fix"] + " " + g["why"] for g in v["groups"]).lower()
+    for gone in ("renderBuildPlan", "MVs to build", "Spark SQL for Incorta", "Builds from", "In Incorta use"):
+        assert gone not in script, gone
     mig = client.get(d["workbook"])
     assert mig.status_code == 200 and "_migration_inventory.xlsx" in mig.headers["Content-Disposition"]
     zipped = client.get(d["package"])

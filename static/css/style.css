@@ -155,7 +155,6 @@ th,td{text-align:left;padding:10px 14px;border-bottom:1px solid var(--rule);vert
 th{font-weight:600;font-size:14px;color:var(--muted);background:var(--surface-2)}
 td.num,th.num{text-align:right;font-variant-numeric:tabular-nums}
 td.code{font-family:var(--code);font-size:13px;overflow-wrap:anywhere}
-td.mv-name{min-width:220px}
 .more > summary{list-style:none;cursor:pointer}
 .more > summary::-webkit-details-marker{display:none}
 .more-link{color:var(--green);text-decoration:underline;text-underline-offset:2px;font-size:14px;white-space:nowrap}

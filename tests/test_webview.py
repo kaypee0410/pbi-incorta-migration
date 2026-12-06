@@ -40,4 +40,11 @@ def test_build_view_on_empty_and_odd_exports():
         "incorta": {"mvs": [{"status": "Needs design", "reviews": ["x" * 200]}]}}
     v = build_view(odd)
     assert v["groups"][0]["measures"][0]["dax"] == "«VALUES»(T[c])"
-    assert v["mvs"][0]["note"].endswith("...") and v["findings"][0]["severity"] == "info"
+    assert "mvs" not in v and v["package"] and v["findings"][0]["severity"] == "info"
+
+
+def test_review_hints_say_what_to_do_in_sql_not_in_incorta():
+    from pbi_insights.report.webview import PATTERNS
+    hints = " ".join(why + " " + fix for why, fix in PATTERNS.values())
+    for word in ("Incorta", "ago()", "toDate()", "groupBy()", "rank()", "level-based", "insight filter"):
+        assert word not in hints, word
