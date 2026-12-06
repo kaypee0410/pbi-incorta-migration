@@ -11,7 +11,7 @@ Target: `$ARGUMENTS`
 1. Run `python -m pbi_insights $ARGUMENTS --out outputs --incorta` (add `--data` to profile the saved data and
    get expected row counts per insight). The zip lands in `outputs/<name>_incorta_outputs.zip`; the unzipped
    files are in `outputs/<name>_incorta/`.
-2. Read `<name>_incorta_build_plan.xlsx` (Overview first) and `<name>_doc.md`. Report, in this order:
+2. Read `<name>_incorta_workbook.xlsx` (Overview first) and `<name>_doc.md`. Report, in this order:
    - Decision Log rows to settle, with the recommendation;
    - Measures and MVs with status Needs design, and why;
    - Manual Checks;

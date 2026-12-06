@@ -20,7 +20,7 @@ patterns:
     known_differences:
       - "COUNTROWS(T) counts rows; Incorta's count() counts a key column: count(<table key>) (formulas.py)."
     sources: [incorta-aggregation]
-    verified: {tests: [tests/test_incorta_homes.py, tests/test_incorta.py], reports_hit: 10, measures_hit: 149, reconciled_match: 43, reconciled_accepted: 1, reconciled_unexplained: 3, reconciled_not_run: 601}
+    verified: {tests: [tests/test_incorta_homes.py, tests/test_incorta.py], reports_hit: 10, measures_hit: 149, reconciled_match: 96, reconciled_accepted: 1, reconciled_unexplained: 6, reconciled_not_run: 545}
 
   - id: distinct_count
     order: 40
@@ -50,7 +50,7 @@ patterns:
     known_differences:
       - "distinct(if(cond, x, null)) may count the null as a value: one higher than Power BI (Low check)."
     sources: [incorta-aggregation]
-    verified: {tests: [tests/test_incorta_homes.py], reports_hit: 6, measures_hit: 7, reconciled_match: 6, reconciled_accepted: 0, reconciled_unexplained: 0, reconciled_not_run: 19}
+    verified: {tests: [tests/test_incorta_homes.py], reports_hit: 6, measures_hit: 7, reconciled_match: 13, reconciled_accepted: 0, reconciled_unexplained: 1, reconciled_not_run: 11}
 
   - id: simple_filter
     order: 60
@@ -70,7 +70,7 @@ patterns:
         result_set: null
     known_differences: []
     sources: [incorta-aggregation]
-    verified: {tests: [tests/test_incorta_homes.py], reports_hit: 9, measures_hit: 184, reconciled_match: 29, reconciled_accepted: 1, reconciled_unexplained: 3, reconciled_not_run: 519}
+    verified: {tests: [tests/test_incorta_homes.py], reports_hit: 9, measures_hit: 184, reconciled_match: 56, reconciled_accepted: 1, reconciled_unexplained: 6, reconciled_not_run: 489}
 
   - id: dimension_grain
     title: "Aggregate of a dimension table"

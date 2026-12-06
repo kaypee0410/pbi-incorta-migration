@@ -1,4 +1,4 @@
-"""The web page's view of one run: counts, review measures grouped by blocking pattern, the Incorta build plan,
+"""The web page's view of one run: counts, review measures grouped by blocking pattern,
 findings, insights and sources.
 
 Built from the run's JSON export (``*_inventory.json``), so new runs and runs made before this page existed
@@ -19,7 +19,7 @@ TIME_FUNCS = ("DATEADD", "SAMEPERIODLASTYEAR", "PARALLELPERIOD", "PREVIOUSDAY", 
               "CLOSINGBALANCEMONTH", "STARTOFMONTH", "ENDOFMONTH", "STARTOFYEAR", "ENDOFYEAR")
 ALL_FUNCS = ("REMOVEFILTERS", "ALL", "ALLEXCEPT", "ALLSELECTED", "ALLNOBLANKROW")
 
-# pattern -> (why it blocks the SQL rules, what to do in Incorta)
+# pattern -> (why it blocks the SQL rules, what to do in SQL). The Incorta build is in the Incorta Workbook.
 PATTERNS = {
     "VALUES": ("Used as a filter or iterator, which has no direct SQL equivalent.",
                "Usually becomes a join to a distinct list or an IN subquery."),
@@ -30,20 +30,20 @@ PATTERNS = {
     "ADDCOLUMNS": ("Adds computed columns to a table that only exists inside the measure.",
                    "Build the table and its columns as an MV first."),
     "FILTER": ("Filters a table expression row by row.",
-               "Write the condition as a WHERE clause on the MV, or as an insight filter."),
+               "Write the condition as a WHERE clause on the query or the MV."),
     "TOPN": ("Keeps the top rows of a table inside the measure.",
-             "No automatic Incorta home: design it by hand (rank in an MV, or an insight filter)."),
+             "Design it by hand: rank the rows in a subquery or MV, then keep the top ones."),
     "TREATAS": ("Changes how two tables relate for this one calculation.", "Write the join explicitly in the MV."),
     "USERELATIONSHIP": ("Switches to an inactive relationship for this calculation.",
                         "Write the join on the other key explicitly in the MV."),
     "REMOVEFILTERS / ALL": ("Needs a total at a coarser grain than the row.",
-                            "In Incorta use a groupBy() level-based measure; in SQL a window or a separate MV."),
+                            "In SQL, a window function or a separate MV."),
     "ALLSELECTED": ("Removes filters inside the visual but keeps the outer ones.",
-                    "Use a window function over the insight's rows, or a level-based measure."),
+                    "Use a window function over the visual's rows."),
     "Time intelligence": ("Shifts or accumulates dates (prior period, year to date).",
-                          "In Incorta use ago() / toDate() on the date column; in SQL a date-table join."),
+                          "In SQL, a join to the date table."),
     "RANKX": ("Ranks rows of the visual.",
-              "In Incorta use rank() / denseRank(); in SQL a window function."),
+              "In SQL, a window function."),
     "COUNTROWS over a computed table": ("Counts rows of a table that only exists inside the measure.",
                                         "Materialise the computed table as an MV first."),
     "Context transition": ("Evaluates a measure once per row (context transition).",
@@ -52,7 +52,7 @@ PATTERNS = {
                             "Pre-aggregate per key in an MV and join it back to the rows."),
     "Nested aggregation": ("Aggregates an aggregate.", "Group in a subquery or MV, then aggregate the result."),
     "FILTER(ALL(...))": ("Combines a filter-free total with other filters.",
-                         "Compute it in its own MV or a level-based measure."),
+                         "Compute it in its own subquery or MV."),
     "LOOKUPVALUE": ("Looks a value up in another table.", "Join the lookup table in the MV."),
     "IN over a table": ("Compares with the rows of a table expression.", "Rewrite as a join or an IN subquery."),
     "Unknown reference": ("Refers to a column, table or measure the model doesn't have.",
@@ -163,13 +163,11 @@ def _status(tr: dict) -> str:
 
 def counts_from_summary(s: dict) -> dict:
     s = s or {}
-    inc = s.get("incorta") or {}
     return {"tabs": s.get("tabs") or 0, "insights": s.get("data_insights") or 0,
             "staticItems": s.get("static_items") or 0, "tables": s.get("tables") or 0,
             "relationships": s.get("relationships") or 0, "measures": s.get("measures") or 0,
             "translated": s.get("measures_translated") or 0, "findings": s.get("findings") or 0,
-            "high": s.get("findings_high") or 0, "queries": s.get("sql_test_runs"),
-            "mvs": inc.get("mvs"), "joins": inc.get("joins")}
+            "high": s.get("findings_high") or 0, "queries": s.get("sql_test_runs")}
 
 
 def _summary_line(c: dict) -> str:
@@ -177,8 +175,7 @@ def _summary_line(c: dict) -> str:
 
 
 DIFF_FIELDS = (("translated", "measure translated", "measures translated"), ("measures", "measure", "measures"),
-               ("tabs", "tab", "tabs"), ("insights", "insight", "insights"), ("findings", "finding", "findings"),
-               ("mvs", "MV", "MVs"), ("joins", "join", "joins"))
+               ("tabs", "tab", "tabs"), ("insights", "insight", "insights"), ("findings", "finding", "findings"))
 
 
 def diff_counts(new: dict, old: dict) -> str:
@@ -198,11 +195,8 @@ def build_view(data: dict) -> dict:
     s = data.get("summary") or {}
     counts = counts_from_summary(s)
     plans = data.get("plans") or []
-    page_of = {p.get("id"): p.get("page") or "" for p in plans}
     runs = ((data.get("checks") or {}).get("test_run")) or {}
     inc = data.get("incorta") or None
-    if inc:
-        counts["tables"] = (inc.get("summary") or {}).get("tables_loaded", counts["tables"])
 
     # ---- measures, grouped by the first pattern that blocked them
     blocked = {m.get("name") or "" for m in data.get("measures") or []
@@ -229,28 +223,6 @@ def build_view(data: dict) -> dict:
                               "dax": mark_dax(m.get("dax") or "", pattern, reviews[0], blocked - {m.get("name")}),
                               "sql": mark_sql(m.get("sql") or "", reviews[0])})
     ordered = sorted(groups.values(), key=lambda g: (-len(g["measures"]), g["pattern"]))
-
-    # ---- Incorta build plan (dependency order: Power Query MVs by depth first, then the rest as planned)
-    mvs = []
-    schema = str(((inc or {}).get("summary") or {}).get("schema") or "")
-    strip = (lambda x: x[len(schema) + 1:] if schema and str(x).startswith(schema + ".") else str(x))
-    for i, mv in sorted(enumerate((inc or {}).get("mvs") or []),
-                        key=lambda t: (t[1].get("kind") != "Power Query MV", t[1].get("depth") or 0, t[0])):
-        tabs = []
-        for pid in mv.get("serves") or []:
-            pg = page_of.get(pid)
-            if pg and pg not in tabs:
-                tabs.append(pg)
-        feeds = ", ".join(tabs) or (("tables: " + ", ".join(mv["feeds"])) if mv.get("feeds") else "-")
-        ready = mv.get("status") != "Needs design"
-        note = ""
-        if not ready:
-            rv = [str(r) for r in mv.get("reviews") or []]
-            p = pattern_of(rv[0]) if rv else OTHER
-            note = p if p != OTHER else (rv[0] if rv else (mv.get("reason") or "needs a design decision"))
-            note = note if len(note) <= 90 else note[:87] + "..."
-        mvs.append({"name": mv.get("name") or "", "kind": mv.get("kind") or "", "from": ", ".join(strip(r) for r in mv.get("reads") or []) or "-",
-                    "feeds": feeds, "ready": ready, "note": note})
 
     sev_order = {"high": 0, "medium": 1, "low": 2, "info": 3}
     findings = [{"severity": str(f.get("severity") or "Info").lower(), "area": f.get("area") or "",
@@ -281,6 +253,6 @@ def build_view(data: dict) -> dict:
 
     return {"file": s.get("file") or "", "sizeMB": s.get("file_size_mb"), "seconds": s.get("seconds"),
             "counts": counts, "groups": ordered, "otherReviewCount": other, "measures": measure_rows,
-            "mvs": mvs, "findings": findings, "insights": insights, "sources": sources,
-            "package": bool(inc), "schema": schema, "warnings": [str(w) for w in s.get("warnings") or []],
+            "findings": findings, "insights": insights, "sources": sources,
+            "package": bool(inc), "warnings": [str(w) for w in s.get("warnings") or []],
             "summaryLine": _summary_line(counts)}

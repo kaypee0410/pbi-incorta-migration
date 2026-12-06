@@ -270,9 +270,9 @@ def test_compare_keys_and_worst():
 
 def test_workbook_reconciled_column_sheet_and_overview(built, tmp_path):
     openpyxl = pytest.importorskip("openpyxl")
-    from pbi_insights.incorta.sheets import write_build_plan
+    from pbi_insights.incorta.sheets import write_incorta_workbook
     plan, _ = _run(built, tmp_path, TRUTH, truth4=TRUTH4)
-    path = write_build_plan(plan, tmp_path / "plan.xlsx")
+    path = write_incorta_workbook(plan, tmp_path / "plan.xlsx")
     wb = openpyxl.load_workbook(path)
     ins = wb["Incorta Insights"]
     head = [c.value for c in ins[1]]

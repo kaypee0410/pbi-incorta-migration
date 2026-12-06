@@ -148,8 +148,8 @@
     const v = current.view, c = v.counts, review = c.measures - c.translated;
     $("#res-file").textContent = v.file;
     $("#result-meta").textContent = c.queries != null
-      ? `Spark SQL for Incorta. ${num(c.queries)} insight queries ran on the saved data.`
-      : "Spark SQL for Incorta. Insight queries weren't test-run: tick “Read the data saved in the file” to test them.";
+      ? `${num(c.queries)} insight queries ran on the saved data.`
+      : "Insight queries weren't test-run: tick “Read the data saved in the file” to test them.";
     renderDownloads();
     const w = v.warnings || [];
     $("#warnings").hidden = !w.length;
@@ -163,7 +163,7 @@
     const bar = $("#bar");
     bar.innerHTML = c.measures ? `<div class="ok" style="flex:${c.translated}"></div><div class="todo" style="flex:${review}"></div>` : "";
     bar.setAttribute("aria-label", `${c.translated} of ${c.measures} measures translated`);
-    const stats = [[c.tables, "schema tables"], [c.mvs, "MVs to build"], [c.joins, "joins"], [c.tabs, "dashboard tabs"],
+    const stats = [[c.tables, "model tables"], [c.tabs, "dashboard tabs"],
                    [c.insights, "insights"], [c.findings, `findings, ${num(c.high)} high`]];
     $("#stats").innerHTML = stats.map(([n, l]) => `<div class="stat"><b>${num(n)}</b><span>${esc(l)}</span></div>`).join("");
     renderTabs();
@@ -174,8 +174,8 @@
   function renderDownloads() {
     const d = current.downloads;
     const items = d.package
-      ? [["Incorta package (.zip)", d.package, true], ["Workbook (.xlsx)", d.workbook, false], ["JSON", d.json, false]]
-      : [["Workbook (.xlsx)", d.workbook, true], ["JSON", d.json, false]];
+      ? [["Incorta package (.zip)", d.package, true], ["Migration workbook (.xlsx)", d.workbook, false], ["JSON", d.json, false]]
+      : [["Migration workbook (.xlsx)", d.workbook, true], ["JSON", d.json, false]];
     $("#downloads").innerHTML = items.filter(([, href]) => href).map(([label, href, primary]) =>
       `<a class="btn ${primary ? "btn-primary" : ""}" href="${esc(href)}" download>${DL_ICON}${esc(label)}</a>`).join("");
   }
@@ -230,16 +230,6 @@
       [["Severity"], ["Area"], ["Finding"], ["What to do"]], rows, "No other findings.")}</div>`;
   }
 
-  function renderBuildPlan() {
-    const v = current.view;
-    if (!v.package) return `<p class="empty">The Incorta package wasn't built for this run. Tick “Build the Incorta package” and run the file again to see the MVs.</p>`;
-    const rows = v.mvs.map((m) => `<tr><td class="code mv-name">${esc(m.name)}</td><td>${esc(m.from)}</td><td>${esc(m.feeds)}</td><td>${m.ready
-      ? `<span class="pill pill-ok">Ready to build</span>`
-      : `<span class="pill pill-todo">Needs review</span><br><span class="help">Blocked by <code>${esc(m.note)}</code></span>`}</td></tr>`);
-    return table([["MV"], ["Builds from"], ["Feeds dashboard tabs"], ["Status"]], rows, "This report needs no MVs.") +
-      (v.mvs.length ? `<p class="help" style="margin-top:12px">${v.mvs.length} MVs in build order${v.schema ? `, in the schema <code>${esc(v.schema)}</code>` : ""}. The full build plan, with joins and formulas, is in the Incorta package.</p>` : "");
-  }
-
   function renderInsights() {
     const v = current.view;
     const rows = v.insights.map((i) => `<tr><td>${esc(i.tab)}</td><td>${esc(i.name)}</td><td>${esc(i.type)}</td>` +
@@ -265,7 +255,6 @@
 
   const TABS = [
     { id: "review", label: "To review", count: (v) => v.counts.measures - v.counts.translated, render: renderReview },
-    { id: "build", label: "Build plan", count: (v) => (v.package ? v.mvs.length : "–"), render: renderBuildPlan },
     { id: "insights", label: "Insights", count: (v) => v.insights.length, render: renderInsights },
     { id: "measures", label: "Measures", count: (v) => v.counts.measures, render: renderMeasures },
     { id: "sources", label: "Sources", count: (v) => v.sources.length, render: renderSources },

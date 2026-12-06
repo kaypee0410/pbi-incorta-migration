@@ -120,15 +120,15 @@ def test_package_files(analysis, tmp_path):
     res = write_package(plan, analysis, tmp_path, stem="Retail Demo")
     names = set(zipfile.ZipFile(res["zip"]).namelist())
     for n in ("retail_demo__sales.sql", "retail_demo__store.sql", "retail_demo_doc.md", "retail_demo_doc.pdf",
-              "retail_demo_dag.png", "retail_demo_incorta_build_plan.xlsx",
+              "retail_demo_dag.png", "retail_demo_incorta_workbook.xlsx",
               "retail_demo_incorta_plan.json"):
         assert n in names, n
     sales_sql = (res["folder"] / "retail_demo__sales.sql").read_text()
     assert sales_sql.startswith("/*\nIncorta Build Mappings for Sales") and "Joins (this table is the child)" in sales_sql
     assert not any("ai_history" in n for n in names)
     from openpyxl import load_workbook
-    wb = load_workbook(res["folder"] / "retail_demo_incorta_build_plan.xlsx", read_only=True)
-    assert wb.sheetnames[:3] == ["Overview", "Incorta Source Map", "Incorta Joins"]
+    wb = load_workbook(res["folder"] / "retail_demo_incorta_workbook.xlsx", read_only=True)
+    assert wb.sheetnames[:3] == ["Overview", "Decision Log", "Incorta Source Map"]
     assert "Decision Log" in wb.sheetnames
 
 
@@ -139,7 +139,9 @@ def test_cli_writes_the_package(pbit, tmp_path):
     assert len(zips) == 1
     from openpyxl import load_workbook
     wb = load_workbook(next(tmp_path.glob("*_migration_inventory.xlsx")), read_only=True)
-    assert "Incorta Source Map" in wb.sheetnames and "Decision Log" in wb.sheetnames
+    assert "Incorta Source Map" not in wb.sheetnames and "Decision Log" not in wb.sheetnames   # in the package
+    names = zipfile.ZipFile(zips[0]).namelist()
+    assert [n for n in names if n.endswith("_incorta_workbook.xlsx")]
 
 
 def test_spark_sql_of_table_mv_parses():

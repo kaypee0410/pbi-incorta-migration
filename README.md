@@ -18,7 +18,9 @@ python app.py
 ```
 
 Open http://127.0.0.1:5001, drop a `.pbix` on the page, choose **Create workbook**, then
-**Download workbook (.xlsx)**. Next time, double-click `run.bat` (it does all of the above).
+**Migration workbook (.xlsx)**; with "Build the Incorta package" on, **Incorta package (.zip)** holds the Incorta
+build (the Incorta Workbook, SQL files, design document, tabs/). Next time, double-click `run.bat` (it does all of
+the above).
 
 If PowerShell blocks `activate`, run `Set-ExecutionPolicy -Scope CurrentUser RemoteSigned` once.
 
@@ -33,7 +35,7 @@ python -m pbi_insights samples\Retail.pbix --out outputs --data --incorta
 |---|---|
 | `--data` | Reads the data saved in the .pbix: profiles columns and test-runs every insight query (SQLite) |
 | `--view-prefix` | Prefix for target view names (default `vw_`) |
-| `--incorta` | Also writes the Incorta build package (below) and adds its sheets to the workbook |
+| `--incorta` | Also writes the Incorta build package (below), with the Incorta Workbook; the migration workbook keeps its own sheets |
 | `--incorta-schema` | Incorta physical schema name (default: the report name in capitals) |
 | `--no-incorta-check` | Skip running the Power Query MVs on the rows saved in the .pbix |
 | `--explain-llm` | Adds a business meaning per measure and a Glossary sheet, written by the Claude API (below) |
@@ -66,7 +68,7 @@ With `--incorta` (or **Build the Incorta package** on the page) the app applies 
 | `<name>_doc.pdf` / `.md` | Design: A. Summary, B. Key transformations, C. Incorta optimization, D. Manual intervention, E. Build steps, F. Decision log, appendices |
 | `<name>_dag.png` | Lineage: sources, Incorta tables, MVs, business views, dashboard tabs |
 | `<name>_pq_lineage.png` | Every Power Query query by level: physical tables and MVs, arrows = which object reads which |
-| `<name>_incorta_build_plan.xlsx` | Overview with the build order, then Incorta Source Map, Power Query Lineage, Joins, Formula Columns, MVs, Business Schema, Measures, Insights, Decision Log, Manual Checks |
+| `<name>_incorta_workbook.xlsx` | The Incorta Workbook, sheets in build order: Overview (counts, build order), Decision Log, Incorta Source Map, Power Query Lineage (with Power Query steps), Incorta Formula Columns, Schema Prereqs, Incorta MVs, Incorta Joins, Incorta Business Schema, Presentation Variables, Incorta Dashboard Filters, Incorta Tabs, Incorta Insights, Incorta Measures, Manual Checks, Manual Check Detail, Reconciliation (with `--reconcile`) |
 | `<name>_incorta_plan.json` | The whole plan, machine-readable |
 
 The rules decide every row (status **Proposed**); anything they cannot place is **Needs design** with options
@@ -108,7 +110,7 @@ insights and slicers as dashboard filters.
 
 | Sheet | Contents |
 |---|---|
-| Plan | File summary, how each insight gets built, migration steps, findings that change the build, open decisions |
+| Plan | File summary, how each insight gets built, migration steps, findings that change the build, open decisions. With `--incorta`: the summary and one line saying the Incorta build is in the Incorta package (the Incorta Workbook) |
 | Tabs | Each report tab: purpose, insight counts, slicers, filter-pane fields, applied page filters |
 | Insights | Each visual with an ID (`OV-02`): chart type, dimensions, measures, filters, sort, business question, approach |
 | Insight Lineage | For every field on every insight: DAX or column, model base columns, database source, target column / SQL |
@@ -121,6 +123,9 @@ insights and slicers as dashboard filters.
 | Target Views | One `CREATE VIEW` per table: native SQL + Power Query renames/types + calculated columns as SQL |
 | Insight SQL | One reference query per insight (Spark SQL) and, with `--data`, whether it ran and how many rows it returned |
 | Data Profile | With `--data`: distinct values, nulls, min and max per column |
+
+With `--incorta`, Build Plan and Target Views move to the end as Appendix sheets, and the Incorta sheets are in the
+Incorta Workbook inside the package, not in this workbook.
 
 ## How the SQL stays faithful to Power BI
 

@@ -1,0 +1,160 @@
+"""The workbook split is layout only. The Incorta sheets moved from the migration workbook to the Incorta Workbook
+(<slug>_incorta_workbook.xlsx in the package, replacing the build-plan workbook): every cell of every moved sheet is
+identical to the release before the split (value, number format, font, fill, alignment, column widths, row heights,
+freeze panes, filters, merged cells, links), and so is every sheet that stays in the migration workbook (the Plan
+sheet apart, where the Incorta sections became one line). The Overview keeps its rows (only its title changed).
+
+Before = the code of BASE (git archive), after = this tree, both run on the same file in a subprocess with the same
+library (PBI_LIBRARY_DIR: the evidence counts are data, not layout) and the same hash seed. Both plans must be
+identical first, so a sheet that differs can only be layout. A neutral dict model in the fast suite; the two smallest
+files of samples/ in the corpus suite (skipped without them)."""
+from __future__ import annotations
+
+import io
+import json
+import os
+import subprocess
+import sys
+import tarfile
+import zipfile
+from pathlib import Path
+
+import pytest
+
+openpyxl = pytest.importorskip("openpyxl")
+
+from pbi_insights.incorta.sheets import SHEETS  # noqa: E402
+
+from test_incorta_tabs import model_and_layout  # noqa: E402
+
+BASE = "v0.2.0"                  # the last release with the Incorta sheets in the migration workbook
+ROOT = Path(__file__).resolve().parents[1]
+RUN = r"""
+import json, sys
+sys.path.insert(0, sys.argv[1])
+from pathlib import Path
+from pbi_insights.pipeline import Options, run
+res = run(Path(sys.argv[2]), Path(sys.argv[3]), Options(incorta=True, incorta_check=False))
+print(json.dumps({"workbook": str(res.workbook), "zip": str(res.incorta_zip)}))
+"""
+
+
+@pytest.fixture(scope="module")
+def base_tree(tmp_path_factory):
+    try:
+        tar = subprocess.run(["git", "archive", BASE, "pbi_insights"], cwd=ROOT, capture_output=True, check=True)
+    except (OSError, subprocess.CalledProcessError):
+        pytest.skip(f"git or the tag {BASE} is not available")
+    d = tmp_path_factory.mktemp("base_tree")
+    with tarfile.open(fileobj=io.BytesIO(tar.stdout)) as t:
+        t.extractall(d, filter="data")
+    return d
+
+
+def _run(tree: Path, src: Path, out: Path) -> dict:
+    out.mkdir(parents=True)
+    env = dict(os.environ, PYTHONHASHSEED="0", PBI_LIBRARY_DIR=str(ROOT / "library"))
+    res = subprocess.run([sys.executable, "-c", RUN, str(tree), str(src), str(out)], cwd=out, env=env,
+                         capture_output=True, text=True, timeout=1800)
+    assert res.returncode == 0, res.stderr[-2000:]
+    paths = json.loads(res.stdout.strip().splitlines()[-1])
+    folder = Path(paths["zip"]).parent
+    plan = next(folder.rglob("*_incorta_plan.json"))
+    return {"migration": Path(paths["workbook"]), "folder": folder, "zip": Path(paths["zip"]),
+            "incorta": next(iter(folder.rglob("*_incorta_build_plan.xlsx")), None)
+            or next(iter(folder.rglob("*_incorta_workbook.xlsx")), None), "plan": json.loads(plan.read_text("utf-8"))}
+
+
+def _color(c) -> str:
+    return "" if c is None else str(c.rgb if isinstance(c.rgb, str) else (c.theme, c.tint, c.indexed))
+
+
+def snap(ws, skip=()) -> dict:
+    """Everything a sheet shows: each cell's value and look, the column widths, row heights, panes, merges, links."""
+    cells = {}
+    for row in ws.iter_rows():
+        for c in row:
+            if c.coordinate in skip or (c.value is None and not c.has_style):
+                continue
+            cells[c.coordinate] = (c.value, c.number_format, c.font.b, c.font.i, c.font.sz, _color(c.font.color),
+                                   c.fill.fill_type, _color(c.fill.fgColor), c.alignment.wrap_text,
+                                   c.alignment.vertical, c.alignment.horizontal,
+                                   c.hyperlink.target if c.hyperlink else None)
+    return {"cells": cells, "widths": {k: v.width for k, v in ws.column_dimensions.items()},
+            "heights": {k: v.height for k, v in ws.row_dimensions.items() if v.height},
+            "freeze": ws.freeze_panes, "filter": ws.auto_filter.ref, "merged": sorted(map(str, ws.merged_cells.ranges)),
+            "grid": ws.sheet_view.showGridLines}
+
+
+def _row_of(ws, label) -> int:
+    return next(c.row for c in ws["A"] + ws["B"] if c.value == label)
+
+
+def _plan_core(plan: dict) -> dict:
+    return {k: v for k, v in plan.items() if k not in ("generated_at",)}
+
+
+def check_split(before: dict, after: dict) -> list[str]:
+    """The proof, as the list of sheets compared (an assertion fails on the first difference)."""
+    assert _plan_core(before["plan"]) == _plan_core(after["plan"]), "the plans differ: not a layout-only comparison"
+    old_mig, old_bp = openpyxl.load_workbook(before["migration"]), openpyxl.load_workbook(before["incorta"])
+    new_mig, new_inc = openpyxl.load_workbook(after["migration"]), openpyxl.load_workbook(after["incorta"])
+    assert after["incorta"].name.endswith("_incorta_workbook.xlsx")
+    assert not list(after["folder"].rglob("*_incorta_build_plan.xlsx"))
+    moved = [n for n in old_mig.sheetnames if n in SHEETS]
+    assert sorted(moved) == sorted(n for n in old_bp.sheetnames if n != "Overview")
+    # the Incorta Workbook: Overview, then the moved sheets in build order
+    assert new_inc.sheetnames == ["Overview"] + [n for n in SHEETS if n in moved]
+    compared = []
+    for name in moved:
+        assert snap(new_inc[name]) == snap(old_mig[name]), name
+        assert snap(new_inc[name]) == snap(old_bp[name]), name
+        compared.append(name)
+    gen_old, gen_new = _row_of(old_bp["Overview"], "Generated"), _row_of(new_inc["Overview"], "Generated")
+    assert gen_old == gen_new
+    skip = ("A1", f"B{gen_new}")                     # the title (Incorta Workbook) and the run time
+    assert snap(new_inc["Overview"], skip) == snap(old_bp["Overview"], skip)
+    assert new_inc["Overview"]["A1"].value == "Incorta Workbook"
+    # the migration workbook: the same sheets without the Incorta ones, unchanged; the Plan sheet up to its summary
+    assert new_mig.sheetnames == [n for n in old_mig.sheetnames if n not in SHEETS]
+    for name in new_mig.sheetnames:
+        if name != "Plan":
+            assert snap(new_mig[name]) == snap(old_mig[name]), name
+            compared.append(name)
+    old_plan, new_plan = old_mig["Plan"], new_mig["Plan"]
+    gen = next(c.row for c in old_plan["B"] if c.value == "Generated")
+    width = max(old_plan.max_column, new_plan.max_column)
+    for r in range(1, gen):                          # the summary rows above the run time
+        assert [new_plan.cell(r, c).value for c in range(1, width + 1)] == \
+               [old_plan.cell(r, c).value for c in range(1, width + 1)], f"Plan row {r}"
+    line = new_plan.cell(gen + 2, 2).value
+    assert line.startswith("The Incorta build is in the Incorta package (") and "_incorta_workbook.xlsx" in line
+    with zipfile.ZipFile(after["zip"]) as z:
+        assert after["incorta"].name in z.namelist()
+    return compared
+
+
+def test_the_split_moves_the_sheets_unchanged_dict_model(base_tree, tmp_path):
+    src = tmp_path / "layout_demo.pbit"
+    m, lay = model_and_layout()
+    with zipfile.ZipFile(src, "w") as z:
+        z.writestr("DataModelSchema", json.dumps(m).encode("utf-16-le"))
+        z.writestr("Report/Layout", json.dumps(lay).encode("utf-16-le"))
+        z.writestr("Version", "1.28".encode("utf-16-le"))
+    compared = check_split(_run(base_tree, src, tmp_path / "before"), _run(ROOT, src, tmp_path / "after"))
+    assert {"Decision Log", "Incorta Tabs", "Schema Prereqs", "Incorta Insights", "Manual Checks"} <= set(compared)
+
+
+def _smallest_samples(n: int) -> list[Path]:
+    files = [p for p in (ROOT / "samples").glob("*") if p.suffix.lower() in (".pbix", ".pbit")]
+    return sorted(files, key=lambda p: (p.stat().st_size, p.name))[:n]
+
+
+@pytest.mark.corpus
+@pytest.mark.parametrize("i", [0, 1])
+def test_the_split_moves_the_sheets_unchanged_corpus(base_tree, tmp_path, i):
+    files = _smallest_samples(2)
+    if len(files) <= i:
+        pytest.skip("needs two Power BI files in samples/")
+    compared = check_split(_run(base_tree, files[i], tmp_path / "before"), _run(ROOT, files[i], tmp_path / "after"))
+    assert "Incorta Insights" in compared and "Decision Log" in compared

@@ -62,7 +62,7 @@ def test_package_history_and_done_state(client, pbit):
     first = _run(client, pbit, incorta="on")
     second = _run(client, pbit, incorta="on")
     assert second["view"]["package"] and "package" in second["downloads"]
-    assert len(second["view"]["mvs"]) == second["view"]["counts"]["mvs"]
+    assert "mvs" not in second["view"] and "mvs" not in second["view"]["counts"]   # Incorta tables: the package
 
     hist = client.get("/api/history").json
     assert len(hist) == 1 and [r["id"] for r in hist[0]["runs"]] == [second["id"], first["id"]]

@@ -89,5 +89,5 @@ not run with its gaps).
 
 ## Data handling
 
-Rows stay in the truth CSVs and the build-plan workbook. The run summary, the warnings and the log carry counts and
-key names only: the AI layer (`--explain-llm`) reads the summary and never receives rows.
+Rows stay in the truth CSVs and the Incorta Workbook (Reconciliation sheet). The run summary, the warnings and the log
+carry counts and key names only: the AI layer (`--explain-llm`) reads the summary and never receives rows.
