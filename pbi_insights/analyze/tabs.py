@@ -142,7 +142,7 @@ class TabAnalyzer:
         if not ignore:                       # a measure another result-set rule decides keeps its own design
             return None
         grouping = [tuple(g) for g in v["grouping"]]
-        removed = list(dict.fromkeys(c for n in ignore for c in v["ignore"][n]["removed"]))
+        removed = list(dict.fromkeys(c for n in sorted(ignore) for c in v["ignore"][n]["removed"]))
         moved = [n for n, h in homes.items() if n in ignore or h.home == "result_set" and h.rule == "inherits"
                  and self._origin_name_in(n, ignore, homes)]
         kept = list(dict.fromkeys(g for n in sorted(ignore) for g in v["ignore"][n]["group_by"]))
