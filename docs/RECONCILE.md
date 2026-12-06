@@ -62,6 +62,27 @@ difference on the same insight still shows as Differs / Missing rows; the notes 
 The insight's "Reconciled" cell (Incorta Insights) is its worst variant; the "Reconciliation" sheet has one row per
 insight and variant; the Overview counts insights per result.
 
+## Corpus reconcile (every file in samples/, unattended)
+
+    python tools/corpus.py reconcile [--only <text>] [--refresh | --saved]
+
+One file at a time (`pbi_insights/reconcile/corpus.py`): analyze and plan the file, start Power BI Desktop with it
+(`PBI_DESKTOP_EXE`, default the usual install path, else the Microsoft Store alias), poll the modeling MCP server until
+an instance titled with the file's name answers a query (`PBI_DESKTOP_OPEN_TIMEOUT`), ask the truth queries, save the
+CSVs, close that Desktop (its window, then the process tree after `PBI_DESKTOP_CLOSE_TIMEOUT`), compare, next file. A
+file already open in Desktop before the run is used and left open. Limits: `PBI_RECONCILE_MAX_VARIANTS` (per insight,
+"none" included), `PBI_RECONCILE_QUERY_TIMEOUT` (seconds per query), `PBI_RECONCILE_REPORT_MINUTES`; what a limit skips
+is "Not run: <limit>", written next to the CSVs (`<insight>__<variant>.notrun`) so a saved run says the same.
+
+Resume: a file whose truth run finished (`outputs/<stem>_truth/_done.json`, or the `_variants.json` of an earlier
+`--reconcile` run with no `_partial` marker of a corpus run that stopped half-way) is not asked again unless `--refresh`;
+`--saved` compares from the saved CSVs only (no Desktop). Each file's result is kept in
+`outputs/pattern_hits/reconcile/<stem>.json`; at the end the library evidence is written and
+`outputs/pattern_hits/reconcile.md` shows per report the result counts, the Not run insights and variants per
+emulator gap (`reconcile/gaps.py`: ago / toDate / presentation variable / period MV / tab MV / Top N / ..., run limits
+and the truth side apart) with the rules each gap blocks, and the evidence per rule (match, accepted, unexplained,
+not run with its gaps).
+
 ## Data handling
 
 Rows stay in the truth CSVs and the build-plan workbook. The run summary, the warnings and the log carry counts and

@@ -78,9 +78,10 @@ def measure_rules(plan: dict) -> tuple[dict[str, set], dict[str, str]]:
     return by_measure, dax
 
 
-def visual_rules(plan: dict, by_measure: dict[str, set] | None = None) -> dict[str, set]:
-    """visual id -> the pattern ids of its measures in that visual plus the insight-level ones (MV, result set, Base
-    Field per measure, filter reach); "(no measure)" for a visual with none."""
+def insight_rules(plan: dict, by_measure: dict[str, set] | None = None) -> dict[str, dict]:
+    """visual id -> {"measures": {measure in the visual (and its dependencies): its pattern ids}, "insight": the
+    insight-level ids (MV kind, result set, Base Field per measure, filter reach, what the planner recorded in
+    `plan_rules`, a slicer the visual clears)}."""
     L = lib()
     default = L.default_pattern()["id"]
     if by_measure is None:
@@ -92,30 +93,61 @@ def visual_rules(plan: dict, by_measure: dict[str, set] | None = None) -> dict[s
     insights = {i["id"]: i for i in plan.get("insights") or []}
     reach_ids = {x.get("insight") for x in (plan.get("filter_reach") or {}).get("before") or []}
     stitched = L.text("multi_fact", "insight_note")
-    out: dict[str, set] = {}
+    out: dict[str, dict] = {}
     for t in tabs:
         for v in t.get("visuals") or []:
-            ids = set()
+            ms: dict[str, set] = {}
+            ins: set = set()
             for mn, rule in (v.get("measure_rules") or {}).items():      # the visual's measures and dependencies
                 if mn in by_measure:                                       # a model measure: its own patterns
                     own = by_measure[mn]
-                    ids |= own - {default} if own - {default, "unclassified"} else own
+                    ms[mn] = set(own - {default} if own - {default, "unclassified"} else own)
                     if rule == "ignore_filter":                           # this visual clears a slicer of the tab
-                        ids.add(rule)
+                        ins.add(rule)
                 elif rule not in NOT_PATTERNS:                             # an implicit aggregate
-                    ids.add(rule)
+                    ms[mn] = {rule}
             if v.get("ignore_filter"):
-                ids.add("ignore_filter")
+                ins.add("ignore_filter")
             i = insights.get(v.get("id")) or {}
             base = str(i.get("base_table") or "")
             pid = mv_kind.get(base[len(schema) + 1:] if schema and base.startswith(schema + ".") else base)
             if pid:
-                ids.add(pid)
-            if stitched in (i.get("notes") or []):
-                ids.add("multi_fact")
+                ins.add(pid)
+            if stitched in (i.get("notes") or []) or i.get("base_fields"):
+                ins.add("multi_fact")
             if v.get("id") in reach_ids:
-                ids.add("filter_reach")
-            out[v.get("id")] = ids or {"(no measure)"}
+                ins.add("filter_reach")
+            ins.update(i.get("plan_rules") or [])
+            out[v.get("id")] = {"measures": ms, "insight": ins}
+    return out
+
+
+def visual_rules(plan: dict, by_measure: dict[str, set] | None = None) -> dict[str, set]:
+    """visual id -> the pattern ids of its measures in that visual plus the insight-level ones (MV, result set, Base
+    Field per measure, filter reach); "(no measure)" for a visual with none."""
+    out: dict[str, set] = {}
+    for vid, r in insight_rules(plan, by_measure).items():
+        ids = set(r["insight"]).union(*r["measures"].values()) if r["measures"] else set(r["insight"])
+        out[vid] = ids or {"(no measure)"}
+    return out
+
+
+def measure_deps(plan: dict) -> dict[str, set]:
+    """measure -> every measure it uses, directly or through others (the build plan's used_via, inverted)."""
+    direct: dict[str, set] = {}
+    for m in plan.get("measures") or []:
+        for u in m.get("used_via") or []:
+            direct.setdefault(u, set()).add(m["measure"])
+    out: dict[str, set] = {}
+    for mn in sorted(direct):
+        seen, todo = set(), list(direct[mn])
+        while todo:
+            x = todo.pop()
+            if x in seen or x == mn:
+                continue
+            seen.add(x)
+            todo.extend(direct.get(x, ()))
+        out[mn] = seen
     return out
 
 

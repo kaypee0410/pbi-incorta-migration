@@ -6,8 +6,13 @@
     python tools/corpus.py hits            # pattern hit report (library pattern ids per report)
     python tools/corpus.py reasons         # todo / MV measures by rule id and DAX functions (outputs/pattern_hits/)
     python tools/corpus.py stable          # run twice with two PYTHONHASHSEED values, compare (exit 1 on a difference)
-    python tools/corpus.py evidence        # library evidence per rule from the golden files and the saved reconcile
-                                           # truth (outputs/<stem>_truth): written into each pattern's `verified`
+    python tools/corpus.py evidence        # library evidence per rule from the golden files and the corpus reconcile
+                                           # results (outputs/pattern_hits/reconcile/): each pattern's `verified`
+    python tools/corpus.py reconcile [--refresh | --saved]
+                                           # each file through Power BI Desktop, one at a time (truth CSVs kept:
+                                           # a finished file is not asked again unless --refresh; --saved compares
+                                           # from the saved CSVs only), then the evidence and
+                                           # outputs/pattern_hits/reconcile.md (settings: .env.example)
 
 The output is the Incorta build plan (homes, tab classes, schema prereqs, Incorta formulas, MV SQL, checks, decisions)
 after build_plan + classify_tabs, as canonical JSON, or the crash (step, error type, message). Volatile values (the
@@ -163,45 +168,90 @@ def print_table(results: list[dict]) -> None:
         print("| " + " | ".join(str(x[c]) for c in cols) + " |")
 
 
-def reconcile_saved(path: Path) -> tuple[dict, dict] | None:
-    """A report with saved Power BI truth (outputs/<stem>_truth/_variants.json, from an earlier --reconcile run):
-    the build plan reconciled again from those files -> ({insight id: Reconciled cell}, plan), else None."""
-    from pbi_insights.reconcile import _safe, run_reconcile
-    out = ROOT / "outputs"
-    if not (out / f"{_safe(path.stem)}_truth" / "_variants.json").is_file():
-        return None
-    for k in SETTINGS_ENV:
-        os.environ.pop(k, None)
-    from pbi_insights.incorta.plan import build_plan
-    from pbi_insights.pipeline import Options, analyze
-    data = analyze(path, Options())
-    plan = build_plan(data, report_name=path.stem, check_data=False, classify=True)
-    run_reconcile(plan, data, out, path.stem, mode="saved")
-    return {i["id"]: i.get("reconciled") for i in plan["insights"]}, _canon(plan)
+RESULTS = ROOT / "outputs" / "pattern_hits" / "reconcile"          # one <stem>.json per reconciled file
 
 
-def evidence(files: list[Path], write: bool = True) -> dict:
-    """Per rule: reports_hit / measures_hit from the golden plans, reconciled_match / reconciled_differs from the
-    reports with saved truth; written into library/patterns/*.yaml (`verified`). Counts only."""
+def _settings():
+    try:
+        from dotenv import load_dotenv
+        load_dotenv(ROOT / ".env", override=False)
+    except ImportError:
+        pass
+    from pbi_insights.reconcile.corpus import Settings
+    return Settings.from_env()
+
+
+def _results(files: list[Path], saved_only_missing: bool = True) -> dict:
+    """report file name -> its corpus reconcile result: the saved one, else (a file with saved truth) the comparison
+    run again from the saved CSVs."""
+    from pbi_insights.reconcile import _safe
+    from pbi_insights.reconcile.corpus import load_results, run_corpus
+    have = load_results(RESULTS)
+    todo = [f for f in files if f.name not in have
+            and (ROOT / "outputs" / f"{_safe(f.stem)}_truth" / "_variants.json").is_file()]
+    if todo and saved_only_missing:
+        for r in run_corpus(todo, ROOT / "outputs", _settings(), saved=True, results_dir=RESULTS):
+            have[r.report] = r
+    return {f.name: have[f.name] for f in files if f.name in have}
+
+
+def evidence(files: list[Path], write: bool = True, results: dict | None = None) -> dict:
+    """Per rule: reports_hit / measures_hit from the golden plans, the reconciled counts from the corpus reconcile
+    results (outputs/pattern_hits/reconcile/); written into library/patterns/*.yaml (`verified`). Counts only."""
     from pbi_insights.library.evidence import collect, evidence_markdown, write_library
     plans = {}
     for f in files:
         g = golden_path(f.name)
         if g.is_file():
             plans[f.name] = (json.loads(g.read_text(encoding="utf-8")).get("plan"))
-    reconciled, rplans = {}, {}
-    for f in files:
-        got = reconcile_saved(f)
-        if got:
-            reconciled[f.name], rplans[f.name] = got
-    ev = collect(plans, reconciled, rplans)
+    results = _results(files) if results is None else results
+    ev = collect(plans, {name: r.records for name, r in results.items() if not r.error})
     changed = write_library(ev) if write else []
     out = ROOT / "outputs" / "pattern_hits"
     out.mkdir(parents=True, exist_ok=True)
     (out / "evidence.md").write_text(evidence_markdown(ev), encoding="utf-8")
-    print(f"{len(plans)} reports, {len(reconciled)} with saved truth; library files changed: {', '.join(changed) or 'none'}"
+    print(f"{len(plans)} reports, {len(results)} reconciled; library files changed: {', '.join(changed) or 'none'}"
           f"; table: {out / 'evidence.md'}")
     return ev
+
+
+def reconcile(files: list[Path], refresh: bool = False, saved: bool = False) -> int:
+    """The corpus reconcile (pbi_insights/reconcile/corpus.py): one file at a time through Power BI Desktop (or the
+    saved truth), then the evidence written into the library and outputs/pattern_hits/reconcile.md."""
+    import os
+    from pbi_insights.reconcile import _safe
+    from pbi_insights.reconcile.corpus import DesktopLauncher, finished, load_results, report_markdown, run_corpus
+    from pbi_insights.reconcile.truth import McpClient
+    st = _settings()
+    client = None
+    need = not saved and any(refresh or not finished(ROOT / "outputs" / f"{_safe(f.stem)}_truth") for f in files)
+    if need:
+        cmd = os.environ.get("PBI_CHECK_MCP_CMD", "").strip()
+        if not cmd:
+            print("PBI_CHECK_MCP_CMD is not set (.env): the files without saved truth are Not run")
+        else:
+            try:
+                client = McpClient(cmd, os.environ.get("PBI_CHECK_MCP_ARGS", ""), timeout=st.query_timeout or 180)
+            except Exception as ex:  # noqa: BLE001
+                print(f"the MCP server did not start ({type(ex).__name__}): the files without saved truth are Not run")
+        print(f"Power BI Desktop: {st.exe}; open timeout {st.open_timeout:g} s, {st.max_variants or 'all'} variants "
+              f"per insight, query timeout {st.query_timeout:g} s, {st.report_minutes:g} min per report")
+    try:
+        run_corpus(files, ROOT / "outputs", st, client, DesktopLauncher(st.exe), refresh, saved,
+                   results_dir=RESULTS)
+    finally:
+        if client is not None:
+            client.close()
+    allr = load_results(RESULTS)
+    every = sample_files(SAMPLES)
+    results = {f.name: allr[f.name] for f in every if f.name in allr}
+    ev = evidence(every, results=results)
+    text = report_markdown([results[k] for k in results], ev)
+    out = ROOT / "outputs" / "pattern_hits" / "reconcile.md"
+    out.write_text(text, encoding="utf-8")
+    print(text.split("\n## Evidence per rule")[0])
+    print(f"report: {out}")
+    return 0
 
 
 def load_golden() -> list[dict]:
@@ -210,7 +260,10 @@ def load_golden() -> list[dict]:
 
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    ap.add_argument("command", choices=["golden", "check", "table", "hits", "reasons", "stable", "evidence"])
+    ap.add_argument("command", choices=["golden", "check", "table", "hits", "reasons", "stable", "evidence",
+                                        "reconcile"])
+    ap.add_argument("--refresh", action="store_true", help="reconcile: ask Power BI again even with saved truth")
+    ap.add_argument("--saved", action="store_true", help="reconcile: compare from the saved truth only (no Desktop)")
     ap.add_argument("--workers", type=int, default=2)
     ap.add_argument("--no-check-data", action="store_true", help="skip the DuckDB layer checks on the saved rows")
     ap.add_argument("--only", default="", help="only files whose name contains this text")
@@ -228,6 +281,8 @@ def main(argv=None) -> int:
     if args.command == "evidence":
         evidence(files)
         return 0
+    if args.command == "reconcile":
+        return reconcile(files, args.refresh, args.saved)
     if args.command in ("hits", "reasons"):    # from the golden files (a fresh run for a file without one)
         from pbi_insights.library.hits import hit_report, hits_markdown, reasons_markdown, reasons_report
         results = [json.loads(golden_path(f.name).read_text(encoding="utf-8")) if golden_path(f.name).is_file()

@@ -24,7 +24,7 @@ patterns:
       detail: "{functions}"
     known_differences: []
     sources: [practice]
-    verified: {tests: [tests/test_incorta_homes.py], reports_hit: 2, measures_hit: 5, reconciled_match: 0, reconciled_differs: 0}
+    verified: {tests: [tests/test_incorta_homes.py], reports_hit: 2, measures_hit: 5, reconciled_match: 0, reconciled_accepted: 0, reconciled_unexplained: 0, reconciled_not_run: 0}
 
   - id: parameter_table
     order: 270
@@ -46,7 +46,7 @@ patterns:
       detail: "uses parameter table {table}"
     known_differences: []
     sources: [practice]
-    verified: {tests: [tests/test_incorta_homes.py], reports_hit: 0, measures_hit: 0, reconciled_match: 0, reconciled_differs: 0}
+    verified: {tests: [tests/test_incorta_homes.py], reports_hit: 0, measures_hit: 0, reconciled_match: 0, reconciled_accepted: 0, reconciled_unexplained: 0, reconciled_not_run: 0}
 
   - id: relationship_unmapped
     order: 280
@@ -71,7 +71,7 @@ patterns:
       direction: "{text}: direction {direction} has no schema equivalent"
     known_differences: []
     sources: [incorta-base-table]
-    verified: {tests: [tests/test_incorta_homes.py], reports_hit: 0, measures_hit: 0, reconciled_match: 0, reconciled_differs: 0}
+    verified: {tests: [tests/test_incorta_homes.py], reports_hit: 0, measures_hit: 0, reconciled_match: 0, reconciled_accepted: 0, reconciled_unexplained: 0, reconciled_not_run: 0}
 
   - id: unclassified
     order: 290
@@ -98,7 +98,7 @@ patterns:
       implicit_function: "(decide)"
     known_differences: []
     sources: [project-spec]
-    verified: {tests: [tests/test_incorta_homes.py, tests/test_robustness.py], reports_hit: 0, measures_hit: 0, reconciled_match: 0, reconciled_differs: 0}
+    verified: {tests: [tests/test_incorta_homes.py, tests/test_robustness.py], reports_hit: 0, measures_hit: 0, reconciled_match: 0, reconciled_accepted: 0, reconciled_unexplained: 0, reconciled_not_run: 0}
 
   - id: inherits
     title: "A measure takes the insight-level home of what it uses"
@@ -120,7 +120,7 @@ patterns:
       result_sets_off: " (INCORTA_RESULT_SETS=off: no result sets, so an MV)"
     known_differences: []
     sources: [project-spec]
-    verified: {tests: [tests/test_incorta_homes.py], reports_hit: 4, measures_hit: 129, reconciled_match: 0, reconciled_differs: 0}
+    verified: {tests: [tests/test_incorta_homes.py], reports_hit: 4, measures_hit: 129, reconciled_match: 0, reconciled_accepted: 0, reconciled_unexplained: 0, reconciled_not_run: 0}
 
   - id: blocked
     title: "Uses a measure that waits for a decision"
@@ -140,7 +140,7 @@ patterns:
       todo_line: "blocked by {refs}"
     known_differences: []
     sources: [project-spec]
-    verified: {tests: [tests/test_incorta_homes.py, tests/test_mv_read.py], reports_hit: 1, measures_hit: 4, reconciled_match: 0, reconciled_differs: 0}
+    verified: {tests: [tests/test_incorta_homes.py, tests/test_mv_read.py], reports_hit: 1, measures_hit: 4, reconciled_match: 0, reconciled_accepted: 0, reconciled_unexplained: 0, reconciled_not_run: 0}
 
   - id: cycle
     title: "Dependency cycle"
@@ -159,7 +159,7 @@ patterns:
       reason: "dependency cycle"
     known_differences: []
     sources: [project-spec]
-    verified: {tests: [tests/test_robustness.py], reports_hit: 0, measures_hit: 0, reconciled_match: 0, reconciled_differs: 0}
+    verified: {tests: [tests/test_robustness.py], reports_hit: 0, measures_hit: 0, reconciled_match: 0, reconciled_accepted: 0, reconciled_unexplained: 0, reconciled_not_run: 0}
 
   - id: needs_design
     title: "A measure waiting for a decision"
@@ -190,4 +190,4 @@ patterns:
       tab_decide: "decide: {measures} (home todo, see TODO)"
     known_differences: []
     sources: [project-spec]
-    verified: {tests: [tests/test_incorta.py], reports_hit: 0, measures_hit: 0, reconciled_match: 0, reconciled_differs: 0}
+    verified: {tests: [tests/test_incorta.py], reports_hit: 6, measures_hit: 156, reconciled_match: 0, reconciled_accepted: 0, reconciled_unexplained: 0, reconciled_not_run: 0}

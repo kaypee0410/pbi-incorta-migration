@@ -38,7 +38,7 @@ patterns:
       note_reader_context: "reads {ref} from {mv} under its own filter or iterator: write its formula on the MV parts ({parts}) by hand"
     known_differences: []
     sources: [project-spec]
-    verified: {tests: [tests/test_mv_read.py], reports_hit: 1, measures_hit: 2, reconciled_match: 0, reconciled_differs: 0}
+    verified: {tests: [tests/test_mv_read.py], reports_hit: 1, measures_hit: 2, reconciled_match: 0, reconciled_accepted: 0, reconciled_unexplained: 0, reconciled_not_run: 0}
 
   - id: mv_rows
     title: "Needs rows an MV does not keep"
@@ -57,7 +57,7 @@ patterns:
       all_rows: "every row of {table}"
     known_differences: []
     sources: [project-spec]
-    verified: {tests: [tests/test_incorta_homes.py], reports_hit: 0, measures_hit: 0, reconciled_match: 0, reconciled_differs: 0}
+    verified: {tests: [tests/test_incorta_homes.py], reports_hit: 0, measures_hit: 0, reconciled_match: 0, reconciled_accepted: 0, reconciled_unexplained: 0, reconciled_not_run: 0}
 
   - id: bridge_mv
     title: "Many-to-many bridge (distinct keys)"
@@ -76,7 +76,7 @@ patterns:
       reason: "build a bridge MV of the distinct {key} values of {near} and {far} (UNION, DISTINCT): both join to it child -> parent; put the slicer / grouping column on the bridge's key, which then filters both ({columns}); the measure keeps its home"
     known_differences: []
     sources: [incorta-base-table]
-    verified: {tests: [tests/test_incorta_homes.py], reports_hit: 0, measures_hit: 0, reconciled_match: 0, reconciled_differs: 0}
+    verified: {tests: [tests/test_incorta_homes.py], reports_hit: 0, measures_hit: 0, reconciled_match: 0, reconciled_accepted: 0, reconciled_unexplained: 0, reconciled_not_run: 0}
 
   - id: table_build
     order: 240
@@ -96,7 +96,7 @@ patterns:
         result_set: null
     known_differences: []
     sources: [project-spec]
-    verified: {tests: [tests/test_incorta_homes.py], reports_hit: 1, measures_hit: 4, reconciled_match: 0, reconciled_differs: 0}
+    verified: {tests: [tests/test_incorta_homes.py], reports_hit: 1, measures_hit: 4, reconciled_match: 0, reconciled_accepted: 0, reconciled_unexplained: 0, reconciled_not_run: 0}
 
   - id: snapshot
     order: 250
@@ -118,4 +118,4 @@ patterns:
       detail: "FILTER on {columns} against one value (as-of)"
     known_differences: []
     sources: [project-spec]
-    verified: {tests: [tests/test_incorta_homes.py], reports_hit: 0, measures_hit: 0, reconciled_match: 0, reconciled_differs: 0}
+    verified: {tests: [tests/test_incorta_homes.py], reports_hit: 0, measures_hit: 0, reconciled_match: 0, reconciled_accepted: 0, reconciled_unexplained: 0, reconciled_not_run: 0}

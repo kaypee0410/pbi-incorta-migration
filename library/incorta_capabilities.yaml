@@ -135,8 +135,11 @@ conversion_functions:
     long_as_string: "string({ref})"
 
 evidence:
-  description: "Each pattern's verified counts (reports_hit, measures_hit, reconciled_match, reconciled_differs) come from the corpus run and the reconcile results (python tools/corpus.py evidence), never by hand. A rule seen in fewer than candidate_reports reports and never reconciled as a match is a candidate: the build plan marks the insights that use one."
+  description: "Each pattern's verified counts (reports_hit, measures_hit, reconciled_match, reconciled_accepted, reconciled_unexplained, reconciled_not_run) come from the corpus run and the corpus reconcile (python tools/corpus.py reconcile / evidence), never by hand. Status: candidate (fewer than candidate_reports reports, no reconciled match), seen (candidate_reports reports or more, no reconciled match), verified (a reconciled match and no unexplained difference), disputed (a reconciled difference no recorded decision covers). Engine mechanisms (inherits, blocked ...) have no status. Candidate marks: insights whose measure homes, own formula or MV rest on a candidate rule (mark: home = a rule of the home rule table, mark: insight below); schema prerequisites on their Schema Prereqs row (mark: prereq)."
   candidate_reports: 2
+  marks:
+    insight: [additive_parts, prior_period_mv, stack, tab_mv, multi_fact, dimension_grain, filter_reach]
+    prereq: [schema_join, base_table, alias_table, m2m_slicer, calc_table_mv, source_mv, key_flag, bridge_mv]
   texts:
     one_report: "rule seen in one report so far: {rules}"
     no_report: "rule not seen in the corpus yet: {rules}"

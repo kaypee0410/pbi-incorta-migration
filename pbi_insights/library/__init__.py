@@ -128,24 +128,42 @@ class Library:
         return tpl.format(**kw)
 
     def evidence(self, pid: str) -> dict | None:
-        """The rule's corpus and reconcile counts (verified: reports_hit ... reconciled_differs, written by
-        `tools/corpus.py evidence`), or None when they were never filled in."""
+        """The rule's corpus and reconcile counts (verified: reports_hit ... reconciled_not_run, written by
+        `tools/corpus.py evidence` / `reconcile`), or None when they were never filled in."""
+        from .evidence import KEYS
         v = (self.patterns.get(pid) or {}).get("verified") or {}
-        return {k: v[k] for k in ("reports_hit", "measures_hit", "reconciled_match", "reconciled_differs")}             if "reports_hit" in v else None
+        return {k: v.get(k, 0) for k in KEYS} if "reports_hit" in v else None
 
     def rule_status(self, pid: str, ev: dict | None = None) -> str:
-        """"candidate" (seen in fewer than 2 corpus reports and never reconciled as a match), "established", "engine"
-        (an engine mechanism such as inherits: never a candidate) or "" (no evidence recorded)."""
+        """disputed (a reconciled difference no recorded decision covers), verified (a reconciled match, no
+        unexplained difference), seen (candidate_reports reports or more, no reconciled match), candidate (fewer, no
+        reconciled match); "engine" for an engine mechanism (inherits, blocked ...); "" without evidence."""
         det = ((self.patterns.get(pid) or {}).get("dax_shape") or {}).get("detector") or {}
         if det.get("kind") == "engine":           # inherits, blocked, cycle ...: mechanics, not a DAX rule
             return "engine"
         ev = ev if ev is not None else self.evidence(pid)
         if ev is None:
             return ""
-        return "candidate" if ev["reports_hit"] < self.candidate_reports and not ev["reconciled_match"]             else "established"
+        if ev.get("reconciled_unexplained"):
+            return "disputed"
+        if ev.get("reconciled_match"):
+            return "verified"
+        return "seen" if ev["reports_hit"] >= self.candidate_reports else "candidate"
 
     def candidate(self, pid: str) -> bool:
         return self.rule_status(pid) == "candidate"
+
+    def mark_scope(self, pid: str) -> str:
+        """Where a candidate rule is marked: "home" (a rule of the home rule table: the insights whose measures it
+        matched), "insight" (the insight's own base / MV / Base Fields), "prereq" (its Schema Prereqs row), else ""."""
+        marks = (self.capabilities.get("evidence") or {}).get("marks") or {}
+        if pid in (marks.get("prereq") or []):
+            return "prereq"
+        if pid in (marks.get("insight") or []):
+            return "insight"
+        p = self.patterns.get(pid) or {}
+        det = ((p.get("dax_shape") or {}).get("detector") or {}).get("kind")
+        return "home" if p.get("order") is not None and det != "engine" else ""
 
     # ---- functions --------------------------------------------------------------------------------------
     def group(self, name: str) -> frozenset:

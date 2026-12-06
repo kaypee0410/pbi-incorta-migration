@@ -98,7 +98,8 @@ def _accepted_rank(bad: list[str], tv: list, names: list[str], accept: dict | No
 
 def compare(n_keys: int, truth: list[tuple], cand: list[tuple], measures: list[str] | None = None,
             accept: dict | None = None) -> dict:
-    """{result, rows_truth, rows_incorta, differs, missing, extra, blank0, keys, detail}: `keys` holds the first three
+    """{result, rows_truth, rows_incorta, differs, missing, extra, blank0, keys, detail, off}: `off` names the measures
+    that differ or are non-blank on the missing rows; `keys` holds the first three
     differing / missing grouping values (for the workbook only; the summary carries counts); `detail` names the
     measures that differ and those non-blank on the missing rows (names and counts only).
 
@@ -180,7 +181,7 @@ def compare(n_keys: int, truth: list[tuple], cand: list[tuple], measures: list[s
     keys = [" | ".join(k) or "(total)" for k in (differs or missing or extra)[:3]]
     return {"result": result, "rows_truth": len(t), "rows_incorta": len(c), "differs": len(differs),
             "missing": len(missing), "extra": len(extra), "blank0": blank0, "accepted": acc, "keys": keys,
-            "detail": "; ".join(detail)}
+            "detail": "; ".join(detail), "off": sorted(set(off) | set(present))}
 
 
 def kind(result: str) -> str:

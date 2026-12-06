@@ -63,7 +63,7 @@ This file is a starter: grow it as the project grows (decisions, conventions, go
    table, function groups, homes, tab classes, every check / note / placement / decision text and the SQL templates
    (`library/sql/`) are data; the engine keeps the detectors, the verification queries and the Power Query texts.
    `library/schema.json` validates it (`tests/test_library.py`). How to add a pattern: docs/PATTERN_LIBRARY.md.
-   Corpus: `python tools/corpus.py golden | check | hits | reasons | stable | evidence` (planner output of every samples/ file
+   Corpus: `python tools/corpus.py golden | check | hits | reasons | stable | evidence | reconcile` (planner output of every samples/ file
    in tests/corpus/_golden/, git-ignored; `tests/corpus/test_corpus.py` compares; hits / reasons (todo and MV measures
    by rule id and DAX functions) -> outputs/pattern_hits/; stable runs two PYTHONHASHSEED values and compares).
    The corpus tests are marked `corpus` (slow): `python -m pytest -q -m "not corpus"` skips them.
@@ -110,8 +110,15 @@ This file is a starter: grow it as the project grows (decisions, conventions, go
   period copies, PERIOD_MV_MAX_ROWS, `check_pm`). Slicers on tables with no active relationship are prompts only.
   A count of date-table rows in the anchor's period (no fact) is a column of the date table's MV read with max()
   (calendar_period_count, `_calendar_columns`, `check_calendar`), never ignore_filter.
-- Library evidence: each pattern's `verified` counts come from `python tools/corpus.py evidence` (golden plans +
-  saved reconcile truth); never edit them by hand. Candidates (reports_hit < 2, no reconciled match) mark insights.
+- Library evidence: each pattern's `verified` counts come from `python tools/corpus.py evidence` / `reconcile` (golden
+  plans + corpus reconcile results); never edit them by hand. Status candidate / seen / verified / disputed
+  (`Library.rule_status`; a difference counts for the rules of the measures that differ, accepted ones apart). Only
+  candidate rules that decide a measure home or the insight's own base / MV mark the insight; prerequisites are marked
+  on their Schema Prereqs row (`evidence.marks` in incorta_capabilities.yaml). The planner records the insight-level
+  rules it applies in `plan_rules`; a rule the counters cannot see reads 0 by mistake: record it, do not guess.
+- Corpus reconcile (`python tools/corpus.py reconcile [--refresh | --saved]`, `reconcile/corpus.py`): one file at a
+  time, Desktop started and closed by the run (settings PBI_DESKTOP_* / PBI_RECONCILE_* in .env.example); finished
+  files resume from `<stem>_truth/_done.json`; a limit or gap is "Not run: <reason>", grouped by `reconcile/gaps.py`.
 - Date tables (marked, or a calendar: one row per date, snowflaked only to lookups) are dimensions, never a base by
   fact rules, and the base is never picked by name order (`_choose_base`).
 - Multi-fact insights (no fact reaches the others): a Base Field per measure = the fact it aggregates, with every

@@ -331,7 +331,9 @@
             "reports_hit",
             "measures_hit",
             "reconciled_match",
-            "reconciled_differs"
+            "reconciled_accepted",
+            "reconciled_unexplained",
+            "reconciled_not_run"
           ],
           "additionalProperties": false,
           "properties": {
@@ -354,7 +356,15 @@
               "type": "integer",
               "minimum": 0
             },
-            "reconciled_differs": {
+            "reconciled_accepted": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "reconciled_unexplained": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "reconciled_not_run": {
               "type": "integer",
               "minimum": 0
             }
@@ -624,6 +634,7 @@
           "required": [
             "description",
             "candidate_reports",
+            "marks",
             "texts"
           ],
           "additionalProperties": false,
@@ -634,6 +645,28 @@
             "candidate_reports": {
               "type": "integer",
               "minimum": 1
+            },
+            "marks": {
+              "type": "object",
+              "required": [
+                "insight",
+                "prereq"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "insight": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                "prereq": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                }
+              }
             },
             "texts": {
               "$ref": "#/$defs/texts"

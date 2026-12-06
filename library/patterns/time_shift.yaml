@@ -32,7 +32,7 @@ patterns:
     known_differences:
       - "Fiscal years and custom calendars are not in the Incorta docs for ago() / toDate(): check."
     sources: [incorta-analytic]
-    verified: {tests: [tests/test_prior_period.py, tests/test_incorta_homes.py], reports_hit: 3, measures_hit: 26, reconciled_match: 4, reconciled_differs: 1}
+    verified: {tests: [tests/test_prior_period.py, tests/test_incorta_homes.py], reports_hit: 3, measures_hit: 26, reconciled_match: 4, reconciled_accepted: 0, reconciled_unexplained: 1, reconciled_not_run: 0}
 
   - id: date_filter_shift
     order: 105
@@ -70,7 +70,7 @@ patterns:
     known_differences:
       - "Another date grain than the period: Power BI repeats the whole period's value on each row; ago() shifts each row (High check)."
     sources: [incorta-analytic]
-    verified: {tests: [tests/test_periods.py], reports_hit: 1, measures_hit: 4, reconciled_match: 0, reconciled_differs: 0}
+    verified: {tests: [tests/test_periods.py], reports_hit: 1, measures_hit: 4, reconciled_match: 0, reconciled_accepted: 0, reconciled_unexplained: 0, reconciled_not_run: 0}
 
   - id: manual_period_to_date
     order: 115
@@ -125,7 +125,7 @@ patterns:
       - "Through the previous month-end, first month of the period: blank in Power BI, 0 in Incorta (blank shown as 0)."
       - "The period MV adds up each month's period to date when the dashboard selects more than one month (Medium check, skipped when the date filter is a single-select presentation variable on a month column)."
     sources: [incorta-analytic, project-spec]
-    verified: {tests: [tests/test_periods.py], reports_hit: 1, measures_hit: 11, reconciled_match: 0, reconciled_differs: 0}
+    verified: {tests: [tests/test_periods.py], reports_hit: 1, measures_hit: 11, reconciled_match: 0, reconciled_accepted: 0, reconciled_unexplained: 0, reconciled_not_run: 0}
 
   - id: period_to_date
     order: 110
@@ -146,7 +146,7 @@ patterns:
     known_differences:
       - "A fiscal year end (TOTALYTD(..., \"6/30\")) has no toDate() argument: check."
     sources: [incorta-analytic]
-    verified: {tests: [tests/test_incorta_homes.py], reports_hit: 2, measures_hit: 50, reconciled_match: 0, reconciled_differs: 0}
+    verified: {tests: [tests/test_incorta_homes.py], reports_hit: 2, measures_hit: 50, reconciled_match: 0, reconciled_accepted: 0, reconciled_unexplained: 0, reconciled_not_run: 0}
 
   - id: moving_window
     order: 120
@@ -166,7 +166,7 @@ patterns:
         result_set: null
     known_differences: []
     sources: [incorta-analytic]
-    verified: {tests: [tests/test_incorta_homes.py], reports_hit: 0, measures_hit: 0, reconciled_match: 0, reconciled_differs: 0}
+    verified: {tests: [tests/test_incorta_homes.py], reports_hit: 0, measures_hit: 0, reconciled_match: 0, reconciled_accepted: 0, reconciled_unexplained: 0, reconciled_not_run: 0}
 
   - id: other_time
     order: 130
@@ -186,4 +186,4 @@ patterns:
         result_set: null
     known_differences: []
     sources: [incorta-analytic]
-    verified: {tests: [tests/test_incorta_homes.py], reports_hit: 0, measures_hit: 0, reconciled_match: 0, reconciled_differs: 0}
+    verified: {tests: [tests/test_incorta_homes.py], reports_hit: 0, measures_hit: 0, reconciled_match: 0, reconciled_accepted: 0, reconciled_unexplained: 0, reconciled_not_run: 0}

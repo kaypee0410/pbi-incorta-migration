@@ -1990,6 +1990,7 @@ class IncortaPlanner:
             if not p or not p.get("_multi_facts"):
                 continue
             tab = tabs.get(i["tab"]) or {}
+            _plan_rule(i, "multi_fact")
             why = self._stitch_one(i, p, mmap, tab)
             if why == _STACK:
                 stacked.append((i, p, tab))
@@ -2860,6 +2861,7 @@ class IncortaPlanner:
             for i in self.insight_rows:
                 if i["id"] in ids:
                     i["notes"].append(T("filter_reach", "insight_note", manual=MANUAL, filter=flt, check=cid))
+                    _plan_rule(i, "filter_reach")
 
     def compose(self, text: str, own=None) -> str:
         """Replace the expanded text of business-view measures by a reference to them (readable formulas).
@@ -2910,6 +2912,7 @@ class IncortaPlanner:
                                     "type": T("filter_reach", "filter_type"),
                                     "applies_to": T("filter_reach", "filter_applies")})
             formulas, notes, status, objects = [], [], PROPOSED, set()
+            plan_rules: list[str] = []
             rs_spec = self._result_set(p, self._ignore_specs.get(p["id"])) or self._topn_set(p, mnames)
             for mn in mnames:
                 mrow = next((r for r in self.measure_rows if r["measure"] == mn), None)
@@ -2942,6 +2945,7 @@ class IncortaPlanner:
             if pm_done:
                 pmv = self.pm_insights[p["id"]]
                 notes.append(T("prior_period_mv", "insight_note", measures=", ".join(pm_done), mv=pmv))
+                plan_rules.append("prior_period_mv")
                 objects.add(f"{self.names.schema}.{pmv}")
                 ts = [mn for mn in ts if mn not in pm_done]
             period_rs = self._period_route(p, mnames, dims, pm_done, notes)
@@ -2968,9 +2972,11 @@ class IncortaPlanner:
                 base = f"{self.names.schema}.{p['_mv']}"
                 objects.add(base)
                 notes.append(T("additive_parts", "insight_note", mv=p["_mv"]))
+                plan_rules.append("additive_parts")
             elif mnames and dim_grain and not fact_tables:
                 base = self.names.object(dim_grain[0])
                 notes.append(T("dimension_grain", "insight_note", base=base, table=dim_grain[0]))
+                plan_rules.append("dimension_grain")
             elif mnames and fact_tables:
                 base = self._choose_base(p, fact_tables, objects)
             elif dims and not mnames and vt != "slicer":
@@ -3005,7 +3011,7 @@ class IncortaPlanner:
                          "expected_rows": run.get("rows", "") if run.get("status") == "Runs" else "",
                          "reconciled": "-" if vt == "slicer" else "Not yet", "result_set_spec": rs_spec,
                          "period_result_set": period_rs,
-                         "base_fields": [], "base_text": ""})
+                         "base_fields": [], "base_text": "", "plan_rules": plan_rules})
         return rows, filters
 
     def _leaf_aggs(self) -> list[tuple]:
@@ -3990,6 +3996,7 @@ class IncortaPlanner:
                 "filter_reach": {"before": self.reach_before, "after": self.reach_after},
                 "pq_lineage": self._lineage(), "tab_closure": self.tab_closure, "flags": self.flags,
                 "calendar_columns": list(getattr(self, "calendar_cols", [])),
+                "date_tables": [t for t in self.tables if self._is_date_table(t)],
                 "presentation_variables": pvs, "parameter_prompts": list(getattr(self, "prompts", [])),
                 "names": {"schema": self.names.schema, "business_schema": self.names.bs,
                           "objects": self.names.objects, "raw": self.names.raw,
@@ -4410,26 +4417,46 @@ def classify_tabs(plan: dict) -> dict:
     return plan
 
 
+def _plan_rule(i: dict, pid: str) -> None:
+    """Record a library rule the planner applied to the insight (its own base / MV / formula), for the evidence."""
+    rs = i.setdefault("plan_rules", [])
+    if pid not in rs:
+        rs.append(pid)
+
+
+def _evidence_text(L, ids: list[str]) -> str:
+    parts = []
+    for key, seen in (("no_report", 0), ("one_report", 1)):
+        rs = [p for p in ids if (L.evidence(p) or {}).get("reports_hit") == seen]
+        if rs:
+            parts.append(L.evidence_text(key, rules=", ".join(rs)))
+    return "; ".join(parts)
+
+
 def _candidate_rules(plan: dict) -> None:
     """Insights built on a candidate rule (library evidence: seen in fewer than 2 corpus reports and never reconciled
-    as a match): "rule_evidence" says which, for the Incorta Insights sheet, and a note."""
-    from ..library.hits import visual_rules
+    as a match) that decides a measure home of the insight or the insight's own base / MV / formula: "rule_evidence"
+    says which, for the Incorta Insights sheet, and a note. A candidate schema prerequisite is marked on its Schema
+    Prereqs row instead."""
+    from ..library.hits import insight_rules
     L = lib()
-    by_visual = visual_rules(plan)
+    by_visual = insight_rules(plan)
     n = 0
     for i in plan.get("insights") or []:
-        ids = sorted(p for p in by_visual.get(i["id"]) or () if p in L.patterns and L.candidate(p))
+        r = by_visual.get(i["id"]) or {"measures": {}, "insight": set()}
+        every = set(r["insight"]).union(*r["measures"].values())
+        ids = sorted(p for p in every if p in L.patterns and L.mark_scope(p) in ("home", "insight") and L.candidate(p))
         i["candidate_rules"] = ids
-        parts = []
-        for key, seen in (("no_report", 0), ("one_report", 1)):
-            rs = [p for p in ids if (L.evidence(p) or {}).get("reports_hit") == seen]
-            if rs:
-                parts.append(L.evidence_text(key, rules=", ".join(rs)))
-        i["rule_evidence"] = "; ".join(parts)
-        if parts:
+        i["rule_evidence"] = _evidence_text(L, ids)
+        if i["rule_evidence"]:
             n += 1
             i["notes"] = list(i.get("notes") or []) + [L.evidence_text("note", text=i["rule_evidence"])]
-    plan.setdefault("summary", {})["candidate_insights"] = n
+    for p in plan.get("schema_prereqs") or []:
+        pid = p.get("type")
+        p["rule_evidence"] = _evidence_text(L, [pid]) if pid in L.patterns and L.mark_scope(pid) == "prereq"             and L.candidate(pid) else ""
+    s = plan.setdefault("summary", {})
+    s["candidate_insights"] = n
+    s["candidate_prereqs"] = sum(1 for p in plan.get("schema_prereqs") or [] if p.get("rule_evidence"))
 
 
 def build_plan(data: dict, schema: str | None = None, business_schema: str | None = None,

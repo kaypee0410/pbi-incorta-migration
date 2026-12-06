@@ -38,4 +38,4 @@ patterns:
       no_condition: "(no condition set)"
     known_differences: []
     sources: [project-spec]
-    verified: {tests: [tests/test_tabs.py, tests/test_incorta_tabs.py], reports_hit: 10, measures_hit: 0, reconciled_match: 0, reconciled_differs: 0}
+    verified: {tests: [tests/test_tabs.py, tests/test_incorta_tabs.py], reports_hit: 10, measures_hit: 0, reconciled_match: 0, reconciled_accepted: 0, reconciled_unexplained: 0, reconciled_not_run: 0}

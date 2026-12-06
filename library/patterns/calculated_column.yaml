@@ -22,7 +22,7 @@ patterns:
     known_differences:
       - "A physical formula column cannot use another formula column of the same table: repeat its logic."
     sources: [incorta-formula-column, project-spec]
-    verified: {tests: [tests/test_incorta_homes.py], reports_hit: 6, measures_hit: 0, reconciled_match: 0, reconciled_differs: 0}
+    verified: {tests: [tests/test_incorta_homes.py], reports_hit: 6, measures_hit: 0, reconciled_match: 0, reconciled_accepted: 0, reconciled_unexplained: 0, reconciled_not_run: 0}
 
   - id: calc_column_agg
     order: 20
@@ -45,4 +45,4 @@ patterns:
       why_mv_default: "calculated column needs an MV"
     known_differences: []
     sources: [incorta-formula-column]
-    verified: {tests: [tests/test_incorta_homes.py], reports_hit: 4, measures_hit: 0, reconciled_match: 0, reconciled_differs: 0}
+    verified: {tests: [tests/test_incorta_homes.py], reports_hit: 4, measures_hit: 0, reconciled_match: 0, reconciled_accepted: 0, reconciled_unexplained: 0, reconciled_not_run: 0}

@@ -16,7 +16,9 @@ from __future__ import annotations
 
 import json
 import logging
+import time
 from collections import Counter
+from dataclasses import dataclass
 from pathlib import Path
 
 from ..incorta.decisions import accepted
@@ -27,6 +29,19 @@ from .truth import NOT_CONNECTED, Desktop, dax_query, first_value_query
 
 log = logging.getLogger(__name__)
 NO_VARIANT = "none"
+NOT_RUN_MARK = ".notrun"                 # <insight>__<variant>.notrun: why the truth run skipped that variant
+
+
+@dataclass
+class Limits:
+    """Run limits (settings of the corpus reconcile): variants per insight ("none" included; 0 = all), seconds per
+    Power BI query (0 = the client's default), minutes per report (0 = none). What a limit skips is Not run."""
+    max_variants: int = 0
+    query_timeout: float = 0
+    report_minutes: float = 0
+
+    def deadline(self, start: float) -> float | None:
+        return start + self.report_minutes * 60 if self.report_minutes else None
 
 
 def _variant_name(f: dict) -> str:
@@ -54,10 +69,17 @@ def _blocked(vp: dict) -> str:
 
 
 def run_reconcile(plan: dict, data: dict, out_dir, stem: str, mode: str = "desktop", frames: dict | None = None,
-                  client=None, progress=None) -> dict:
+                  client=None, progress=None, limits: Limits | None = None, clock=time.monotonic,
+                  unavailable: str = "") -> dict:
     """Fill plan["reconciliation"] (one row per insight and variant), each insight's "reconciled" and
     plan["summary"]["reconciled"] (counts per result). mode: "desktop" (query Power BI Desktop) or "saved" (the
-    truth CSVs of an earlier run)."""
+    truth CSVs of an earlier run). `limits`: variants per insight, query timeout, minutes per report (Desktop): a
+    variant past a limit is Not run with the limit as reason (saved next to the CSVs, so mode "saved" says the same).
+    `unavailable`: why there is no truth at all (Desktop did not open the file): every insight Not run with it."""
+    limits = limits or Limits()
+    deadline = limits.deadline(clock())
+    time_limit = f"{NOT_RUN}: report time limit ({limits.report_minutes:g} min)"
+    qt = limits.query_timeout or None
     out = Path(out_dir) / f"{_safe(stem)}_truth"
     vplans = _plans(data)
     data_ins = [i for i in plan["insights"] if i.get("reconciled") != "-" and i["id"] in vplans
@@ -69,7 +91,9 @@ def run_reconcile(plan: dict, data: dict, out_dir, stem: str, mode: str = "deskt
     # ---- truth source ------------------------------------------------------------------------------------------
     desktop, why_not = None, ""
     variants: dict = {}
-    if mode == "saved":
+    if unavailable:
+        why_not = f"{NOT_RUN}: {unavailable}"
+    elif mode == "saved":
         vf = out / "_variants.json"
         if vf.exists():
             variants = json.loads(vf.read_text(encoding="utf-8"))
@@ -86,8 +110,10 @@ def run_reconcile(plan: dict, data: dict, out_dir, stem: str, mode: str = "deskt
                 name = _variant_name(f)
                 if name in variants.get(f["tab"], {}):
                     continue
+                if deadline is not None and clock() > deadline:
+                    break
                 try:
-                    _, vals = desktop.query(first_value_query(f["table"], f["column"]))
+                    _, vals = desktop.query(first_value_query(f["table"], f["column"]), qt)
                     value = vals[0][0] if vals else None
                 except Exception as ex:  # noqa: BLE001 - this variant is Not run
                     log.info("reconcile: no first value for %s[%s] (%s)", f["table"], f["column"], type(ex).__name__)
@@ -125,7 +151,8 @@ def run_reconcile(plan: dict, data: dict, out_dir, stem: str, mode: str = "deskt
         vlist = [(NO_VARIANT, None)] + [(n, v) for n, v in (variants.get(i["tab"]) or {}).items()]
         if why_not:
             vlist = vlist[:1]
-        for vname, slicer in vlist:
+        over = len(vlist) - limits.max_variants if limits.max_variants and len(vlist) > limits.max_variants else 0
+        for vn, (vname, slicer) in enumerate(vlist):
             row = {"insight": i["id"], "tab": i["tab"], "title": i["title"], "variant": vname,
                    "filter": f"{slicer['table']}[{slicer['column']}] = {slicer['value']}" if slicer else "(none)",
                    "result": "", "rows_truth": "", "rows_incorta": "", "keys": "", "notes": ""}
@@ -133,23 +160,41 @@ def run_reconcile(plan: dict, data: dict, out_dir, stem: str, mode: str = "deskt
             if progress:
                 progress(f"Reconciling {i['id']} ({vname})")
             reason = why_not or emu_why or _blocked(vp)
+            if not reason and over and vn >= limits.max_variants:
+                reason = f"{NOT_RUN}: variant limit ({limits.max_variants} per insight)"
+                if desktop is not None:                  # a saved run says the same
+                    out.joinpath(f"{_safe(i['id'])}__{_safe(vname)}{NOT_RUN_MARK}").write_text(reason,
+                                                                                            encoding="utf-8")
             if reason:
                 row["result"] = reason if reason.startswith(NOT_RUN) else f"{NOT_RUN}: {reason}"
                 res.append(row["result"])
                 continue
             path = out / f"{_safe(i['id'])}__{_safe(vname)}.csv"
+            mark = path.with_suffix(NOT_RUN_MARK)
             try:
                 header = [f"{d.table}[{d.column}]" for d in vp["dims"]] + [m.name for m in vp["measures"]]
                 if desktop is not None:
-                    _, truth = desktop.query(dax_query(vp, model_measures, slicer))
+                    if deadline is not None and clock() > deadline:
+                        mark.write_text(time_limit, encoding="utf-8")
+                        raise NotRun(time_limit[len(NOT_RUN) + 2:])
+                    try:
+                        _, truth = desktop.query(dax_query(vp, model_measures, slicer), qt)
+                    except NotRun as ex:
+                        if str(ex).startswith("query timeout"):
+                            mark.write_text(f"{NOT_RUN}: {ex}", encoding="utf-8")
+                        raise
                     write_csv(path, header, truth)
+                    if mark.exists():
+                        mark.unlink()
                 elif path.exists():
                     _, truth = read_csv(path)
+                elif mark.exists():
+                    raise NotRun(mark.read_text(encoding="utf-8")[len(NOT_RUN) + 2:])
                 else:
                     raise NotRun(f"no saved Power BI truth for this variant ({path.name})")
                 _, cand, notes = emu.run(i, vp, slicer)
                 c = compare(len(vp["dims"]), truth, cand, [m.name for m in vp["measures"]], accept)
-                row.update(result=c["result"], rows_truth=c["rows_truth"], rows_incorta=c["rows_incorta"],
+                row.update(result=c["result"], rows_truth=c["rows_truth"], rows_incorta=c["rows_incorta"], off=c["off"],
                            keys="; ".join(c["keys"]), notes="; ".join([c["detail"]] * bool(c["detail"]) + notes))
             except NotRun as ex:
                 row["result"] = f"{NOT_RUN}: {ex}"

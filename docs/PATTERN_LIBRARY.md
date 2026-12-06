@@ -123,10 +123,14 @@ an experiment); the default is `library/` in the repository.
    `detector`, `applies_to`), `context` (when it applies, in words), `implementations` (one per layer: `layer`,
    `incorta`, `sql_template`, `result_set`), `known_differences`, `sources` (keys of `incorta_capabilities.yaml`
    `sources`), `verified` (`tests` that cover it; the evidence counts `reports_hit`, `measures_hit`,
-   `reconciled_match`, `reconciled_differs` are written by `python tools/corpus.py evidence` from the golden plans
-   and the saved reconcile truth, never by hand). A rule-table row also needs `order`, `home`, `reason`,
-   `needs_check`. A rule with reports_hit < 2 and no reconciled match is a candidate: the build plan marks the insights
-   that use one ("Rule evidence" in Incorta Insights).
+   `reconciled_match`, `reconciled_accepted`, `reconciled_unexplained`, `reconciled_not_run` are written by
+   `python tools/corpus.py evidence` / `reconcile` from the golden plans and the corpus reconcile results, never by
+   hand). A rule-table row also needs `order`, `home`, `reason`, `needs_check`. Status: candidate (fewer than 2
+   reports, no reconciled match), seen (2+ reports, no reconciled match), verified (a reconciled match, no unexplained
+   difference), disputed (a reconciled difference no recorded decision covers); engine mechanisms have none. A
+   candidate rule of the home rule table or of `evidence.marks.insight` marks the insights built on it ("Rule
+   evidence" in Incorta Insights); one of `evidence.marks.prereq` marks its Schema Prereqs row. A new insight-level
+   rule: record it in the insight's `plan_rules` (plan.py `_plan_rule`) so the evidence sees it.
 3. **Functions.** A new DAX function goes into `functions.yaml` with its `groups`. Quote names YAML would read as
    something else (`"TRUE"`, `"FALSE"`, `"NULL"`, `"ON"`, `"NO"`); the loader refuses an unquoted one.
 4. **Detector.** Only for a new `shape`: add `shape_<name>` to `HomeEngine` and to `HomeEngine.SHAPES`.

@@ -74,11 +74,12 @@ def add_incorta_sheets(wb, plan: dict, files: dict | None = None) -> None:
                  _notes(t["why_mv"]), _notes(t["checks"]), _notes(t["todos"])] for t in plan["tabs"]],
                [170, 90, 200, 220, 320, 360, 460, 460], wrap=(3, 4, 5, 6, 7, 8))
         _sheet(wb, "Schema Prereqs",
-               ["Type", "Tables", "Columns", "Flag column", "Reason", "Measures", "Tabs", "Run order"],
+               ["Type", "Tables", "Columns", "Flag column", "Reason", "Measures", "Tabs", "Run order", "Rule evidence"],
                [[p["type"], ", ".join(p["tables"]), ", ".join(f"{t}[{c}]" for t, c in p["columns"]), p.get("column", ""),
-                 p["reason"], ", ".join(p["measures"]), ", ".join(p["tabs"]), " -> ".join(p.get("run_order") or [])]
+                 p["reason"], ", ".join(p["measures"]), ", ".join(p["tabs"]), " -> ".join(p.get("run_order") or []),
+                 p.get("rule_evidence", "")]
                 for p in plan.get("schema_prereqs") or []],
-               [100, 200, 320, 240, 460, 260, 220, 300], wrap=(2, 3, 5, 6, 7, 8))
+               [100, 200, 320, 240, 460, 260, 220, 300, 240], wrap=(2, 3, 5, 6, 7, 8, 9))
     _sheet(wb, "Incorta Measures",
            ["Measure", "Power BI table", "Business view", "Incorta name", "Home", "Incorta function", "Rule",
             "Placement", "Incorta formula", "Expanded formula", "Power BI DAX", "Pattern", "Used by", "Used via",

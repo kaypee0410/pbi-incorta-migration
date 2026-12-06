@@ -61,4 +61,4 @@ patterns:
     known_differences:
       - "An MV that stores finished values carries dashboard filter columns: those filters become single-select (High check)."
     sources: [project-spec]
-    verified: {tests: [tests/test_mv_parts.py], reports_hit: 1, measures_hit: 0, reconciled_match: 0, reconciled_differs: 0}
+    verified: {tests: [tests/test_mv_parts.py], reports_hit: 1, measures_hit: 0, reconciled_match: 0, reconciled_accepted: 0, reconciled_unexplained: 0, reconciled_not_run: 0}

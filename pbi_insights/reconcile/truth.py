@@ -186,12 +186,21 @@ class McpClient:
 class Desktop:
     """The open Power BI Desktop model of the report (window title = the file's name)."""
 
-    def __init__(self, client, connection: str):
-        self.client, self.connection = client, connection
+    def __init__(self, client, connection: str, instance: dict | None = None, owns: bool = True):
+        self.client, self.connection, self.instance, self.owns = client, connection, instance or {}, owns
+
+    @staticmethod
+    def find(client, stem: str) -> tuple[dict | None, int]:
+        """(the local instance whose window title is the file's name, or None; how many are open)."""
+        found = client.call("connection_operations", {"operation": "ListLocalInstances"}).get("data") or []
+        inst = [x for x in found if str(x.get("parentWindowTitle", "")).strip().lower() == stem.strip().lower()]
+        return (inst[0] if inst else None), len(found)
 
     @classmethod
     def open(cls, stem: str, client=None) -> tuple["Desktop | None", str]:
-        """(Desktop, '') or (None, reason). `client` is any object with call(tool, request) (tests use a fake)."""
+        """(Desktop, '') or (None, reason). `client` is any object with call(tool, request) (tests use a fake); a
+        client given here stays open when the Desktop closes (the caller owns it)."""
+        owns = client is None
         if client is None:
             cmd = os.environ.get("PBI_CHECK_MCP_CMD", "").strip()
             if not cmd:
@@ -201,19 +210,28 @@ class Desktop:
             except Exception as ex:  # noqa: BLE001
                 return None, f"the MCP server did not start ({type(ex).__name__})"
         try:
-            found = client.call("connection_operations", {"operation": "ListLocalInstances"}).get("data") or []
-            inst = [x for x in found if str(x.get("parentWindowTitle", "")).strip().lower() == stem.strip().lower()]
-            if not inst:
-                return None, f"no Power BI Desktop window titled '{stem}' ({len(found)} open)"
+            inst, n = cls.find(client, stem)
+            if inst is None:
+                return None, f"no Power BI Desktop window titled '{stem}' ({n} open)"
             res = client.call("connection_operations", {"operation": "Connect",
-                                                        "connectionString": inst[0]["connectionString"]})
-            return cls(client, res.get("data") or ""), ""
+                                                        "connectionString": inst["connectionString"]})
+            return cls(client, res.get("data") or "", inst, owns), ""
         except Exception as ex:  # noqa: BLE001
             return None, f"{type(ex).__name__}: {str(ex)[:200]}"
 
-    def query(self, dax: str) -> tuple[list[str], list[tuple]]:
-        res = self.client.call("dax_query_operations", {"operation": "Execute", "connectionName": self.connection,
-                                                        "query": dax, "resultMode": "Inline", "maxRows": MAX_ROWS})
+    def query(self, dax: str, timeout: float | None = None) -> tuple[list[str], list[tuple]]:
+        """One DAX query; `timeout` seconds (the client's own default when None): longer is NotRun."""
+        old = getattr(self.client, "timeout", None)
+        if timeout and old is not None:
+            self.client.timeout = timeout
+        try:
+            res = self.client.call("dax_query_operations", {"operation": "Execute", "connectionName": self.connection,
+                                                            "query": dax, "resultMode": "Inline", "maxRows": MAX_ROWS})
+        except TimeoutError as ex:
+            raise NotRun(f"query timeout ({timeout or old:g} s)") from ex
+        finally:
+            if timeout and old is not None:
+                self.client.timeout = old
         data = res.get("data") or {}
         if data.get("isTruncated"):
             raise NotRun(f"more than {MAX_ROWS:,} rows in Power BI")
@@ -221,5 +239,12 @@ class Desktop:
         return cols, [tuple(r.get(c) for c in cols) for r in data.get("rows") or []]
 
     def close(self):
-        if hasattr(self.client, "close"):
+        """Disconnect; the MCP client stops too when this Desktop started it."""
+        try:
+            if self.connection:
+                self.client.call("connection_operations", {"operation": "Disconnect",
+                                                           "connectionName": self.connection})
+        except Exception:  # noqa: BLE001 - closing never fails the run
+            pass
+        if self.owns and hasattr(self.client, "close"):
             self.client.close()
