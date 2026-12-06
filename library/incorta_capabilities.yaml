@@ -134,6 +134,14 @@ conversion_functions:
     string_as_double: "double({ref})"
     long_as_string: "string({ref})"
 
+evidence:
+  description: "Each pattern's verified counts (reports_hit, measures_hit, reconciled_match, reconciled_differs) come from the corpus run and the reconcile results (python tools/corpus.py evidence), never by hand. A rule seen in fewer than candidate_reports reports and never reconciled as a match is a candidate: the build plan marks the insights that use one."
+  candidate_reports: 2
+  texts:
+    one_report: "rule seen in one report so far: {rules}"
+    no_report: "rule not seen in the corpus yet: {rules}"
+    note: "Candidate rule: {text} (check this insight against Power BI)"
+
 sources:
   incorta-conversion:
     url: "https://docs.incorta.com/latest/references-built-in-functions-conversion"

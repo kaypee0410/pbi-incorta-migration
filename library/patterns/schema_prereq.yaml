@@ -17,7 +17,7 @@ patterns:
       measure: "{text}: {type} prerequisite ({reason}); check the measure after it"
     known_differences: []
     sources: [project-spec]
-    verified: {tests: [tests/test_incorta_tabs.py]}
+    verified: {tests: [tests/test_incorta_tabs.py], reports_hit: 0, measures_hit: 0, reconciled_match: 0, reconciled_differs: 0}
 
   - id: base_table
     title: "CROSSFILTER(..., Both)"
@@ -33,7 +33,7 @@ patterns:
         result_set: null
     known_differences: []
     sources: [incorta-base-table]
-    verified: {tests: [tests/test_incorta_tabs.py]}
+    verified: {tests: [tests/test_incorta_tabs.py], reports_hit: 0, measures_hit: 0, reconciled_match: 0, reconciled_differs: 0}
 
   - id: alias_table
     title: "USERELATIONSHIP"
@@ -49,7 +49,7 @@ patterns:
         result_set: null
     known_differences: []
     sources: [project-spec]
-    verified: {tests: [tests/test_incorta_tabs.py]}
+    verified: {tests: [tests/test_incorta_tabs.py], reports_hit: 0, measures_hit: 0, reconciled_match: 0, reconciled_differs: 0}
 
   - id: m2m_slicer
     title: "Filter crossing a many-to-many relationship"
@@ -76,7 +76,7 @@ patterns:
     known_differences:
       - "A design that dedupes by the fact's row key (sum of max(value) per row key) could be exact for several far values; not confirmed in Incorta, so not generated."
     sources: [incorta-base-table]
-    verified: {tests: [tests/test_incorta_homes.py, tests/test_selector_cases.py]}
+    verified: {tests: [tests/test_incorta_homes.py, tests/test_selector_cases.py], reports_hit: 1, measures_hit: 17, reconciled_match: 0, reconciled_differs: 0}
 
   - id: calc_table_mv
     title: "Aggregates a DAX calculated table"
@@ -97,7 +97,7 @@ patterns:
       reason: "build the {table} MV first (a DAX calculated table: computed at refresh, no slicer changes its rows); its measures keep their homes"
     known_differences: []
     sources: [project-spec]
-    verified: {tests: [tests/test_incorta_homes.py, tests/test_incorta_tabs.py]}
+    verified: {tests: [tests/test_incorta_homes.py, tests/test_incorta_tabs.py], reports_hit: 1, measures_hit: 198, reconciled_match: 0, reconciled_differs: 0}
 
   - id: source_mv
     title: "Table built with Power Query steps"
@@ -117,4 +117,4 @@ patterns:
       reason: "build the {table} MV first ({why}); its measures keep their homes"
     known_differences: []
     sources: [project-spec]
-    verified: {tests: [tests/test_incorta_tabs.py, tests/test_m2sql.py]}
+    verified: {tests: [tests/test_incorta_tabs.py, tests/test_m2sql.py], reports_hit: 8, measures_hit: 438, reconciled_match: 13, reconciled_differs: 4}

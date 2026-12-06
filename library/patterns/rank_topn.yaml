@@ -25,7 +25,7 @@ patterns:
     known_differences:
       - "Power BI shows no rank on the total row: hide the Incorta total row."
     sources: [incorta-analytic]
-    verified: {tests: [tests/test_rank_topn.py, tests/test_incorta_homes.py]}
+    verified: {tests: [tests/test_rank_topn.py, tests/test_incorta_homes.py], reports_hit: 4, measures_hit: 9, reconciled_match: 0, reconciled_differs: 2}
 
   - id: topn
     order: 180
@@ -69,4 +69,4 @@ patterns:
     known_differences:
       - "Ties at rank N: Power BI's TOPN keeps every tied row, rank() <= N too; denseRank would differ."
     sources: [incorta-result-sets, incorta-analytic]
-    verified: {tests: [tests/test_rank_topn.py]}
+    verified: {tests: [tests/test_rank_topn.py], reports_hit: 2, measures_hit: 3, reconciled_match: 1, reconciled_differs: 0}

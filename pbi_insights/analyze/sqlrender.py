@@ -7,6 +7,7 @@ from sqlglot import exp
 
 from .ir import (NESTED_TOTAL, WINDOW_AGG, Agg, BlankArith, Bin, Case, Col, CorrAgg, Fn, InList, IsNull, Lit, Lookup,
                  Null, OuterCol, Rank, Review, SafeDiv, Scalar, Star, TimeShift, Total, Un, removal_text, sql_gaps,
+                 CalendarCount,
                  windowable_total)
 
 RESERVED = {
@@ -170,7 +171,7 @@ class Renderer:
             return self.col_fn(Col(n.table, n.column))
         if windowable_total(n) and self._window is None and not self._inside:
             return self.window_total(n)
-        if isinstance(n, (TimeShift, Rank, Total)):
+        if isinstance(n, (TimeShift, Rank, Total, CalendarCount)):
             gaps = sql_gaps(n)
             return self.review_null(gaps[0] if gaps else NESTED_TOTAL)
         raise TypeError(f"Cannot render {n!r}")

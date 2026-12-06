@@ -11,7 +11,7 @@ Incorta specifics (docs.incorta.com, built-in functions): strings in double quot
 from __future__ import annotations
 
 from ..library import lib
-from .ir import (Agg, BlankArith, Bin, Case, Col, CorrAgg, Fn, InList, IsNull, Lit, Lookup, Null, OuterCol, Rank,
+from .ir import (Agg, BlankArith, Bin, CalendarCount, Case, Col, CorrAgg, Fn, InList, IsNull, Lit, Lookup, Null, OuterCol, Rank,
                  Review, SafeDiv, Scalar, Star, TimeShift, Total, Un, context_values, walk)
 
 AGG_NAMES = {
@@ -169,6 +169,11 @@ class ToolFormula:
             return self.total(n)
         if isinstance(n, Rank):
             return self.rank(n)
+        if isinstance(n, CalendarCount):
+            if t != "incorta" or self.mods:            # a column of the date table's MV, not a fact aggregate
+                raise _Unsupported()
+            self.used.add("calendar")
+            return f"max({self.col(Col(n.table, n.key))})"
         if isinstance(n, (Review, Star, CorrAgg, OuterCol)):
             raise _Unsupported()
         raise _Unsupported()

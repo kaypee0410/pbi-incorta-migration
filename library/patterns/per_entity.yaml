@@ -27,7 +27,7 @@ patterns:
       result_set_cell: "group by {group}; measures {measures}"
     known_differences: []
     sources: [incorta-result-sets]
-    verified: {tests: [tests/test_tabs.py, tests/test_incorta_homes.py]}
+    verified: {tests: [tests/test_tabs.py, tests/test_incorta_homes.py], reports_hit: 3, measures_hit: 19, reconciled_match: 0, reconciled_differs: 0}
 
   - id: running_total
     order: 190
@@ -49,7 +49,7 @@ patterns:
       detail: "FILTER({table}, ...) compares {column} with a moving bound"
     known_differences: []
     sources: [incorta-result-sets]
-    verified: {tests: [tests/test_incorta_homes.py]}
+    verified: {tests: [tests/test_incorta_homes.py], reports_hit: 2, measures_hit: 3, reconciled_match: 0, reconciled_differs: 0}
 
   - id: relatedtable
     order: 200
@@ -69,7 +69,7 @@ patterns:
         result_set: null
     known_differences: []
     sources: [incorta-result-sets]
-    verified: {tests: [tests/test_incorta_homes.py]}
+    verified: {tests: [tests/test_incorta_homes.py], reports_hit: 0, measures_hit: 0, reconciled_match: 0, reconciled_differs: 0}
 
   - id: result_set_reuse
     title: "One result-set measure in many visuals"
@@ -87,4 +87,4 @@ patterns:
       reason: "{measure} needs a result set and {n} visuals use it (TAB_MV_REUSE_MIN={reuse_min}); one result set feeds one insight"
     known_differences: []
     sources: [incorta-result-sets]
-    verified: {tests: [tests/test_tabs.py]}
+    verified: {tests: [tests/test_tabs.py], reports_hit: 0, measures_hit: 0, reconciled_match: 0, reconciled_differs: 0}

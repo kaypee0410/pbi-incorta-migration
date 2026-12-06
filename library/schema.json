@@ -327,6 +327,12 @@
         },
         "verified": {
           "type": "object",
+          "required": [
+            "reports_hit",
+            "measures_hit",
+            "reconciled_match",
+            "reconciled_differs"
+          ],
           "additionalProperties": false,
           "properties": {
             "tests": {
@@ -336,26 +342,21 @@
                 "pattern": "^tests/.+\\.py$"
               }
             },
-            "corpus": {
-              "type": "object",
-              "additionalProperties": false,
-              "properties": {
-                "reports": {
-                  "type": "integer",
-                  "minimum": 0
-                },
-                "measures": {
-                  "type": "integer",
-                  "minimum": 0
-                },
-                "visuals": {
-                  "type": "integer",
-                  "minimum": 0
-                },
-                "as_of": {
-                  "type": "string"
-                }
-              }
+            "reports_hit": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "measures_hit": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "reconciled_match": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "reconciled_differs": {
+              "type": "integer",
+              "minimum": 0
             }
           }
         }
@@ -615,6 +616,27 @@
               "items": {
                 "type": "string"
               }
+            }
+          }
+        },
+        "evidence": {
+          "type": "object",
+          "required": [
+            "description",
+            "candidate_reports",
+            "texts"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "description": {
+              "type": "string"
+            },
+            "candidate_reports": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "texts": {
+              "$ref": "#/$defs/texts"
             }
           }
         },

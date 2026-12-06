@@ -22,7 +22,7 @@ from ..analyze.dax_parser import walk as dax_walk
 from ..analyze.dax_translate import SQL_GAP_PREFIXES, ModelIndex, Translator
 from ..analyze.formulas import ToolFormula, _Unsupported
 from ..analyze.graph import RelGraph
-from ..analyze.ir import (Agg, Bin, Case, Col, CorrAgg, Fn, Lit, Lookup, Rank, Review, SafeDiv, Scalar, Star, TimeShift,
+from ..analyze.ir import (Agg, Bin, CalendarCount, Case, Col, CorrAgg, Fn, Lit, Lookup, Rank, Review, SafeDiv, Scalar, Star, TimeShift,
                           Total, aggs_in, children, conjuncts, context_values, top_aggs, transform, walk)
 from ..extract.mquery import split_top_level
 from ..library import T, lib
@@ -662,6 +662,7 @@ class IncortaPlanner:
         self.formula_cols, self.mvs = self._calc_columns()
         self.mvs = self._pq_mvs() + self.mvs
         self._flag_columns()
+        self._calendar_columns()
         self._pm_mvs()
         self._link_joins()
         self.measure_rows = self._measures()
@@ -1416,6 +1417,122 @@ class IncortaPlanner:
             mv["flags"] = [f["column"] for f in fl]
             mv["after"] = after
         self.mvs = run_order(self.mvs)
+
+    def _calendar_columns(self):
+        """calendar_period_count: each distinct count (CalendarCount in a measure's IR) -> one column of the date
+        table's MV, SUM(CASE WHEN <attributes> THEN 1 END) OVER (PARTITION BY the period [ORDER BY the date]); a date
+        table with no MV gets <date>_CALENDAR_MV (SELECT * from its table). Insights read max(<date>.<column>)."""
+        self.calendar_cols: list[dict] = []
+        found: dict[str, dict] = {}
+        for m in self.measures:
+            tr = m.get("translation")
+            if tr is None or tr.ir is None:
+                continue
+            for n in walk(tr.ir):
+                if isinstance(n, CalendarCount) and n.table in self.tables:
+                    e = found.setdefault(n.key, {"node": n, "measures": []})
+                    if m["name"] not in e["measures"]:
+                        e["measures"].append(m["name"])
+        if not found:
+            return
+        for table in dict.fromkeys(e["node"].table for e in found.values()):
+            entries = [e for e in found.values() if e["node"].table == table]
+            mv = next((x for x in self.mvs if x["pbi_table"] == table and x["name"] == self.names.objects.get(table)),
+                      None)
+            if mv is None:
+                self.names.raw.setdefault(table, self.names.objects.get(table, ident(table)))
+                raw = self.names.object_raw(table)
+                name = T("calendar_period_count", "mv", table=ident(table))
+                measures = list(dict.fromkeys(x for e in entries for x in e["measures"]))
+                mv = {"name": name, "pbi_table": table, "kind": T("calendar_period_count", "mv_kind"),
+                      "grain": T("calendar_period_count", "mv_grain", table=table), "language": "Spark SQL",
+                      "sql": lib().sql("flags_mv_base", source=raw), "reads": [raw], "columns": [],
+                      "key": (self.table_rows.get(table) or {}).get("key", ""), "serves": self._insights_using(table),
+                      "reason": T("calendar_period_count", "mv_reason", measures=", ".join(measures)),
+                      "rule": T("calendar_period_count", "mv_rule"), "notes": [], "reviews": [], "decision": "",
+                      "status": PROPOSED}
+                self.names.objects[table] = name
+                row = self.table_rows.get(table)
+                if row is not None:
+                    row["mv"] = name
+                    row["notes"].append(T("calendar_period_count", "mv_note", table=table, mv=name))
+                self.mvs.append(mv)
+            rnd = sparksql.SparkRender(self.names, table).renderer()
+            taken = {v.lower() for (t, _), v in self.names.colmap.items() if t == table}
+            cases = []
+            for e in entries:
+                n = e["node"]
+                label, k = n.label, 2
+                while label.lower() in taken:
+                    label, k = f"{n.label}_{k}", k + 1
+                taken.add(label.lower())
+                self.names.colmap[(table, n.key)] = label
+                self.names.mv_only.setdefault(table, set()).add(n.key)
+                d = self.names.column(table, n.date.column)
+                part = {"Year": [f"year({d})"], "Quarter": [f"year({d})", f"quarter({d})"],
+                        "Month": [f"year({d})", f"month({d})"]}[n.part]
+                cond = sparksql.render(rnd.r(n.cond.node), 0) if n.cond is not None else "TRUE"
+                value = sparksql.render(rnd.r(n.arg.node), 0) if n.arg is not None else "1"
+                order = f" ORDER BY {d} RANGE BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW" if n.todate else ""
+                case = lib().sql("calendar_column", condition=" ".join(cond.split()), value=" ".join(value.split()),
+                                 partition=", ".join(part), order=order, column=label)
+                cases.append(case)
+                what = T("calendar_period_count", "detail_todate" if n.todate else "detail", part=n.part.lower(),
+                         table=table, rows=T("calendar_period_count", "rows_sum" if n.func == "SUM" else "rows"),
+                         attrs=T("calendar_period_count", "detail_attrs", conds=" ".join(cond.split()))
+                         if n.cond is not None else "")
+                mv["notes"].append(T("calendar_period_count", "column_note", column=label, what=what,
+                                     measures=", ".join(e["measures"])))
+                self.calendar_cols.append({"table": table, "column": label, "key": n.key, "part": n.part,
+                                           "todate": n.todate, "func": n.func, "date": d, "condition": cond,
+                                           "value": value, "what": what, "measures": e["measures"],
+                                           "mv": mv["name"], "sql": case})
+            mv["sql"] = flag_sql(mv["sql"], cases)
+            mv["calendar_cases"] = cases
+            mv["calendar"] = [c["column"] for c in self.calendar_cols if c["mv"] == mv["name"]]
+            mv["columns"] = list(mv.get("columns") or []) + mv["calendar"]
+
+    def _calendar_route(self, p: dict, mnames: list, notes: list, objects: set):
+        """Per insight: max(<date>.<column>) of a calendar count is exact where the insight groups by a date level
+        inside the count's period (day; month inside a month / quarter / year; quarter inside a quarter / year), else
+        when the dashboard selects one period: a Medium check, skipped in pv_filters() where a single-select
+        presentation variable at that level or finer guarantees it."""
+        by_part: dict[tuple, list] = {}
+        cols: dict[tuple, list] = {}
+        for mn in mnames:
+            m = self.mindex.get(mn)
+            if not m or m.get("translation") is None or m["translation"].ir is None:
+                continue
+            for n in walk(m["translation"].ir):
+                if isinstance(n, CalendarCount) and (n.table, n.key) in self.names.colmap:
+                    objects.add(self.names.object(n.table))
+                    by_part.setdefault((n.table, n.part), [])
+                    if mn not in by_part[(n.table, n.part)]:
+                        by_part[(n.table, n.part)].append(mn)
+                    c = f"{n.table}.{self.names.colmap[(n.table, n.key)]}"
+                    cols.setdefault((n.table, n.part), [])
+                    if c not in cols[(n.table, n.part)]:
+                        cols[(n.table, n.part)].append(c)
+        if not by_part:
+            return
+        notes.append(T("calendar_period_count", "formula_note",
+                       columns=", ".join(c for cs in cols.values() for c in cs),
+                       table=", ".join(dict.fromkeys(t for t, _ in by_part)),
+                       mv=", ".join(dict.fromkeys(self.names.objects.get(t, t) for t, _ in by_part))))
+        inside = {"Year": ("Day", "Month", "Quarter", "Year"), "Quarter": ("Day", "Month", "Quarter"),
+                  "Month": ("Day", "Month")}
+        iid, tab = p["id"], p.get("page")
+        for (table, part), ms in sorted(by_part.items()):
+            grain = self._date_grain(p, {table})
+            if grain in inside[part]:
+                continue
+            pl = part.lower()
+            self.check(iid, T("calendar_period_count", "one_period", measures=", ".join(ms),
+                              columns=", ".join(cols[(table, part)]), part=pl),
+                       T("calendar_period_count", "one_period_impact", part=pl),
+                       T("calendar_period_count", "one_period_action", part=pl), rule="calendar_period_count",
+                       cause=T("calendar_period_count", "one_period_cause", part=pl), insights=[iid], measures=ms)
+            self.checks[-1]["period_one"] = {"tab": tab, "grain": part, "grains": list(inside[part])}
 
     def _flag_formulas(self, rows):
         """Measures whose TREATAS became a flag: sum(if(<Y object>.<flag> = 1, <Y object>.<col>, 0)), per tab (a
@@ -2828,6 +2945,7 @@ class IncortaPlanner:
                 objects.add(f"{self.names.schema}.{pmv}")
                 ts = [mn for mn in ts if mn not in pm_done]
             period_rs = self._period_route(p, mnames, dims, pm_done, notes)
+            self._calendar_route(p, mnames, notes, objects)
             if period_rs:
                 ts = []
             if ts and not any(d["table"] in date_tables for d in dims):
@@ -3704,11 +3822,55 @@ class IncortaPlanner:
             log.exception("flag checks failed")
             plan["flag_checks_note"] = f"not run: {type(ex).__name__}: {ex}"
         try:
+            plan["calendar_checks"] = self.check_calendar(plan)
+        except Exception as ex:  # noqa: BLE001 - a bonus check
+            log.exception("calendar checks failed")
+            plan["calendar_checks_note"] = f"not run: {type(ex).__name__}: {ex}"
+        try:
             plan["stack_checks"] = self.check_stacks(plan)
         except Exception as ex:  # noqa: BLE001 - a bonus check
             log.exception("stack checks failed")
             plan["stack_checks_note"] = f"not run: {type(ex).__name__}: {ex}"
         return rows
+
+    def check_calendar(self, plan: dict) -> list[dict]:
+        """Run the calendar columns of each MV in DuckDB over the date table's rows saved in the .pbix and compare each
+        with the DAX count per period: the date rows of the same year / quarter / month (through the row's date for a
+        to-date count) where the attributes hold, counted (or summed) by GROUP BY / a subquery."""
+        import duckdb
+
+        from ..analyze.profile import load_frames
+        out = []
+        for m in [m for m in plan["mvs"] if m.get("calendar_cases")]:
+            table = m["pbi_table"]
+            cs = [c for c in self.calendar_cols if c["mv"] == m["name"]]
+            frames, _ = load_frames(self.model, {table})
+            row = {"mv": m["name"], "columns": ", ".join(m["calendar"])}
+            if frames.get(table) is None:
+                out.append(dict(row, status="No data", detail="no rows saved in the .pbix for the date table"))
+                continue
+            con = duckdb.connect()
+            try:
+                df = frames[table].rename(columns={c: self.names.column(table, c) for c in frames[table].columns})
+                con.register("_df", df)
+                con.execute("CREATE TABLE _y AS SELECT * FROM _df")
+                con.unregister("_df")
+                wrapped = flag_sql("SELECT * FROM _y", m["calendar_cases"])
+                con.execute(f"CREATE TABLE _w AS {wrapped}")
+                n = con.execute("SELECT count(*) FROM _w").fetchone()[0]
+                bad = 0
+                for c in cs:
+                    bad += calendar_check(con, c)
+                ok = n == len(frames[table]) and not bad
+                out.append(dict(row, status="Runs" if ok else "Differs", rows=n, differs=bad,
+                                detail=T("calendar_period_count", "check_ok" if ok else "check_bad", bad=bad,
+                                         columns=row["columns"])))
+            except Exception as ex:  # noqa: BLE001
+                out.append(dict(row, status="SQL error", detail=str(ex).splitlines()[0][:300]))
+            finally:
+                con.close()
+            m["notes"].append(out[-1]["detail"])
+        return out
 
     def check_flags(self, plan: dict) -> list[dict]:
         """Run the flag columns of every flagged MV in DuckDB over the rows saved in the .pbix (Y's rows as the MV's
@@ -3827,6 +3989,7 @@ class IncortaPlanner:
                 "manual_check_groups": group_checks(self.checks),
                 "filter_reach": {"before": self.reach_before, "after": self.reach_after},
                 "pq_lineage": self._lineage(), "tab_closure": self.tab_closure, "flags": self.flags,
+                "calendar_columns": list(getattr(self, "calendar_cols", [])),
                 "presentation_variables": pvs, "parameter_prompts": list(getattr(self, "prompts", [])),
                 "names": {"schema": self.names.schema, "business_schema": self.names.bs,
                           "objects": self.names.objects, "raw": self.names.raw,
@@ -4003,6 +4166,18 @@ def flag_sql(inner: str, cases: list[str]) -> str:
     return lib().sql("flag_wrap", cases=",\n       ".join(cases), body=body)
 
 
+def calendar_check(con, c: dict) -> int:
+    """Date rows of _w (the MV over _y) whose calendar column differs from the DAX count per period computed on _y:
+    GROUP BY the period for a whole-period count, a subquery through the row's date for a to-date count."""
+    d = c["date"]
+    parts = {"Year": ["year"], "Quarter": ["year", "quarter"], "Month": ["year", "month"]}[c["part"]]
+    same = " AND ".join(f"{f}(r.{d}) = {f}(w.{d})" for f in parts)
+    upto = f" AND r.{d} <= w.{d}" if c["todate"] else ""
+    sub = (f"(SELECT SUM(CASE WHEN {c['condition']} THEN {c['value']} END) FROM _y r WHERE {same}{upto})")
+    return con.execute(f"SELECT count(*) FROM _w w WHERE w.{d} IS NOT NULL AND w.{c['column']} IS DISTINCT FROM "
+                       f"{sub}").fetchone()[0]
+
+
 def run_order(mvs: list[dict]) -> list[dict]:
     """MVs in build order: each MV with `after` (the MVs its flag columns read) moves just after the last of them."""
     out = list(mvs)
@@ -4109,9 +4284,9 @@ def pv_filters(plan: dict) -> None:
 
 
 def _period_checks(plan: dict) -> None:
-    """The period-copy checks ("exact when the dashboard selects one month / <part>"): skipped on a tab whose date
-    filter is a single-select presentation variable (option a) on a column of that grain, which guarantees one
-    period; kept otherwise (a day-level date column, a multi-select filter). Rewritten with the Manual Check groups
+    """The period-copy checks ("exact when the dashboard selects one month / <part>") and the calendar count checks:
+    skipped on a tab whose date filter is a single-select presentation variable (option a) on a column of that grain
+    (a calendar count: that grain or finer, `grains`), which guarantees one period; kept otherwise (a day-level date column, a multi-select filter). Rewritten with the Manual Check groups
     and counts each time the filters change."""
     checks = plan.get("manual_checks") or []
     if "period_checks" not in plan:
@@ -4119,7 +4294,9 @@ def _period_checks(plan: dict) -> None:
     if not plan["period_checks"]:
         return
     one = {(f.get("tab"), f.get("grain")) for f in plan.get("dashboard_filters") or [] if f.get("pv_option") == "a"}
-    back = [c for c in plan["period_checks"] if (c["period_one"]["tab"], c["period_one"]["grain"]) not in one]
+    back = [c for c in plan["period_checks"]
+            if not any((c["period_one"]["tab"], g) in one for g in c["period_one"].get("grains") or
+                       [c["period_one"]["grain"]])]
     plan["manual_checks"] = sorted([c for c in checks if not c.get("period_one")] + back,
                                    key=lambda c: int(str(c["id"])[2:]) if str(c["id"])[2:].isdigit() else 0)
     plan["manual_check_groups"] = group_checks(plan["manual_checks"])
@@ -4224,12 +4401,35 @@ def classify_tabs(plan: dict) -> dict:
                   if not _VISUAL_CHECK.match(c) or c.startswith(f"{v['id']}:")]       # this visual's checks only
         checks += [c for c in t.get("checks", []) if v["id"] in c]
         i["notes"] = list(i.get("notes") or []) + [f"Check: {c}" for c in dict.fromkeys(checks)]
+    _candidate_rules(plan)
     s = plan.setdefault("summary", {})
     s["tab_classes"] = {c: sum(t["class"] == c for t in tabs) for c in CLASSES}
     s["measures_by_home"] = dict(Counter(m["home"] for m in plan.get("measures") or []))
     s["measure_status"] = measure_status(plan.get("measures") or [])
     s["schema_prereqs"] = dict(Counter(p["type"] for p in plan["schema_prereqs"]))
     return plan
+
+
+def _candidate_rules(plan: dict) -> None:
+    """Insights built on a candidate rule (library evidence: seen in fewer than 2 corpus reports and never reconciled
+    as a match): "rule_evidence" says which, for the Incorta Insights sheet, and a note."""
+    from ..library.hits import visual_rules
+    L = lib()
+    by_visual = visual_rules(plan)
+    n = 0
+    for i in plan.get("insights") or []:
+        ids = sorted(p for p in by_visual.get(i["id"]) or () if p in L.patterns and L.candidate(p))
+        i["candidate_rules"] = ids
+        parts = []
+        for key, seen in (("no_report", 0), ("one_report", 1)):
+            rs = [p for p in ids if (L.evidence(p) or {}).get("reports_hit") == seen]
+            if rs:
+                parts.append(L.evidence_text(key, rules=", ".join(rs)))
+        i["rule_evidence"] = "; ".join(parts)
+        if parts:
+            n += 1
+            i["notes"] = list(i.get("notes") or []) + [L.evidence_text("note", text=i["rule_evidence"])]
+    plan.setdefault("summary", {})["candidate_insights"] = n
 
 
 def build_plan(data: dict, schema: str | None = None, business_schema: str | None = None,

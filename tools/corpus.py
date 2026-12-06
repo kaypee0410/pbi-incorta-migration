@@ -6,6 +6,8 @@
     python tools/corpus.py hits            # pattern hit report (library pattern ids per report)
     python tools/corpus.py reasons         # todo / MV measures by rule id and DAX functions (outputs/pattern_hits/)
     python tools/corpus.py stable          # run twice with two PYTHONHASHSEED values, compare (exit 1 on a difference)
+    python tools/corpus.py evidence        # library evidence per rule from the golden files and the saved reconcile
+                                           # truth (outputs/<stem>_truth): written into each pattern's `verified`
 
 The output is the Incorta build plan (homes, tab classes, schema prereqs, Incorta formulas, MV SQL, checks, decisions)
 after build_plan + classify_tabs, as canonical JSON, or the crash (step, error type, message). Volatile values (the
@@ -161,13 +163,54 @@ def print_table(results: list[dict]) -> None:
         print("| " + " | ".join(str(x[c]) for c in cols) + " |")
 
 
+def reconcile_saved(path: Path) -> tuple[dict, dict] | None:
+    """A report with saved Power BI truth (outputs/<stem>_truth/_variants.json, from an earlier --reconcile run):
+    the build plan reconciled again from those files -> ({insight id: Reconciled cell}, plan), else None."""
+    from pbi_insights.reconcile import _safe, run_reconcile
+    out = ROOT / "outputs"
+    if not (out / f"{_safe(path.stem)}_truth" / "_variants.json").is_file():
+        return None
+    for k in SETTINGS_ENV:
+        os.environ.pop(k, None)
+    from pbi_insights.incorta.plan import build_plan
+    from pbi_insights.pipeline import Options, analyze
+    data = analyze(path, Options())
+    plan = build_plan(data, report_name=path.stem, check_data=False, classify=True)
+    run_reconcile(plan, data, out, path.stem, mode="saved")
+    return {i["id"]: i.get("reconciled") for i in plan["insights"]}, _canon(plan)
+
+
+def evidence(files: list[Path], write: bool = True) -> dict:
+    """Per rule: reports_hit / measures_hit from the golden plans, reconciled_match / reconciled_differs from the
+    reports with saved truth; written into library/patterns/*.yaml (`verified`). Counts only."""
+    from pbi_insights.library.evidence import collect, evidence_markdown, write_library
+    plans = {}
+    for f in files:
+        g = golden_path(f.name)
+        if g.is_file():
+            plans[f.name] = (json.loads(g.read_text(encoding="utf-8")).get("plan"))
+    reconciled, rplans = {}, {}
+    for f in files:
+        got = reconcile_saved(f)
+        if got:
+            reconciled[f.name], rplans[f.name] = got
+    ev = collect(plans, reconciled, rplans)
+    changed = write_library(ev) if write else []
+    out = ROOT / "outputs" / "pattern_hits"
+    out.mkdir(parents=True, exist_ok=True)
+    (out / "evidence.md").write_text(evidence_markdown(ev), encoding="utf-8")
+    print(f"{len(plans)} reports, {len(reconciled)} with saved truth; library files changed: {', '.join(changed) or 'none'}"
+          f"; table: {out / 'evidence.md'}")
+    return ev
+
+
 def load_golden() -> list[dict]:
     return [json.loads(p.read_text(encoding="utf-8")) for p in sorted(GOLDEN.glob("*.json"))]
 
 
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    ap.add_argument("command", choices=["golden", "check", "table", "hits", "reasons", "stable"])
+    ap.add_argument("command", choices=["golden", "check", "table", "hits", "reasons", "stable", "evidence"])
     ap.add_argument("--workers", type=int, default=2)
     ap.add_argument("--no-check-data", action="store_true", help="skip the DuckDB layer checks on the saved rows")
     ap.add_argument("--only", default="", help="only files whose name contains this text")
@@ -181,6 +224,9 @@ def main(argv=None) -> int:
     files = [f for f in sample_files(Path(args.samples)) if args.only.lower() in f.name.lower()]
     if args.command == "table":
         print_table(load_golden())
+        return 0
+    if args.command == "evidence":
+        evidence(files)
         return 0
     if args.command in ("hits", "reasons"):    # from the golden files (a fresh run for a file without one)
         from pbi_insights.library.hits import hit_report, hits_markdown, reasons_markdown, reasons_report

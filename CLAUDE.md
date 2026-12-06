@@ -63,7 +63,7 @@ This file is a starter: grow it as the project grows (decisions, conventions, go
    table, function groups, homes, tab classes, every check / note / placement / decision text and the SQL templates
    (`library/sql/`) are data; the engine keeps the detectors, the verification queries and the Power Query texts.
    `library/schema.json` validates it (`tests/test_library.py`). How to add a pattern: docs/PATTERN_LIBRARY.md.
-   Corpus: `python tools/corpus.py golden | check | hits | reasons | stable` (planner output of every samples/ file
+   Corpus: `python tools/corpus.py golden | check | hits | reasons | stable | evidence` (planner output of every samples/ file
    in tests/corpus/_golden/, git-ignored; `tests/corpus/test_corpus.py` compares; hits / reasons (todo and MV measures
    by rule id and DAX functions) -> outputs/pattern_hits/; stable runs two PYTHONHASHSEED values and compares).
    The corpus tests are marked `corpus` (slow): `python -m pytest -q -m "not corpus"` skips them.
@@ -108,6 +108,10 @@ This file is a starter: grow it as the project grows (decisions, conventions, go
 - Hand-written date filters (`analyze/periods.py`: period to date, a whole period back) are TimeShift, never a running
   total or ignore_filter; per insight toDate() / ago() at month grain or finer, else the period MV (`<fact>_PM_MV` with
   period copies, PERIOD_MV_MAX_ROWS, `check_pm`). Slicers on tables with no active relationship are prompts only.
+  A count of date-table rows in the anchor's period (no fact) is a column of the date table's MV read with max()
+  (calendar_period_count, `_calendar_columns`, `check_calendar`), never ignore_filter.
+- Library evidence: each pattern's `verified` counts come from `python tools/corpus.py evidence` (golden plans +
+  saved reconcile truth); never edit them by hand. Candidates (reports_hit < 2, no reconciled match) mark insights.
 - Date tables (marked, or a calendar: one row per date, snowflaked only to lookups) are dimensions, never a base by
   fact rules, and the base is never picked by name order (`_choose_base`).
 - Multi-fact insights (no fact reaches the others): a Base Field per measure = the fact it aggregates, with every

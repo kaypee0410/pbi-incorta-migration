@@ -71,4 +71,4 @@ patterns:
       - "A (Blank) selection in Power BI has no value in the Filter MV (a join cannot match null)."
       - "A slicer Power BI does not apply to a visual either: same numbers, Low check."
     sources: [incorta-base-table, project-spec]
-    verified: {tests: [tests/test_filter_reach.py]}
+    verified: {tests: [tests/test_filter_reach.py], reports_hit: 3, measures_hit: 0, reconciled_match: 0, reconciled_differs: 0}

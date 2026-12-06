@@ -355,7 +355,8 @@ def test_every_rule_is_tested():
                                               "ignore_filter",       # tab context: tests/test_ignore_filter.py
                                               "selector_row_value", "selector_filter_pv",
                                               "selector_switch_pv", "selector_in_scope",  # usage: test_selector_cases
-                                              "manual_period_to_date", "date_filter_shift"}   # tests/test_periods.py
+                                              "manual_period_to_date", "date_filter_shift",   # tests/test_periods.py
+                                              "calendar_period_count"}      # tests/test_calendar_counts.py
     assert {r.id for r in RULES} == tested - {"arithmetic"}           # arithmetic is the default, not a table row
 
 

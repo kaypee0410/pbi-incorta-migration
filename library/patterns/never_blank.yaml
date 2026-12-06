@@ -32,4 +32,4 @@ patterns:
     known_differences:
       - "Accepted with decision (a): the reconcile turns the missing rows into 'Accepted difference (D#)'."
     sources: [dax-semantics]
-    verified: {tests: [tests/test_reconcile_decisions.py]}
+    verified: {tests: [tests/test_reconcile_decisions.py], reports_hit: 1, measures_hit: 0, reconciled_match: 0, reconciled_differs: 0}

@@ -21,7 +21,7 @@ patterns:
       detail: "{columns} grouped by the visual"
     known_differences: []
     sources: [incorta-aggregation]
-    verified: {tests: [tests/test_incorta_homes.py]}
+    verified: {tests: [tests/test_incorta_homes.py], reports_hit: 1, measures_hit: 4, reconciled_match: 0, reconciled_differs: 0}
 
   - id: selector_filter_pv
     order: 256
@@ -75,7 +75,7 @@ patterns:
       - "Several selected values: Power BI's SELECTEDVALUE gives the alternate; a single-value presentation variable keeps one value (the docs cover single values only)."
       - "Result sets: the docs do not say whether a presentation variable applies inside a result set (Manual Check)."
     sources: [incorta-presentation-variable, incorta-derived-variable, incorta-global-variable]
-    verified: {tests: [tests/test_incorta_homes.py, tests/test_selector_cases.py]}
+    verified: {tests: [tests/test_incorta_homes.py, tests/test_selector_cases.py], reports_hit: 2, measures_hit: 16, reconciled_match: 0, reconciled_differs: 0}
 
   - id: parameter_prompt
     title: "Slicer on a parameter table: a prompt only"
@@ -98,7 +98,7 @@ patterns:
       filter: "{tab}: prompt only ({ref})"
     known_differences: []
     sources: [incorta-presentation-variable]
-    verified: {tests: [tests/test_periods.py]}
+    verified: {tests: [tests/test_periods.py], reports_hit: 1, measures_hit: 0, reconciled_match: 0, reconciled_differs: 0}
 
   - id: selector_switch_pv
     order: 257
@@ -123,7 +123,7 @@ patterns:
       kind: "parameter switch"
     known_differences: []
     sources: [incorta-presentation-variable, incorta-derived-variable]
-    verified: {tests: [tests/test_incorta_homes.py]}
+    verified: {tests: [tests/test_incorta_homes.py], reports_hit: 2, measures_hit: 8, reconciled_match: 0, reconciled_differs: 0}
 
   - id: selector_in_scope
     order: 258
@@ -147,4 +147,4 @@ patterns:
       detail: "{columns}: known per visual"
     known_differences: []
     sources: [practice]
-    verified: {tests: [tests/test_incorta_homes.py, tests/test_selector_cases.py]}
+    verified: {tests: [tests/test_incorta_homes.py, tests/test_selector_cases.py], reports_hit: 0, measures_hit: 0, reconciled_match: 0, reconciled_differs: 0}

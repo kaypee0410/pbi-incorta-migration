@@ -45,7 +45,7 @@ patterns:
     known_differences:
       - "Power BI filters a fact through its relationships, Incorta by the fact's own column values (a shared Filter MV): compare one number."
     sources: [incorta-base-table, project-spec]
-    verified: {tests: [tests/test_multi_fact.py]}
+    verified: {tests: [tests/test_multi_fact.py], reports_hit: 0, measures_hit: 0, reconciled_match: 0, reconciled_differs: 0}
 
   - id: stack
     title: "Stacked fact MV (a measure over several facts)"
@@ -105,7 +105,7 @@ patterns:
     known_differences:
       - "A slicer the stack cannot apply to a fact's rows drops them; Power BI keeps the other fact's numbers whole (High check)."
     sources: [project-spec]
-    verified: {tests: [tests/test_stack_mv.py]}
+    verified: {tests: [tests/test_stack_mv.py], reports_hit: 2, measures_hit: 0, reconciled_match: 0, reconciled_differs: 0}
 
   - id: tab_mv
     title: "Tab MV (facts that cannot be stitched)"
@@ -133,4 +133,4 @@ patterns:
       base_note: "base table {object}: {why}"
     known_differences: []
     sources: [project-spec]
-    verified: {tests: [tests/test_multi_fact.py]}
+    verified: {tests: [tests/test_multi_fact.py], reports_hit: 2, measures_hit: 0, reconciled_match: 0, reconciled_differs: 0}

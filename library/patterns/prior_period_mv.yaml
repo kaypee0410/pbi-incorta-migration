@@ -80,4 +80,4 @@ patterns:
       - "A moved date past the end of the date table has no Date row: Power BI's DATEADD drops it too (no difference)."
       - "Period copies give the period to date of one month: a quarter, a year or several months selected add up each month's value (check)."
     sources: [incorta-analytic, project-spec]
-    verified: {tests: [tests/test_prior_period.py, tests/test_periods.py]}
+    verified: {tests: [tests/test_prior_period.py, tests/test_periods.py], reports_hit: 2, measures_hit: 0, reconciled_match: 13, reconciled_differs: 4}

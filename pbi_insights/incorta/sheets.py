@@ -95,14 +95,14 @@ def add_incorta_sheets(wb, plan: dict, files: dict | None = None) -> None:
     _sheet(wb, "Incorta Insights",
            ["ID", "Dashboard", "Tab", "Tab class", "Title", "Power BI visual", "Incorta visualization", "Base table",
             "Dimensions", "Measures", "Result set", "Insight formulas", "Filters", "Sort", "Drill", "Objects used",
-            "Expected rows", "Reconciled", "Status", "Notes"],
+            "Expected rows", "Reconciled", "Status", "Rule evidence", "Notes"],
            [[i["id"], i["dashboard"], i["tab"], i.get("tab_class", ""), i["title"], i["pbi_visual"], i["visualization"],
              i["base_table"] or i.get("base_text", ""), i["dimensions"], i["measures"], i.get("result_set", ""),
              "\n".join(f"{f['measure']} = {f['formula']}" for f in i["formulas"]),
              i["filters"], i["sort"], i["drill"], i["objects"], i["expected_rows"], i["reconciled"], i["status"],
-             _notes(i["notes"])] for i in plan["insights"]],
-           [60, 140, 150, 90, 220, 150, 170, 170, 260, 300, 320, 420, 200, 160, 200, 260, 70, 80, 90, 360],
-           wrap=(5, 9, 10, 11, 13, 16, 20), code=(12,), nums={17: "#,##0"})
+             i.get("rule_evidence", ""), _notes(i["notes"])] for i in plan["insights"]],
+           [60, 140, 150, 90, 220, 150, 170, 170, 260, 300, 320, 420, 200, 160, 200, 260, 70, 80, 90, 220, 360],
+           wrap=(5, 9, 10, 11, 13, 16, 20, 21), code=(12,), nums={17: "#,##0"})
     _sheet(wb, "Incorta Dashboard Filters",
            ["Tab", "Filter", "Power BI field", "From visual", "Type", "Condition", "Presentation variable", "Applies to",
             "Notes"],

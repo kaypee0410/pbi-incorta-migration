@@ -48,17 +48,9 @@ def _topic_re(pid: str, key: str) -> re.Pattern:
     return re.compile("^" + ".+".join(map(re.escape, parts)) + "$")
 
 
-def hit_report(result: dict) -> dict:
-    """{"report", "status", "measures": {pattern: n}, "visuals": {pattern: n}, "unmatched": [{measure, functions,
-    why}], "totals": {measures, visuals}}."""
-    out = {"report": result.get("file"), "status": result.get("status"), "measures": {}, "visuals": {},
-           "unmatched": [], "totals": {"measures": 0, "visuals": 0}}
-    plan = result.get("plan")
-    if not plan:
-        out["crash"] = result.get("crash")
-        return out
-    L = lib()
-    default = L.default_pattern()["id"]
+def measure_rules(plan: dict) -> tuple[dict[str, set], dict[str, str]]:
+    """measure -> the pattern ids it matched (its rules, its tab's rule, the schema prerequisites and flags that name
+    it; engine-only ids such as inherits left out), and measure -> its DAX."""
     by_measure: dict[str, set] = {}
     dax: dict[str, str] = {}
     tabs = (plan.get("tab_closure") or {}).get("tabs") or []
@@ -83,32 +75,26 @@ def hit_report(result: dict) -> dict:
         for mn in f.get("measures") or []:
             if mn in by_measure:
                 by_measure[mn].add(f["type"])
-    mc = Counter()
-    for mn, ids in by_measure.items():
-        own = ids - {default} if ids - {default, "unclassified"} else ids
-        mc.update(own or {default})
-        fns, parse = _functions(dax.get(mn, ""))
-        if "unclassified" in ids:
-            unknown = [f for f in fns if f not in L.known_functions]
-            why = parse or (f"unknown function(s) {', '.join(unknown)}" if unknown
-                            else "no DAX (not in the model)" if not dax.get(mn) else "unclassified")
-            out["unmatched"].append({"measure": mn, "functions": fns, "why": why})
-        elif not own - {default} and fns:
-            out["unmatched"].append({"measure": mn, "functions": fns, "why": "default (no rule matched)"})
-    out["measures"] = dict(mc.most_common())
-    out["totals"]["measures"] = len(by_measure)
+    return by_measure, dax
 
+
+def visual_rules(plan: dict, by_measure: dict[str, set] | None = None) -> dict[str, set]:
+    """visual id -> the pattern ids of its measures in that visual plus the insight-level ones (MV, result set, Base
+    Field per measure, filter reach); "(no measure)" for a visual with none."""
+    L = lib()
+    default = L.default_pattern()["id"]
+    if by_measure is None:
+        by_measure = measure_rules(plan)[0]
+    tabs = (plan.get("tab_closure") or {}).get("tabs") or []
     kinds = _kind_ids()
     mv_kind = {m["name"]: kinds.get(m.get("kind")) for m in plan.get("mvs") or []}
     schema = (plan.get("names") or {}).get("schema") or ""
     insights = {i["id"]: i for i in plan.get("insights") or []}
     reach_ids = {x.get("insight") for x in (plan.get("filter_reach") or {}).get("before") or []}
     stitched = L.text("multi_fact", "insight_note")
-    vc = Counter()
-    n_vis = 0
+    out: dict[str, set] = {}
     for t in tabs:
         for v in t.get("visuals") or []:
-            n_vis += 1
             ids = set()
             for mn, rule in (v.get("measure_rules") or {}).items():      # the visual's measures and dependencies
                 if mn in by_measure:                                       # a model measure: its own patterns
@@ -129,9 +115,42 @@ def hit_report(result: dict) -> dict:
                 ids.add("multi_fact")
             if v.get("id") in reach_ids:
                 ids.add("filter_reach")
-            vc.update(ids or {"(no measure)"})
+            out[v.get("id")] = ids or {"(no measure)"}
+    return out
+
+
+def hit_report(result: dict) -> dict:
+    """{"report", "status", "measures": {pattern: n}, "visuals": {pattern: n}, "unmatched": [{measure, functions,
+    why}], "totals": {measures, visuals}}."""
+    out = {"report": result.get("file"), "status": result.get("status"), "measures": {}, "visuals": {},
+           "unmatched": [], "totals": {"measures": 0, "visuals": 0}}
+    plan = result.get("plan")
+    if not plan:
+        out["crash"] = result.get("crash")
+        return out
+    L = lib()
+    default = L.default_pattern()["id"]
+    by_measure, dax = measure_rules(plan)
+    mc = Counter()
+    for mn, ids in by_measure.items():
+        own = ids - {default} if ids - {default, "unclassified"} else ids
+        mc.update(own or {default})
+        fns, parse = _functions(dax.get(mn, ""))
+        if "unclassified" in ids:
+            unknown = [f for f in fns if f not in L.known_functions]
+            why = parse or (f"unknown function(s) {', '.join(unknown)}" if unknown
+                            else "no DAX (not in the model)" if not dax.get(mn) else "unclassified")
+            out["unmatched"].append({"measure": mn, "functions": fns, "why": why})
+        elif not own - {default} and fns:
+            out["unmatched"].append({"measure": mn, "functions": fns, "why": "default (no rule matched)"})
+    out["measures"] = dict(mc.most_common())
+    out["totals"]["measures"] = len(by_measure)
+    vis = visual_rules(plan, by_measure)
+    vc = Counter()
+    for ids in vis.values():
+        vc.update(ids)
     out["visuals"] = dict(vc.most_common())
-    out["totals"]["visuals"] = n_vis
+    out["totals"]["visuals"] = len(vis)
     nb = _topic_re("never_blank", "topic")
     n = sum(1 for d in plan.get("decisions") or [] if nb.match(str(d.get("topic") or "")))
     if n:

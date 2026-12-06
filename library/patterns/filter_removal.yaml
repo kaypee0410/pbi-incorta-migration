@@ -32,7 +32,7 @@ patterns:
       - "groupBy() keeps the insight's leading grouping columns: a removal that keeps a later column needs the columns reordered (check)."
       - "ALLSELECTED keeps the slicers in Power BI and in Incorta: no difference."
     sources: [incorta-aggregation, dax-semantics]
-    verified: {tests: [tests/test_filter_removal_matrix.py, tests/test_all_removefilters.py, tests/test_incorta_homes.py]}
+    verified: {tests: [tests/test_filter_removal_matrix.py, tests/test_all_removefilters.py, tests/test_incorta_homes.py], reports_hit: 6, measures_hit: 23, reconciled_match: 2, reconciled_differs: 3}
 
   - id: ignore_filter
     order: 210
@@ -84,4 +84,4 @@ patterns:
     known_differences:
       - "A (Blank) member of the removed column: the result set has no row for it when no fact row carries it."
     sources: [practice, incorta-result-sets, incorta-aggregation]
-    verified: {tests: [tests/test_ignore_filter.py, tests/test_incorta_tabs.py]}
+    verified: {tests: [tests/test_ignore_filter.py, tests/test_incorta_tabs.py], reports_hit: 4, measures_hit: 11, reconciled_match: 1, reconciled_differs: 3}

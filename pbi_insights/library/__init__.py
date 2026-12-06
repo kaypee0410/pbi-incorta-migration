@@ -115,6 +115,38 @@ class Library:
                 if tpl and not (self.root / "sql" / f"{tpl}.sql").exists():
                     raise LibraryError(f"pattern {pid}: sql template {tpl!r} missing in library/sql")
 
+    # ---- evidence ---------------------------------------------------------------------------------------
+    @property
+    def candidate_reports(self) -> int:
+        return int((self.capabilities.get("evidence") or {}).get("candidate_reports") or 2)
+
+    def evidence_text(self, key: str, /, **kw) -> str:
+        """A text of incorta_capabilities.yaml `evidence.texts`, filled in."""
+        tpl = ((self.capabilities.get("evidence") or {}).get("texts") or {}).get(key)
+        if tpl is None:
+            raise LibraryError(f"incorta_capabilities.yaml evidence has no text {key!r}")
+        return tpl.format(**kw)
+
+    def evidence(self, pid: str) -> dict | None:
+        """The rule's corpus and reconcile counts (verified: reports_hit ... reconciled_differs, written by
+        `tools/corpus.py evidence`), or None when they were never filled in."""
+        v = (self.patterns.get(pid) or {}).get("verified") or {}
+        return {k: v[k] for k in ("reports_hit", "measures_hit", "reconciled_match", "reconciled_differs")}             if "reports_hit" in v else None
+
+    def rule_status(self, pid: str, ev: dict | None = None) -> str:
+        """"candidate" (seen in fewer than 2 corpus reports and never reconciled as a match), "established", "engine"
+        (an engine mechanism such as inherits: never a candidate) or "" (no evidence recorded)."""
+        det = ((self.patterns.get(pid) or {}).get("dax_shape") or {}).get("detector") or {}
+        if det.get("kind") == "engine":           # inherits, blocked, cycle ...: mechanics, not a DAX rule
+            return "engine"
+        ev = ev if ev is not None else self.evidence(pid)
+        if ev is None:
+            return ""
+        return "candidate" if ev["reports_hit"] < self.candidate_reports and not ev["reconciled_match"]             else "established"
+
+    def candidate(self, pid: str) -> bool:
+        return self.rule_status(pid) == "candidate"
+
     # ---- functions --------------------------------------------------------------------------------------
     def group(self, name: str) -> frozenset:
         """The DAX functions of a group (functions.yaml `groups`)."""

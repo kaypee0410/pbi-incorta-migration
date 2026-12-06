@@ -13,8 +13,8 @@ import re
 from dataclasses import dataclass, field, replace
 
 from .dax_parser import DaxSyntaxError, functions_used, parse_dax
-from .ir import (Agg, BlankArith, Bin, Case, Col, CorrAgg, Fn, InList, IsNull, Lit, Lookup, Null, OuterCol, Rank,
-                 Review, SafeDiv, Scalar, Star, TimeShift, Total, Un, aggs_in, and_, cols_in, conjuncts, has_agg, has_outer,
+from .ir import (Agg, BlankArith, Bin, CalendarCount, Case, Col, CorrAgg, Fn, InList, IsNull, Lit, Lookup, Null, OuterCol, Rank,
+                 Hidden, Review, SafeDiv, Scalar, Star, TimeShift, Total, Un, aggs_in, and_, cols_in, conjuncts, has_agg, has_outer,
                  is_boolean, is_constant, override, removal_text, reviews_in, row_cols, top_aggs, transform, walk,
                  window_total_issue, windowable_total)
 from .graph import RelGraph
@@ -42,7 +42,8 @@ TIME_PART = {"DAY": "Day", "MONTH": "Month", "QUARTER": "Quarter", "YEAR": "Year
 TO_DATE = {"DATESYTD": "Year", "DATESQTD": "Quarter", "DATESMTD": "Month",
            "TOTALYTD": "Year", "TOTALQTD": "Quarter", "TOTALMTD": "Month"}
 PREVIOUS = {"PREVIOUSDAY": "Day", "PREVIOUSMONTH": "Month", "PREVIOUSQUARTER": "Quarter", "PREVIOUSYEAR": "Year"}
-SQL_GAP_PREFIXES = ("time intelligence (", "RANKX:", "REMOVEFILTERS / ALL:", "ISINSCOPE:")
+SQL_GAP_PREFIXES = ("time intelligence (", "RANKX:", "REMOVEFILTERS / ALL:", "ISINSCOPE:",
+                    "calendar period count (")
 # automatic date / time levels SELECTEDVALUE reads (T[Date].[Level]): Power BI's hidden date table columns
 DATE_LEVEL_FNS = {"YEAR": ("YEAR",), "MONTHNO": ("MONTH",), "QUARTERNO": ("QUARTER",), "DAY": ("DAY",),
                   "MONTH": ("TIMEFMT", "%B"), "QUARTER": ("QTR",)}
@@ -496,6 +497,10 @@ class Translator:
 
     def func(self, name: str, args: list, ctx: _Ctx):
         a = args
+        if name in ("CALCULATE", "COUNTROWS", "SUMX") and ctx.mode == "measure" and ctx.pred is None and not ctx.calc:
+            cal = self._calendar(("func", name, args), ctx)
+            if cal is not None:
+                return cal
         if name == "SELECTEDVALUE" and a and a[0][0] == "datepart":
             e = self.date_level(a[0], ctx)
             if e is not None:                         # the one value of the level: the row's / the filter's
@@ -895,11 +900,7 @@ class Translator:
             return self.review("CALCULATE evaluated per row (context transition): needs a grouped subquery")
         return self._calculate(a, ctx)
 
-    def _period(self, a, ctx: _Ctx):
-        """A hand-written period filter (analyze/periods.py): period to date, or the whole period n back of the
-        anchor -> TimeShift (Incorta toDate() / ago(), the period MV per insight). None for anything else."""
-        from .periods import calculate_spec
-
+    def _avar(self, ctx: _Ctx):
         def resolve(x, depth=0):
             while isinstance(x, tuple) and x and x[0] == "name" and depth < 10:
                 v = next((e for n, e in reversed(ctx.avars) if n.lower() == str(x[1]).lower()), None)
@@ -907,7 +908,44 @@ class Translator:
                     break
                 x, depth = v, depth + 1
             return x
+        return resolve
 
+    def _calendar(self, node, ctx: _Ctx):
+        """COUNTROWS / SUMX over the date table's rows in the anchor's period, no fact table (analyze/periods.py
+        calendar_spec) -> CalendarCount: a column of the date table's MV, read as max(). None for anything else, or
+        when its row condition does not translate."""
+        from .periods import calendar_label, calendar_spec, date_key
+        resolve = self._avar(ctx)
+        spec = calendar_spec(node, resolve, lambda n: self.column_arg(n, ctx), self.table_arg,
+                             lambda c: date_key(self.idx.model, c))
+        if spec is None:
+            return None
+        before = (len(self.acc.reviews), len(self.acc.notes))
+        rctx = replace(ctx, mode="row", host=spec.table, row_tables=(spec.table,), pred=None, any_table=False)
+        cond = None
+        for c in spec.conds:
+            cond = and_(cond, self.cond(resolve(c), rctx))
+        arg = self.tr(resolve(spec.arg), rctx) if spec.arg is not None else None
+        if any(isinstance(n, (Review, Agg, CorrAgg, Scalar, Total, TimeShift, Lookup, OuterCol))
+               for x in (cond, arg) if x is not None for n in walk(x)):
+            del self.acc.reviews[before[0]:]
+            del self.acc.notes[before[1]:]
+            return None
+        d = Col(*spec.date)
+        key = f"{spec.func}|{spec.part}|{'todate' if spec.todate else 'period'}|{d!r}|{cond!r}|{arg!r}"
+        label = calendar_label(spec, lambda n: (self.idx.column(n[1], n[2]) or (None, None))[1])
+        self.pattern("Calendar period count")
+        if spec.anchor == "SELECTEDVALUE":
+            self.note(f"the period reads SELECTEDVALUE({d.table}[{d.column}]): with several dates selected Power BI has "
+                      f"no anchor (blank); Incorta reads the insight's dates")
+        return CalendarCount(spec.table, key, label, d, spec.part, spec.todate, spec.func,
+                             Hidden(arg) if arg is not None else None, Hidden(cond) if cond is not None else None)
+
+    def _period(self, a, ctx: _Ctx):
+        """A hand-written period filter (analyze/periods.py): period to date, or the whole period n back of the
+        anchor -> TimeShift (Incorta toDate() / ago(), the period MV per insight). None for anything else."""
+        from .periods import calculate_spec
+        resolve = self._avar(ctx)
         spec = calculate_spec(a, resolve, lambda n: self.column_arg(n, ctx), self.table_arg)
         if spec is None:
             return None

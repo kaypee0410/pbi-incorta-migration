@@ -454,6 +454,40 @@ class HomeEngine:
                 return T("running_total", "detail", table=_text(f["table"]), column=f["ineq_cols"][0])
         return ""
 
+    def calendar_specs(self, ast, home: str) -> list:
+        """The calendar period counts of the DAX (analyze/periods.py calendar_spec): COUNTROWS / SUMX over the date
+        table's rows in the anchor's period, in the measure's own filter context (not inside another CALCULATE's
+        expression, an iterator or a FILTER condition: the translator keeps those as they are)."""
+        from .periods import calendar_spec, date_key
+        if isinstance(ast, DaxSyntaxError):
+            return []
+        key = ("calendar", id(ast))
+        if key in self._scope:
+            return self._scope[key][1]
+        variables = _vars(ast)
+        inside = set()
+        for n in ast_walk(ast):
+            if n[0] != "func" or not n[2]:
+                continue
+            if n[1] == "CALCULATE" and len(n[2]) > 1:
+                inside |= {id(x) for x in ast_walk(n[2][0])}
+            elif n[1] in ITER_FNS or n[1] == "FILTER":
+                inside |= {id(x) for a in n[2][1:] for x in ast_walk(a)}
+        out = [s for n in ast_walk(ast) if n[0] == "func" and n[1] in ("CALCULATE", "COUNTROWS", "SUMX")
+               and id(n) not in inside
+               for s in [calendar_spec(n, lambda x: _resolve(x, variables), lambda x: self._col(x, home), self._table,
+                                       lambda c: date_key(self.idx.model, c))] if s]
+        self._scope[key] = (ast, out)
+        return out
+
+    def shape_calendar_period_count(self, ast, ctx) -> str:
+        return "; ".join(dict.fromkeys(
+            T("calendar_period_count", "detail_todate" if s.todate else "detail", part=s.part.lower(), table=s.table,
+              rows=T("calendar_period_count", "rows_sum") if s.func == "SUM" else T("calendar_period_count", "rows"),
+              attrs=T("calendar_period_count", "detail_attrs", conds=" && ".join(_text(c) for c in s.conds))
+              if s.conds else "")
+            for s in self.calendar_specs(ast, ctx["home"])))
+
     def period_specs(self, ast, home: str) -> list:
         """The hand-written period filters of the DAX (analyze/periods.py): period to date (manual_period_to_date)
         and the whole period n back (date_filter_shift), one per CALCULATE that is one."""
@@ -464,7 +498,8 @@ class HomeEngine:
         if key in self._scope:
             return self._scope[key][1]
         variables = _vars(ast)
-        out = [s for n in ast_walk(ast) if n[0] == "func" and n[1] == "CALCULATE"
+        counts = {s.node for s in self.calendar_specs(ast, home)}     # a calendar count is not a period of a measure
+        out = [s for n in ast_walk(ast) if n[0] == "func" and n[1] == "CALCULATE" and id(n) not in counts
                for s in [calculate_spec(n[2], lambda x: _resolve(x, variables), lambda x: self._col(x, home),
                                         self._table)] if s]
         self._scope[key] = (ast, out)
@@ -741,7 +776,8 @@ class HomeEngine:
         if isinstance(ast, DaxSyntaxError):
             return out
         home, covered, variables = ctx["home"], set(), _vars(ast)
-        anchors = {i for sp in self.period_specs(ast, home) for i in sp.anchors}    # a period filter's anchor
+        anchors = {i for sp in self.period_specs(ast, home) + self.calendar_specs(ast, home)
+                   for i in sp.anchors}                                              # a period filter's anchor
         for n in ast_walk(ast):
             if n[0] != "func" or id(n) in anchors:
                 if isinstance(n, tuple) and n and id(n) in anchors:
@@ -864,6 +900,7 @@ class HomeEngine:
     SHAPES = {"distinct_count": shape_distinct_count, "scope_flag": shape_scope_flag, "per_entity": shape_per_entity,
               "running_total": shape_running_total, "snapshot": shape_snapshot,
               "manual_period_to_date": shape_manual_period_to_date, "date_filter_shift": shape_date_filter_shift,
+              "calendar_period_count": shape_calendar_period_count,
               "related_far": shape_related_far,
               "relationship_unmapped": shape_relationship_unmapped,
               "parameter_table": shape_parameter_table, "unclassified": shape_unclassified,
@@ -912,6 +949,17 @@ class HomeEngine:
                 if all(id(f["table"]) in used for f in self._filters(ast) if f["removal"] and f["ineq_cols"]):
                     out = [m for m in out if m.rule.id != "running_total"]
                     ids.discard("running_total")
+            cal = self.calendar_specs(ast, home_table)
+            if cal:                         # the calendar count's ALL(date) / DATESxTD is its period, nothing else
+                used = {i for s in cal for i in s.consumed}
+                if "running_total" in ids and all(id(f["table"]) in used for f in self._filters(ast)
+                                                  if f["removal"] and f["ineq_cols"]):
+                    out = [m for m in out if m.rule.id != "running_total"]
+                    ids.discard("running_total")
+                tds = [x for x in ast_walk(ast) if x[0] == "func" and x[1] in TODATE_FNS]
+                if tds and all(id(x) in used for x in tds):
+                    out = [m for m in out if m.rule.id != "period_to_date"]
+                    ids.discard("period_to_date")
             if "running_total" in ids:      # the FILTER(ALL(d)) of a running total is not a level-based total
                 out = [m for m in out if m.rule.id != "filter_removal" or m.removal and m.removal["function"] not in
                        ("ALL", "ALLSELECTED", "REMOVEFILTERS")]
@@ -1021,6 +1069,7 @@ class HomeEngine:
             return []
         ranked = self._ranked_tables(ast)
         ranked |= {s.removal for s in self.period_specs(ast, home_table)}    # a period filter's ALL(date): no removal
+        ranked |= {i for s in self.calendar_specs(ast, home_table) for i in s.consumed}
         return [self._removal(n, home_table) for n in ast_walk(ast)
                 if n[0] == "func" and n[1] in REMOVAL_FNS and id(n) not in ranked]
 

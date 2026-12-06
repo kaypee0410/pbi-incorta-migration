@@ -27,4 +27,52 @@ patterns:
       dimension_only: "dimension-only insight: set the base table so Incorta does not count fact rows"
     known_differences: []
     sources: [incorta-base-table, project-spec]
-    verified: {tests: [tests/test_multi_fact.py, tests/test_incorta.py]}
+    verified: {tests: [tests/test_multi_fact.py, tests/test_incorta.py], reports_hit: 0, measures_hit: 0, reconciled_match: 0, reconciled_differs: 0}
+
+  - id: calendar_period_count
+    order: 25
+    title: "Calendar period count"
+    dax_shape:
+      description: "COUNTROWS / SUMX over the date table's rows in the anchor's period, no fact table: CALCULATE(COUNTROWS(D) | SUMX(D, x) | SUM(D[c]), FILTER(ALL(D), YEAR(d) = YEAR(A) [&& QUARTER / MONTH(d) = ... (A)] [&& d <= A] [&& attributes of D])), the same with REMOVEFILTERS / ALL(D) plus conditions, CALCULATE(..., DATESYTD / DATESQTD / DATESMTD(d), attributes) where d is the date key, COUNTROWS(FILTER(ALL(D), ...)), SUMX(FILTER(ALL(D), ...), x). A = MAX(d) or SELECTEDVALUE(d); attributes: conditions on D's own columns (a workday flag)."
+      detector: {kind: shape, name: calendar_period_count}
+      applies_to: [measure]
+    context:
+      - "a property of the anchor's period (days, workdays in the month / quarter / year, or through the anchor date): no fact rows, so not a filter removal, not ignore_filter, not a running total, not toDate()"
+      - "only in the measure's own filter context: inside another CALCULATE's expression, an iterator or a FILTER condition the DAX stays as it is"
+    home: insight_formula
+    reason: "a count of date-table rows in the anchor's period: a column of the date table, read with max()"
+    needs_check: false
+    implementations:
+      - layer: mv
+        incorta: "a column of the date table's MV, one value per date row: SUM(CASE WHEN <attributes> THEN 1 END) OVER (PARTITION BY the period) (through the anchor date: ORDER BY the date); a date table with no MV gets <date>_CALENDAR_MV"
+        sql_template: calendar_column
+        result_set: null
+      - layer: insight
+        incorta: "max(<date table>.<column>): exact where the insight groups by a date level inside the period (day, or month for a month / quarter / year count), or the dashboard selects one period (a single-select presentation variable on a date column at that level or finer)"
+        sql_template: null
+        result_set: null
+    checks:
+      one_period: "{measures} read {columns} with max(): exact when the dashboard selects one {part} (or the insight groups by {part} or finer); several {part}s give the largest {part}'s value, Power BI the last date's {part}"
+      one_period_impact: "with several {part}s (or none) selected, max() of the column is the largest {part}'s value, not the last date's"
+      one_period_action: "keep the dashboard's date filter on one {part} (a single-select presentation variable on a date or {part} column), or group the insight by {part} or finer"
+      one_period_cause: "calendar period count read with max(): exact when the dashboard selects one {part}"
+    texts:
+      detail: "{rows} in the {part} of the last date ({table}){attrs}"
+      detail_todate: "{rows} from the start of the {part} through the last date ({table}){attrs}"
+      detail_attrs: " where {conds}"
+      rows: "date-table rows"
+      rows_sum: "a sum over date-table rows"
+      mv: "{table}_CALENDAR_MV"
+      mv_kind: "Calendar columns MV"
+      mv_grain: "one row per {table} row"
+      mv_reason: "calendar period counts of {measures}: one column per count, per date row"
+      mv_rule: "calendar_period_count (window over the period)"
+      mv_note: "{table} has no MV of its own: insights and joins read {mv}, which adds the calendar columns"
+      column_note: "{column}: {what} ({measures})"
+      check_ok: "calendar columns on the rows saved in the .pbix: equal to the DAX count per period ({columns})"
+      check_bad: "calendar columns on the rows saved in the .pbix: {bad} date rows differ from the DAX count per period ({columns})"
+      formula_note: "reads {columns} of {table} (calendar period counts, computed per date row in {mv})"
+    known_differences:
+      - "With several periods selected (or none), max() of the column gives the largest period's value; Power BI the period of the last date (Medium check, skipped when the date filter is a single-select presentation variable at the period's level or finer)."
+    sources: [project-spec]
+    verified: {tests: [tests/test_calendar_counts.py], reports_hit: 1, measures_hit: 11, reconciled_match: 0, reconciled_differs: 0}

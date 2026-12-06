@@ -159,6 +159,29 @@ class TimeShift:
 
 
 @dataclass(frozen=True)
+class Hidden:
+    """A value carried by an IR node that the tree walks do not enter (a calendar count's own row expressions)."""
+    node: object
+
+
+@dataclass(frozen=True)
+class CalendarCount:
+    """COUNTROWS / SUMX over the date table's rows in the anchor's period, with no fact table (library
+    calendar_period_count): a property of the period, computed once per date row as a column of the date table's MV
+    (`label`: Days_IsWorkday_In_Month, Days_MTD ...) and read as max(<date table>.<column>). `cond` / `arg` (Hidden):
+    the attribute condition and the summed expression on the date table's row (None: every row / COUNTROWS)."""
+    table: str                   # the date table
+    key: str                     # what the column computes, one per distinct shape (the plan names it `label`)
+    label: str
+    date: Col
+    part: str                    # Year | Quarter | Month
+    todate: bool                 # through the anchor date, else the whole period
+    func: str                    # COUNT | SUM
+    arg: object = None           # Hidden(row expression) for SUM
+    cond: object = None          # Hidden(row predicate) or None
+
+
+@dataclass(frozen=True)
 class Rank:
     """RANKX over the members of `over` (the visual's other columns stay as partitions)."""
     expr: object
@@ -230,7 +253,7 @@ def is_constant(n) -> bool:
 
 
 IR_TYPES = (Col, Lit, Null, Star, Agg, Bin, Un, Case, Fn, SafeDiv, BlankArith, IsNull, InList, Scalar, Review,
-            OuterCol, CorrAgg, Lookup, TimeShift, Rank, Total)
+            OuterCol, CorrAgg, Lookup, TimeShift, Rank, Total, CalendarCount)
 BOOL_OPS = {"=", "<>", "<", ">", "<=", ">=", "AND", "OR"}
 
 
@@ -343,6 +366,9 @@ def sql_gaps(node) -> list[str]:
             why = f"time intelligence ({what}): needs a date-offset join to the date table"
         elif isinstance(n, Rank):
             why = "RANKX: needs a window function over the rows of the visual"
+        elif isinstance(n, CalendarCount):
+            why = (f"calendar period count ({n.label}): needs a grouped subquery on {n.table} for the period of the "
+                   f"last date")
         elif isinstance(n, Fn) and n.name == "ISINSCOPE":
             why = "ISINSCOPE: true on the rows of a visual grouped by the column, false elsewhere (known per visual)"
         elif isinstance(n, Total) and not n.independent:

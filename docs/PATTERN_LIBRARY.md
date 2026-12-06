@@ -88,6 +88,17 @@ library/
   - estimated rows (saved fact rows x (1 + average copies: YTD 5.5, QTD 1, MTD 0, + 1 per ago offset)) over
     PERIOD_MV_MAX_ROWS (default 50,000,000): those insights are result sets (Medium check). `check_pm` verifies in
     DuckDB that sum(<col>_YTD ...) per month = the running sum from the period start.
+- **Calendar period counts** (`calendar_period_count`, `analyze/periods.py` calendar_spec): COUNTROWS / SUMX / SUM over
+  the date table's rows in the anchor's period with no fact table (FILTER(ALL(D), YEAR / QUARTER / MONTH(d) = of A
+  [&& d <= A] [&& attributes of D]), REMOVEFILTERS / ALL(D) plus conditions, DATESxTD(d) on the date key, or
+  COUNTROWS / SUMX(FILTER(ALL(D), ...))) is a property of the period: IR `CalendarCount`, one column of the date
+  table's MV (`IncortaPlanner._calendar_columns`: SUM(CASE WHEN <attributes> THEN 1 END) OVER (PARTITION BY the
+  period [ORDER BY the date]); a date table with no MV gets `<date>_CALENDAR_MV`), read as max(<date>.<column>). Home
+  insight_formula; its ALL(D) / DATESxTD is consumed (not ignore_filter, filter_removal, running_total or
+  period_to_date), so a measure that only inherited a result set from such a count gets its own home back. Exact where
+  the insight groups by a date level inside the period; otherwise a Medium check "exact when the dashboard selects one
+  <part>" (`_calendar_route`), skipped where a single-select presentation variable at that level or finer guarantees
+  it. `check_calendar` compares each column with the DAX count per period in DuckDB on the saved rows.
 - **Calculated tables** are no reason for a home: `calc_table_mv` is a schema prerequisite of the tab (the table's
   MV first; exact, since Power BI computes it at refresh and no slicer changes its rows).
 
@@ -111,8 +122,11 @@ an experiment); the default is `library/` in the repository.
 2. **Write the entry.** Required: `id` (snake_case, unique in the library), `title`, `dax_shape` (`description`,
    `detector`, `applies_to`), `context` (when it applies, in words), `implementations` (one per layer: `layer`,
    `incorta`, `sql_template`, `result_set`), `known_differences`, `sources` (keys of `incorta_capabilities.yaml`
-   `sources`), `verified` (`tests` that cover it). A rule-table row also needs `order`, `home`, `reason`,
-   `needs_check`.
+   `sources`), `verified` (`tests` that cover it; the evidence counts `reports_hit`, `measures_hit`,
+   `reconciled_match`, `reconciled_differs` are written by `python tools/corpus.py evidence` from the golden plans
+   and the saved reconcile truth, never by hand). A rule-table row also needs `order`, `home`, `reason`,
+   `needs_check`. A rule with reports_hit < 2 and no reconciled match is a candidate: the build plan marks the insights
+   that use one ("Rule evidence" in Incorta Insights).
 3. **Functions.** A new DAX function goes into `functions.yaml` with its `groups`. Quote names YAML would read as
    something else (`"TRUE"`, `"FALSE"`, `"NULL"`, `"ON"`, `"NO"`); the loader refuses an unquoted one.
 4. **Detector.** Only for a new `shape`: add `shape_<name>` to `HomeEngine` and to `HomeEngine.SHAPES`.

@@ -251,3 +251,237 @@ def calculate_spec(args: list, resolve, col_of, table_of) -> PeriodSpec | None:
     if spec and covers(removal_target(rem[0]), spec.date):
         return PeriodSpec(**{**spec.__dict__, "removal": id(rem[0])})
     return None
+
+
+# ------------------------------------------------------------------------------------------ calendar period counts
+TO_DATE_FNS = {"DATESYTD": "Year", "DATESQTD": "Quarter", "DATESMTD": "Month"}
+PART_SUFFIX = {"Year": "YTD", "Quarter": "QTD", "Month": "MTD"}
+# what a calendar attribute condition / summed expression may use: date-table columns, constants and these functions
+ATTRIBUTE_FNS = {"TRUE", "FALSE", "NOT", "AND", "OR", "ISBLANK", "BLANK", "YEAR", "QUARTER", "MONTH", "DAY", "WEEKDAY"}
+_ATTRIBUTE_OPS = {"=", "==", "<>", "<", ">", "<=", ">=", "&&", "||", "+", "-", "*", "/"}
+
+
+@dataclass(frozen=True, eq=False)
+class CalendarSpec:
+    """COUNTROWS / SUMX over the date table's rows in the anchor's period (library calendar_period_count): no fact
+    table involved, so the value is a property of the anchor's period (days, workdays in the month / quarter / year;
+    todate: through the anchor date)."""
+    table: str                    # the date table the rows are counted in
+    date: tuple                   # (table, column) the period is taken from
+    part: str                     # Year | Quarter | Month
+    todate: bool                  # through the anchor date (DATESMTD, d <= A) instead of the whole period
+    func: str                     # COUNT (COUNTROWS) | SUM (SUMX / SUM of a date-table column)
+    arg: object = None            # SUM: the summed expression (AST)
+    conds: tuple = ()             # the calendar attribute conditions (AST), on date-table columns and constants
+    anchor: str = "MAX"           # MAX | SELECTEDVALUE
+    consumed: tuple = ()          # id() of the ALL / REMOVEFILTERS / DATESxTD nodes the shape is (not a filter removal)
+    anchors: tuple = ()           # id() of the SELECTEDVALUE nodes it reads as the anchor (not a selector read)
+    node: int = 0                 # id() of the matched CALCULATE / COUNTROWS / SUMX node
+
+    @property
+    def rule(self) -> str:
+        return "calendar_period_count"
+
+
+def attribute_only(x, table: str, resolve, col_of) -> bool:
+    """An expression of the date table's own row: its columns, constants, comparisons, arithmetic and the
+    ATTRIBUTE_FNS (no anchor, no measure, no other table)."""
+    x = resolve(x)
+    if not isinstance(x, tuple) or not x:
+        return False
+    k = x[0]
+    if k in ("num", "str", "bool"):
+        return True
+    if k == "col":
+        c = col_of(x)
+        return bool(c) and c[0] == table
+    if k == "not" or k == "neg":
+        return attribute_only(x[1], table, resolve, col_of)
+    if k == "bin":
+        return str(x[1]) in _ATTRIBUTE_OPS and attribute_only(x[2], table, resolve, col_of) \
+            and attribute_only(x[3], table, resolve, col_of)
+    if k == "in":
+        vals = x[2][1] if isinstance(x[2], tuple) and x[2] and x[2][0] == "tablector" else None
+        return vals is not None and attribute_only(x[1], table, resolve, col_of) and \
+            all(isinstance(v, tuple) and v and v[0] in ("num", "str", "bool") for v in vals)
+    if k == "func":
+        return x[1] in ATTRIBUTE_FNS and all(attribute_only(a, table, resolve, col_of) for a in x[2])
+    return False
+
+
+def _whole_periods(conds: list, resolve, col_of):
+    """YEAR(d) = YEAR(A) [&& QUARTER(d) = QUARTER(A) | && MONTH(d) = MONTH(A)], nothing else: (date, part, reader),
+    else None. YEAR must be there (MONTH(d) = MONTH(A) alone is that month of every year)."""
+    rd = _Reader(resolve, col_of)
+    parts = set()
+    for c in conds:
+        s = _sides(resolve(c) if isinstance(c, tuple) and c and c[0] == "name" else c, rd)
+        if s is None or s[0] != "=" or s[1] == "date":
+            return None
+        p = rd.part_of(resolve(s[2]), of_date=False)
+        if not p or p[0] != s[1] or p[1] != 0:
+            return None
+        parts.add(s[1])
+    if "Year" not in parts or rd.date is None:
+        return None
+    part = "Month" if "Month" in parts else "Quarter" if "Quarter" in parts else "Year"
+    return rd.date, part, rd
+
+
+def calendar_spec(node, resolve, col_of, table_of, date_key=lambda c: False) -> CalendarSpec | None:
+    """A CALCULATE / COUNTROWS / SUMX node -> the CalendarSpec it is, or None.
+
+      CALCULATE(COUNTROWS(D) | SUMX(D, x) | SUM(D[c]), FILTER(ALL(D), <period> [&& attributes]) [, attributes])
+      CALCULATE(..., REMOVEFILTERS / ALL(D), <period>, [attributes])
+      CALCULATE(..., DATESYTD / DATESQTD / DATESMTD(d), [attributes])    d: a date key (filtering it clears D)
+      COUNTROWS(FILTER(ALL(D), <period> [&& attributes])), SUMX(FILTER(ALL(D), ...), x)
+    <period>: YEAR(d) = YEAR(A) [&& QUARTER / MONTH(d) = ... (A)] (the whole period), plus d <= A (through the anchor
+    date). ALL(d) instead of ALL(D) only where d is a date key. Attributes: conditions on D's own columns (a workday
+    flag). `date_key((table, column))`: the column is the date table's key (marked, or the one side of a
+    relationship), so a filter on it clears the whole table."""
+    node = resolve(node)
+    if not (isinstance(node, tuple) and node and node[0] == "func"):
+        return None
+    name, args = node[1], node[2]
+
+    def removal_of(f):
+        """ALL / REMOVEFILTERS(D or d) -> ("table", D) / ("col", (D, d)), else None."""
+        f = resolve(f)
+        if not (isinstance(f, tuple) and f and f[0] == "func" and f[1] in _REMOVAL and len(f[2]) == 1):
+            return None
+        t = table_of(f[2][0])
+        if t:
+            return ("table", t)
+        c = col_of(f[2][0]) if f[2][0][0] == "col" else None
+        return ("col", c) if c else None
+
+    def inner(x):
+        """COUNTROWS(D) / SUMX(D, x) / SUM(D[c]) -> (D, func, arg), else None."""
+        x = resolve(x)
+        if not (isinstance(x, tuple) and x and x[0] == "func"):
+            return None
+        if x[1] == "COUNTROWS" and len(x[2]) == 1 and table_of(x[2][0]):
+            return table_of(x[2][0]), "COUNT", None
+        if x[1] == "SUMX" and len(x[2]) == 2 and table_of(x[2][0]):
+            return table_of(x[2][0]), "SUM", x[2][1]
+        if x[1] == "SUM" and len(x[2]) == 1 and x[2][0][0] == "col" and col_of(x[2][0]):
+            return col_of(x[2][0])[0], "SUM", x[2][0]
+        return None
+
+    def build(table, func, arg, conds, consumed, todate_part=None):
+        attrs, period = [], []
+        for c in conds:
+            (attrs if attribute_only(c, table, resolve, col_of) else period).append(c)
+        if arg is not None and not attribute_only(arg, table, resolve, col_of):
+            return None
+        if todate_part:                                   # DATESxTD(d): the period is the function's
+            if period:
+                return None
+            return todate_part, True, "MAX", ()
+        whole = _whole_periods(period, resolve, col_of) if period else None
+        if whole:
+            date, part, rd = whole
+            return (date, part), False, rd.anchor, tuple(rd.anchor_ids)
+        spec = period_filter(period, resolve, col_of) if period else None
+        if spec and spec.kind == "todate" and not spec.n and not spec.move:
+            if spec.whole and spec.part == "Month":       # d <= EOMONTH(A, 0) && same month: the whole month
+                return (spec.date, "Month"), False, spec.anchor, spec.anchors
+            if not spec.whole:
+                return (spec.date, spec.part), True, spec.anchor, spec.anchors
+        return None
+
+    def make(table, func, arg, conds, consumed, removal=None, todate_part=None):
+        got = build(table, func, arg, conds, consumed, todate_part)
+        if got is None:
+            return None
+        (date, part), todate, anchor, anchors = got
+        if date[0] != table:
+            return None
+        if removal is not None and removal != ("table", table) and not (removal == ("col", date) and date_key(date)):
+            return None
+        attrs = tuple(c for c in conds if attribute_only(c, table, resolve, col_of))
+        return CalendarSpec(table, date, part, todate, func, arg, attrs, anchor, tuple(consumed), tuple(anchors),
+                            id(node))
+
+    if name == "CALCULATE" and len(args) >= 2:
+        got = inner(args[0])
+        if not got:
+            return None
+        table, func, arg = got
+        filters = [resolve(f) for f in args[1:]]
+        conds, consumed, removal, todate_part = [], [], None, None
+        for f in filters:
+            if f[0] == "func" and f[1] == "FILTER" and len(f[2]) == 2 and removal_of(f[2][0]):
+                if removal is not None:
+                    return None
+                removal = removal_of(f[2][0])
+                consumed.append(id(resolve(f[2][0])))
+                conds += conjuncts(resolve(f[2][1]))
+            elif removal_of(f):
+                if removal is not None:
+                    return None
+                removal = removal_of(f)
+                consumed.append(id(f))
+            elif f[0] == "func" and f[1] in TO_DATE_FNS and len(f[2]) == 1 and f[2][0][0] == "col":
+                d = col_of(f[2][0])
+                if todate_part or not d or not date_key(d):
+                    return None
+                todate_part = (d, TO_DATE_FNS[f[1]])
+                consumed.append(id(f))
+            else:
+                conds += conjuncts(f)
+        if todate_part:
+            if removal is not None:
+                return None
+            return make(table, func, arg, conds, consumed, todate_part=todate_part)
+        if removal is None:
+            return None
+        return make(table, func, arg, conds, consumed, removal=removal)
+    if name in ("COUNTROWS", "SUMX") and args:
+        f = resolve(args[0])
+        if not (f[0] == "func" and f[1] == "FILTER" and len(f[2]) == 2):
+            return None
+        rem = removal_of(f[2][0])
+        if not rem or rem[0] != "table":
+            return None
+        if name == "SUMX" and len(args) != 2 or name == "COUNTROWS" and len(args) != 1:
+            return None
+        return make(rem[1], "COUNT" if name == "COUNTROWS" else "SUM", args[1] if name == "SUMX" else None,
+                    conjuncts(resolve(f[2][1])), [id(resolve(f[2][0]))], removal=rem)
+    return None
+
+
+def calendar_label(spec: CalendarSpec, column_name) -> str:
+    """The column's readable name: Days[_<attribute columns>] or Sum_<column>[_<attribute columns>], then _In_Month /
+    _In_Quarter / _In_Year or _MTD / _QTD / _YTD. `column_name(ast)`: the column an AST column node names."""
+    from .dax_parser import walk
+    cols = []
+    for c in spec.conds:
+        for n in walk(c):
+            if n[0] == "col":
+                x = column_name(n)
+                if x and x not in cols and x != spec.date[1]:
+                    cols.append(x)
+    head = "Days"
+    if spec.func == "SUM":
+        summed = [column_name(n) for n in walk(spec.arg) if n[0] == "col"]
+        head = "Sum_" + "_".join(dict.fromkeys(x for x in summed if x)) if any(summed) else "Sum"
+    tail = PART_SUFFIX[spec.part] if spec.todate else f"In_{spec.part}"
+    return "_".join([head] + cols + [tail])
+
+
+def date_key(model: dict, col: tuple) -> bool:
+    """The date column is its table's key (marked as date table) or the one side of an active relationship: a filter
+    on it clears the whole date table in Power BI (time intelligence, CALCULATE filters)."""
+    t, c = col
+    for x in model.get("columns", []):
+        if x.get("table") == t and x.get("column") == c and x.get("is_key"):
+            return True
+    for r in model.get("relationships", []):
+        if r.get("auto_date") or not r.get("active", True):
+            continue
+        if (r.get("to_table"), r.get("to_column")) == (t, c) and r.get("to_cardinality", "one") == "one":
+            return True
+        if (r.get("from_table"), r.get("from_column")) == (t, c) and r.get("from_cardinality") == "one":
+            return True
+    return False

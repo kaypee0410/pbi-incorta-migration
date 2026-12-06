@@ -20,7 +20,7 @@ patterns:
     known_differences:
       - "lookup() needs the key of the looked-up table to be unique (Manual Check otherwise)."
     sources: [incorta-misc]
-    verified: {tests: [tests/test_incorta_homes.py]}
+    verified: {tests: [tests/test_incorta_homes.py], reports_hit: 0, measures_hit: 0, reconciled_match: 0, reconciled_differs: 0}
 
   - id: related_far
     order: 150
@@ -42,7 +42,7 @@ patterns:
       detail: "RELATED({table}[{column}]) from {bases}: no direct join"
     known_differences: []
     sources: [incorta-misc]
-    verified: {tests: [tests/test_incorta_homes.py]}
+    verified: {tests: [tests/test_incorta_homes.py], reports_hit: 0, measures_hit: 0, reconciled_match: 0, reconciled_differs: 0}
 
   - id: path
     order: 160
@@ -62,4 +62,4 @@ patterns:
         result_set: null
     known_differences: []
     sources: [incorta-misc]
-    verified: {tests: [tests/test_incorta_homes.py]}
+    verified: {tests: [tests/test_incorta_homes.py], reports_hit: 0, measures_hit: 0, reconciled_match: 0, reconciled_differs: 0}
