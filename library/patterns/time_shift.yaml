@@ -1,0 +1,189 @@
+family: time_shift
+description: "Time intelligence: ago() for a value a period back, toDate() for period-to-date; moving windows and other date logic need a check."
+patterns:
+  - id: time_shift
+    order: 100
+    title: "A value a period back"
+    dax_shape:
+      description: "DATEADD / SAMEPERIODLASTYEAR / PARALLELPERIOD / PREVIOUSMONTH / QUARTER / YEAR"
+      detector: {kind: functions, groups: [time_shift]}
+      applies_to: [measure]
+    context: ["an insight with no date grouping reads the prior-period MV instead (prior_period_mv)"]
+    home: time_series
+    reason: "a value a period back"
+    needs_check: false
+    implementations:
+      - layer: insight
+        incorta: "ago(date, n, datePart)"
+        sql_template: null
+        result_set: null
+    checks:
+      fiscal: "{function} has a year-end argument (fiscal year)"
+      calendar: "{function} uses calendar table {table}: check its join to the fact and any fiscal periods"
+      no_date_grouping: "{manual} {measures} use ago(): Incorta compares with the previous period of the date grouping. With no date column in the insight, add Date.Date (Date Part = Month) as a grouping or filter the tab to one month"
+      kpi_object: "Insights {insights}"
+      kpi_issue: "time-series measures in an insight without a date grouping that the prior-period MV does not cover (toDate: YTD / QTD, an offset with no date join on the fact, or a count inside the shift)"
+      kpi_impact: "the period-to-date or previous-period value is computed for the wrong period or is empty"
+      kpi_action: "add Date.Date with Date Part = Month as a grouping, or show one month only{covered}"
+      kpi_covered: " ({mvs} covers the other ago() measures)"
+      kpi_risk: "Medium"
+    texts:
+      note: "time series: add it to the Measure tray of an insight grouped by Date.Date (Date Part = Month)"
+    known_differences:
+      - "Fiscal years and custom calendars are not in the Incorta docs for ago() / toDate(): check."
+    sources: [incorta-analytic]
+    verified: {tests: [tests/test_prior_period.py, tests/test_incorta_homes.py], reports_hit: 3, measures_hit: 26, reconciled_match: 4, reconciled_accepted: 0, reconciled_unexplained: 1, reconciled_not_run: 354}
+
+  - id: date_filter_shift
+    order: 105
+    title: "A whole period back, written as a date filter"
+    dax_shape:
+      description: "CALCULATE(<m>, REMOVEFILTERS / ALL(<date table or d>), <filter>) or FILTER(ALL(<date>), <filter>) where the filter selects the whole period n back of the anchor (MAX(d) / SELECTEDVALUE(d)): YEAR(d) = YEAR(A) - n; d >= DATE(YEAR(A), MONTH(A) - n, 1) && d <= EOMONTH(A, -n); d > EOMONTH(A, -n-1) && d <= EOMONTH(A, -n)"
+      detector: {kind: shape, name: date_filter_shift}
+      applies_to: [measure]
+    context:
+      - "the REMOVEFILTERS / ALL of the date is part of the shift: not a level-based total, not ignore_filter"
+      - "per insight: ago(n, part) where the insight groups by date at that part; no date grouping: the prior-period MV (exact when the dashboard selects one part); another date grain: a High check (Power BI shows the whole period on every row)"
+    home: time_series
+    reason: "a whole period back, written as a date filter: ago()"
+    needs_check: false
+    implementations:
+      - layer: insight
+        incorta: "ago(date, n, datePart) in an insight grouped by date at that part"
+        sql_template: null
+        result_set: null
+      - layer: mv
+        incorta: "<fact>_PM_MV (prior-period copies) in an insight with no date grouping"
+        sql_template: prior_period_block
+        result_set: null
+    checks:
+      grain: "{manual} {measures}: the date filter selects the whole {part} {n} back; this insight groups by {grain}, where Power BI shows that whole {part} on every row and ago() moves each row by {n} {part}(s): group the insight by {part} or rebuild the measure"
+      one_period: "{measures} read {mv}: exact when the dashboard selects one {part} (Power BI's anchor is the last date of the selection)"
+      one_period_impact: "with several {part}s (or none) selected, the copies add up each {part}'s previous {part}"
+      one_period_action: "keep the dashboard's date filter on one {part} (a single-select presentation variable on a {part} column), or group the insight by {part}"
+      one_period_cause: "a whole {part} back from prior-period copies: exact when the dashboard selects one {part}"
+      grain_impact: "each row shows the moved row, not the whole {part} Power BI repeats"
+      grain_cause: "a whole {part} back in an insight grouped by {grain}"
+      grain_action: "group the insight by {part}, or rebuild the measure"
+    texts:
+      detail: "the whole {part} {n} back of {table}[{column}], written as a date filter"
+    known_differences:
+      - "Another date grain than the period: Power BI repeats the whole period's value on each row; ago() shifts each row (High check)."
+    sources: [incorta-analytic]
+    verified: {tests: [tests/test_periods.py], reports_hit: 1, measures_hit: 4, reconciled_match: 0, reconciled_accepted: 0, reconciled_unexplained: 0, reconciled_not_run: 85}
+
+  - id: manual_period_to_date
+    order: 115
+    title: "Period to date written by hand"
+    dax_shape:
+      description: "CALCULATE(<m>, FILTER(ALL(<date table or d>), d <= U && YEAR(d) = YEAR(A) [&& QUARTER / MONTH(d) = ... (A)])), U = A, EOMONTH(A, 0) or EOMONTH(A, -1) (through the previous month-end), A = MAX(d) / SELECTEDVALUE(d), optionally EDATE(A, -12) (the previous year's). No period condition: a cumulative total (running_total)."
+      detector: {kind: shape, name: manual_period_to_date}
+      applies_to: [measure]
+    context:
+      - "the FILTER(ALL(date)) is the period: not a running total, not a level-based total, not ignore_filter"
+      - "per insight: toDate() where the insight groups by date at month or finer; otherwise the period MV (period copies of the fact rows), or a result set when it would pass PERIOD_MV_MAX_ROWS"
+    home: time_series
+    reason: "a period to date written by hand: toDate()"
+    needs_check: false
+    implementations:
+      - layer: insight
+        incorta: "toDate(date, datePart) in an insight grouped by date at month or finer (through the previous month-end: toDate() less the month)"
+        sql_template: null
+        result_set: null
+      - layer: mv
+        incorta: "<fact>_PM_MV with period copies (<col>_YTD ...) in an insight with no date grouping"
+        sql_template: period_copy_block
+        result_set: null
+      - layer: result_set
+        incorta: "insight over a result set (the measure per month, a running sum from the period start) when the period MV would pass PERIOD_MV_MAX_ROWS"
+        sql_template: null
+        result_set: "group by the month of the date; the measure per month; the insight sums the months from the period start"
+    checks:
+      one_month: "{measures} read {mv} (period-to-date copies): exact when the dashboard selects one month; a quarter, a year or several months add up each month's period to date"
+      coarse: "{measures}: toDate() in an insight grouped by {grain}: Power BI gives the period to date at the last date of each {grain}; check a {grain} row against Power BI"
+      fine: "{manual} {measures}: the DAX ends the period at the end of the month (EOMONTH); this insight groups by {grain}, where Power BI repeats the month's value on each row and toDate() accumulates by {grain}: group the insight by month"
+      one_month_impact: "with several months (or none) selected, the copies add up each month's period to date"
+      one_month_action: "keep the dashboard's date filter on one month (a single-select presentation variable on a month column), or group the insight by month"
+      one_month_cause: "period to date from period copies: exact when the dashboard selects one month"
+      coarse_impact: "a {grain} row may differ from Power BI when the dashboard filters the date"
+      coarse_action: "compare a {grain} row with Power BI, with and without a date filter"
+      coarse_cause: "period to date in an insight grouped by {grain}"
+      fine_impact: "each {grain} row differs from the month's value Power BI repeats"
+      fine_cause: "period to the month-end in an insight grouped by {grain}"
+      fine_action: "group the insight by month, or rebuild the measure"
+      too_big_cause: "period MV over PERIOD_MV_MAX_ROWS: a result set instead"
+      too_big_issue: "period to date over {fact}: the period MV would hold about {rows} rows (more than PERIOD_MV_MAX_ROWS = {max})"
+      too_big_impact: "{insights} cannot read a period MV"
+      too_big_action: "build each as an insight over a result set: the measure per month of {date}, then the insight sums the months from the period start; or raise PERIOD_MV_MAX_ROWS"
+    texts:
+      detail: "{part}-to-date of {table}[{column}] written by hand{lag}{move}"
+      detail_lag: " through the previous month-end"
+      detail_move: " ({months} months back)"
+      lag_note: "through the previous month-end: toDate() less the month itself at month grain; in the first month of the period Power BI shows blank, Incorta 0 (blank shown as 0)"
+      result_set: "group by the month of {date}; the measure per month; the insight sums the months from the period start ({measures})"
+    known_differences:
+      - "Through the previous month-end, first month of the period: blank in Power BI, 0 in Incorta (blank shown as 0)."
+      - "The period MV adds up each month's period to date when the dashboard selects more than one month (Medium check, skipped when the date filter is a single-select presentation variable on a month column)."
+    sources: [incorta-analytic, project-spec]
+    verified: {tests: [tests/test_periods.py], reports_hit: 1, measures_hit: 11, reconciled_match: 0, reconciled_accepted: 0, reconciled_unexplained: 0, reconciled_not_run: 195}
+
+  - id: period_to_date
+    order: 110
+    title: "Period to date"
+    dax_shape:
+      description: "TOTALYTD / TOTALQTD / TOTALMTD / DATESYTD / DATESQTD / DATESMTD"
+      detector: {kind: functions, groups: [to_date]}
+      applies_to: [measure]
+    context: []
+    home: time_series
+    reason: "a period-to-date value"
+    needs_check: false
+    implementations:
+      - layer: insight
+        incorta: "toDate(date, datePart)"
+        sql_template: null
+        result_set: null
+    known_differences:
+      - "A fiscal year end (TOTALYTD(..., \"6/30\")) has no toDate() argument: check."
+    sources: [incorta-analytic]
+    verified: {tests: [tests/test_incorta_homes.py], reports_hit: 2, measures_hit: 50, reconciled_match: 0, reconciled_accepted: 0, reconciled_unexplained: 0, reconciled_not_run: 359}
+
+  - id: moving_window
+    order: 120
+    title: "Moving window"
+    dax_shape:
+      description: "DATESINPERIOD / DATESBETWEEN (moving windows)"
+      detector: {kind: functions, groups: [window]}
+      applies_to: [measure]
+    context: []
+    home: time_series
+    reason: "a moving window has no direct Incorta function: check it can be written with ago()/toDate()"
+    needs_check: true
+    implementations:
+      - layer: insight
+        incorta: "ago() / toDate()"
+        sql_template: null
+        result_set: null
+    known_differences: []
+    sources: [incorta-analytic]
+    verified: {tests: [tests/test_incorta_homes.py], reports_hit: 0, measures_hit: 0, reconciled_match: 0, reconciled_accepted: 0, reconciled_unexplained: 0, reconciled_not_run: 0}
+
+  - id: other_time
+    order: 130
+    title: "Other date logic"
+    dax_shape:
+      description: "STARTOF* / ENDOF* / FIRSTDATE / LASTDATE / OPENINGBALANCE* / CLOSINGBALANCE*"
+      detector: {kind: functions, groups: [other_time]}
+      applies_to: [measure]
+    context: []
+    home: time_series
+    reason: "no direct Incorta function: check the date logic"
+    needs_check: true
+    implementations:
+      - layer: insight
+        incorta: "ago() / toDate() or a date filter"
+        sql_template: null
+        result_set: null
+    known_differences: []
+    sources: [incorta-analytic]
+    verified: {tests: [tests/test_incorta_homes.py], reports_hit: 0, measures_hit: 0, reconciled_match: 0, reconciled_accepted: 0, reconciled_unexplained: 0, reconciled_not_run: 0}

@@ -8,7 +8,9 @@ This file is a starter: grow it as the project grows (decisions, conventions, go
 ## Commands (Windows, from the project folder with .venv active)
 - Set up: `python -m venv .venv`, `.venv\Scripts\activate`, `pip install -r requirements.txt -r requirements-dev.txt`
 - Web app: `python app.py` then open http://127.0.0.1:5001 (or double-click `run.bat`)
-- CLI: `python -m pbi_insights samples\MyReport.pbix --out outputs [--data] [--incorta]`
+- CLI: `python -m pbi_insights samples\MyReport.pbix --out outputs [--data] [--incorta [--reconcile [saved]]]`
+  (`--reconcile` needs the report open in Power BI Desktop and `PBI_CHECK_MCP_CMD` / `PBI_CHECK_MCP_ARGS` in `.env`,
+  see `.env.example`; `--reconcile saved` reuses the truth CSVs of an earlier run)
 - Tests: `python -m pytest -q` (put real files in `samples/` to also run the sample test)
 
 ## How it works
@@ -34,6 +36,41 @@ This file is a starter: grow it as the project grows (decisions, conventions, go
    SQL (Rel = the table so far, one CTE per group of steps) and `PowerQueryGraph` orders the queries by their
    references (one physical table per external source, one `<query>_MV` per query with steps); `verify.py`
    runs each MV in DuckDB on the rows saved in the .pbix (`check_graph`, `run_query`, `run_chain`).
+9. Tabs (with `--incorta`, step "Classify tabs"): `analyze/incorta_homes.py` is the one rule engine for measure
+   homes (plan.py keeps tables, joins, MVs and the formula `placement`); `analyze/tabs.py` classifies each tab
+   (static / direct / result-set / tab-mv) with checks and schema prerequisites. `plan.classify_tabs` fills the
+   "Incorta Tabs" and "Schema Prereqs" sheets; key / scope flags (TREATAS over a key set) become 0/1 columns on Y's
+   source MV (`_flag_columns`, `flag_sql`, checked on saved rows by `check_flags`); the package gets `tabs/`
+   (tab-closure.json, one brief.md per tab). Rules: docs/INCORTA_CAPABILITIES.md.
+10. Reconcile (with `--incorta --reconcile`, after "Classify tabs"): `reconcile/truth.py` asks the open Power BI
+   Desktop (stdio MCP client, no extra dependency) one `SUMMARIZECOLUMNS` per insight and variant (no slicer, then
+   each dashboard filter of the tab at its first value) and saves `outputs/<stem>_truth/<insight>__<variant>.csv`;
+   `reconcile/emulate.py` runs the Incorta build in DuckDB on the saved rows (derived MVs in run order, then each
+   insight: base + joins child -> parent, filters, the Incorta formula through `reconcile/formula.py`; result set =
+   CTE, Base Field per measure = one query per fact); `reconcile/compare.py` joins on the grouping values (0.01 abs
+   or 1e-6 rel) -> Match / Match (blank shown as 0) / Extra rows in Incorta / Differs / Missing rows / Not run. The
+   insight's "Reconciled" cell is its worst variant; "Reconciliation" sheet; Overview counts. Rows stay in the CSV
+   files and the workbook: summary, warnings and logs carry counts only (the AI layer reads the summary).
+   Details: docs/RECONCILE.md.
+11. Decisions: `incorta/neverblank.py` (end of `build()`) finds measures that keep a value for a dimension member
+   without fact rows (rank, ALL() benchmark, HASONEVALUE, blank-as-0 arithmetic; a Total counts only when it clears
+   that dimension's filter, by `RelGraph.removal`) and writes one Decision Log entry per (fact, dimension) with
+   `accepts`. `incorta/decisions.py` applies `decisions/<stem>.json` (git-ignored, client material; keys = the entry's
+   `key`: rule id + the objects it is about, `decisions.key()`, never its text or D#; older topic keys still read,
+   `tools/migrate_decisions.py` rewrites them): Status "Decided" with owner, date, choice. A recorded key that matches
+   no entry is "recorded decision not applied: <key>" (plan, warnings, Decision Log, corpus reconcile), never silent.
+   Every `planner.decision()` call passes `rule=` and `about=`. A decided choice (a) turns the differences it covers
+   into "Accepted difference (D#)" in the reconcile; any other difference on the insight still counts. A rule guard
+   that fires goes to `plan["rule_errors"]` (warnings, corpus output), never only to the log.
+
+12. Pattern library (`library/`, read by `pbi_insights/library`: `lib()`, `T(pattern, key, **fields)`): the rule
+   table, function groups, homes, tab classes, every check / note / placement / decision text and the SQL templates
+   (`library/sql/`) are data; the engine keeps the detectors, the verification queries and the Power Query texts.
+   `library/schema.json` validates it (`tests/test_library.py`). How to add a pattern: docs/PATTERN_LIBRARY.md.
+   Corpus: `python tools/corpus.py golden | check | hits | reasons | stable | evidence | reconcile` (planner output of every samples/ file
+   in tests/corpus/_golden/, git-ignored; `tests/corpus/test_corpus.py` compares; hits / reasons (todo and MV measures
+   by rule id and DAX functions) -> outputs/pattern_hits/; stable runs two PYTHONHASHSEED values and compares).
+   The corpus tests are marked `corpus` (slow): `python -m pytest -q -m "not corpus"` skips them.
 
 ## Conventions
 - Robustness (any legal .pbix must produce a workbook): every model leaves the readers through
@@ -47,7 +84,12 @@ This file is a starter: grow it as the project grows (decisions, conventions, go
   `Review(reason)`, and the insight's approach becomes "Needs review".
 - Generated SQL targets one view per Power BI table (`vw_<table in snake_case>`), LEFT JOIN from the many side.
 - Keep DAX semantics (filter context, BLANK, one-way filters, grain). See the dax-to-sql skill.
+- Manual Checks: `IncortaPlanner.check(..., rule=<pattern id>, cause=<reason without the affected lists>, insights=, measures=)`.
+  The "Manual Checks" sheet is one row per (rule, cause) (`plan.group_checks`, High -> Low, then by count); each check
+  stays in "Manual Check Detail". A new check without a cause groups by its issue text.
 - Workbook text is data: write cells through `_set`/`_sheet` (strips illegal characters, blocks formulas).
+- Output never follows a set's order (Python orders strings by a per-process hash): sort first, by model order or by
+  name. `python tools/corpus.py stable` and tests/test_stable_output.py catch a set that reaches the output.
 - Python 3.10+, type hints, no new heavy dependencies without a reason.
 - Power Query semantics to keep: joins match nulls (`<=>`), Table.Combine unions by column name, Table.Distinct
   keeps the first row, `null = x` is false, try/otherwise catches errors not nulls, untyped (any) columns are
@@ -56,6 +98,39 @@ This file is a starter: grow it as the project grows (decisions, conventions, go
 - Incorta rules: a physical formula column cannot aggregate or use another formula column of the same table
   (repeat the logic or move the table's calculated columns to an MV); joins go child to parent with a unique
   parent key; one MV per grain.
+- Filter reach (`IncortaPlanner._filter_reach`): every slicer must reach every insight of its tab (the filter's object
+  is the base or a parent of it through the joins). Fixes: an insight MV carries the column and joins to the filter
+  table's key or `<table>_<column>_Filter_MV`; otherwise the base becomes a table the visual aggregates that reaches
+  it; what is left is a Manual Check. `plan["filter_reach"]` keeps the pairs before and after the fix.
+- Insight MVs store additive parts, never finished non-additive values (`_mv_parts`, `MVPartFormula`): ratio
+  `_num` / `_den`, average `_sum` / `_cnt`, MIN / MAX kept, a distinct count's key in the grain + `_has`. The insight
+  formula reads sum() of a part the extra grain columns split and max() of one they repeat. No additive form (or rows
+  that would drop out of the MV): finished values, and carried dashboard filters become single-select (High check).
+- A measure keeps its own home (`HomeEngine._decide`): an mv measure it uses is read from `<Y>_MV` (additive parts,
+  `IncortaPlanner._mv_read_mv`), a todo one makes its status "Blocked by [Y]" (`is_open()` treats it as Needs design);
+  only insight-level homes (lookup ... result_set) pass up. A many-to-many crossing is a prerequisite, never a home.
+- Hand-written date filters (`analyze/periods.py`: period to date, a whole period back) are TimeShift, never a running
+  total or ignore_filter; per insight toDate() / ago() at month grain or finer, else the period MV (`<fact>_PM_MV` with
+  period copies, PERIOD_MV_MAX_ROWS, `check_pm`). Slicers on tables with no active relationship are prompts only.
+  A count of date-table rows in the anchor's period (no fact) is a column of the date table's MV read with max()
+  (calendar_period_count, `_calendar_columns`, `check_calendar`), never ignore_filter.
+- Library evidence: each pattern's `verified` counts come from `python tools/corpus.py evidence` / `reconcile` (golden
+  plans + corpus reconcile results); never edit them by hand. Status candidate / seen / verified / disputed
+  (`Library.rule_status`; a difference counts for the rules of the measures that differ, accepted ones apart). Only
+  candidate rules that decide a measure home or the insight's own base / MV mark the insight; prerequisites are marked
+  on their Schema Prereqs row (`evidence.marks` in incorta_capabilities.yaml). The planner records the insight-level
+  rules it applies in `plan_rules`; a rule the counters cannot see reads 0 by mistake: record it, do not guess.
+- Corpus reconcile (`python tools/corpus.py reconcile [--refresh | --saved]`, `reconcile/corpus.py`): one file at a
+  time, Desktop started and closed by the run (settings PBI_DESKTOP_* / PBI_RECONCILE_* in .env.example); finished
+  files resume from `<stem>_truth/_done.json`; a limit or gap is "Not run: <reason>", grouped by `reconcile/gaps.py`.
+- Date tables (marked, or a calendar: one row per date, snowflaked only to lookups) are dimensions, never a base by
+  fact rules, and the base is never picked by name order (`_choose_base`).
+- Multi-fact insights (no fact reaches the others): a Base Field per measure = the fact it aggregates, with every
+  grouping column / slicer reaching every fact (shared `<t>_<c>_Filter_MV` only where Power BI applies the column to
+  that fact). A measure over several facts: the stacked fact MV `<F1>_<F2>_STACK_MV` (`_stack_route`,
+  `incorta/stack.py`: UNION ALL, Source_Fact, shared keys, `<F>_<col>` parts; checked by `check_stacks`). Tab MV only
+  when the facts share no dimension used on the tab or a grouping column misses a fact (`_to_tab_mv`). Every data
+  insight has a base table or Base Fields.
 - Per-row aggregates in calculated columns are `CorrAgg` in the IR (window or grouped subquery); LOOKUPVALUE is
   `Lookup`, time intelligence `TimeShift`, RANKX `Rank`, ALL / REMOVEFILTERS / ALLSELECTED / ALLEXCEPT `Total`. Plain
   SQL still flags TimeShift and Rank for review; the Incorta formulas cover them.
@@ -68,6 +143,7 @@ This file is a starter: grow it as the project grows (decisions, conventions, go
 
 ## Data handling
 - `uploads/` and `samples/` hold client files: never commit them, never paste their data into chats or docs.
+- `decisions/` holds recorded decisions per client report (owners, choices): git-ignored, never commit.
 
 ## Claude Code helpers in .claude/
 - Skills: `extract-pbix` (run and summarise a file), `dax-to-sql` (extend the translator),
@@ -81,4 +157,5 @@ This file is a starter: grow it as the project grows (decisions, conventions, go
 - Incorta plan round trip: read an edited build-plan workbook back (approved rows) and regenerate the package.
 - TOPN-style measures (Top N share) have no automatic Incorta home: Decision Log + manual design.
 - Thin reports (live connection) have no model inside: export a .pbit or use the model's own .pbix.
-- Compare test-run results with Power BI's rendered visuals for sign-off.
+- Reconcile does not emulate yet: ago() / toDate() / lookup(), hand-built tab MVs, listing tables without a
+  measure, visuals with a Top N or measure filter (all reported as Not run with the reason).

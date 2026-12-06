@@ -7,6 +7,7 @@
 """
 from __future__ import annotations
 
+import re
 import sqlite3
 import time
 
@@ -14,10 +15,20 @@ MAX_ROWS = 5_000_000          # tables above this are not loaded
 QUERY_SECONDS = 20            # per insight query
 
 
-def used_tables(model: dict, plans: list[dict]) -> set[str]:
+def sql_tables(sql: str, model: dict, view_prefix: str = "vw_") -> set[str]:
+    """The model tables a generated query reads (its vw_<table> names), nested CTEs and subqueries included: a
+    measure can aggregate a second fact inside another measure, which the plan's agg_tables does not list."""
+    from .querygen import Naming
+    view = Naming(view_prefix).view
+    names = set(re.findall(r"[A-Za-z_][A-Za-z0-9_]*", sql or ""))
+    return {t["name"] for t in model.get("tables", []) if t.get("name") and view(t["name"]) in names}
+
+
+def used_tables(model: dict, plans: list[dict], view_prefix: str = "vw_") -> set[str]:
     out = set()
     for p in plans:
         out |= set(p.get("agg_tables") or [])
+        out |= sql_tables(p.get("sql") or "", model, view_prefix)
         for d in p.get("dims", []):
             out.add(d.table)
         for f in p.get("filters", []):
@@ -149,6 +160,22 @@ def add_date_functions(con):
     con.create_function("EOMONTH", 2, eomonth, deterministic=True)
 
 
+def _index_join_keys(con, model: dict, frames: dict, view) -> None:
+    """One index per relationship column, built once: without it SQLite builds a temporary index on the join key of
+    every query again (a fact of millions of rows then takes longer than QUERY_SECONDS per query)."""
+    done = set()
+    for r in model.get("relationships") or []:
+        for t, c in ((r.get("from_table"), r.get("from_column")), (r.get("to_table"), r.get("to_column"))):
+            if t not in frames or c not in frames[t].columns or (t, c) in done:
+                continue
+            done.add((t, c))
+            q = lambda s: '"' + str(s).replace('"', '""') + '"'  # noqa: E731
+            try:
+                con.execute(f"CREATE INDEX {q(f'ix_{len(done)}')} ON {q(view(t))} ({q(c)})")
+            except sqlite3.Error:                     # an index is only a speed-up: never a failed test run
+                pass
+
+
 def test_run(frames: dict, report: dict, model: dict, view_prefix: str = "vw_", progress=None) -> dict:
     """Regenerate every insight query for SQLite and run it on the saved data."""
     from .planner import Planner
@@ -158,13 +185,15 @@ def test_run(frames: dict, report: dict, model: dict, view_prefix: str = "vw_", 
     add_date_functions(con)
     for name, df in frames.items():
         _sqlite_frame(df).to_sql(planner.naming.view(name), con, index=False)
+    _index_join_keys(con, model, frames, planner.naming.view)
     results = {}
     for p in planner.plan_report():
         if p["approach"] == "Static" or not p.get("sql"):
             continue
         if progress:
             progress(f"Test-running {p['id']}")
-        missing = [t for t in set(p.get("agg_tables") or []) | {d.table for d in p["dims"]} if t not in frames]
+        reads = set(p.get("agg_tables") or []) | {d.table for d in p["dims"]} | sql_tables(p["sql"], model, view_prefix)
+        missing = [t for t in sorted(reads) if t not in frames]
         if missing:
             results[p["id"]] = {"status": "Not run", "rows": None, "detail": f"table(s) not loaded: {', '.join(missing)}"}
             continue
@@ -196,7 +225,7 @@ def data_checks(model: dict, report: dict, plans: list[dict], view_prefix: str =
     if model.get("_handle") is None:
         return {"tables": [], "columns": [], "findings": [], "test_run": {},
                 "note": "No data in this file (template or model-only), so nothing was profiled or test-run."}
-    frames, info = load_frames(model, used_tables(model, plans), progress)
+    frames, info = load_frames(model, used_tables(model, plans, view_prefix), progress)
     prof = profile_frames(frames, model)
     runs = test_run(frames, report, model, view_prefix, progress)
     return {"tables": info, "columns": prof["columns"], "findings": prof["findings"], "test_run": runs, "note": ""}

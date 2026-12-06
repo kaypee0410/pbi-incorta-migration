@@ -6,5 +6,6 @@ sqlglot==30.33.0
 python-dotenv>=1.0
 pymupdf>=1.24,<2
 markdown>=3.5
+pyyaml>=6.0          # the pattern library (library/*.yaml)
 duckdb>=1.0           # local layer checks of the Incorta MVs (optional: --no-incorta-check)
 anthropic==2.16.0     # optional LLM calls (pbi_insights/llm); imported only when LLM_PROVIDER=anthropic

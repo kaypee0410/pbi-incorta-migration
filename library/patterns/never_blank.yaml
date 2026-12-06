@@ -1,0 +1,35 @@
+family: never_blank
+description: "Measures that keep a value for a dimension member without fact rows (rank, ALL() benchmark, HASONEVALUE, blank-as-0 arithmetic): Power BI lists the member, Incorta lists only members with fact rows. One Decision Log entry per (fact, dimension)."
+patterns:
+  - id: never_blank
+    title: "Never-blank measure"
+    dax_shape:
+      description: "A measure with a value for a member of a dimension without fact rows: a rank, a Total that clears every fixed column of the dimension, IF(HASONEVALUE(...)), blank-as-0 arithmetic"
+      detector: {kind: plan, name: "incorta/neverblank.find"}
+      applies_to: [insight]
+    context:
+      - "the insight's measures aggregate one fact, which the dimension filters in Power BI"
+      - "not when the insight's base is the dimension, nor when every measure ignores the dimension"
+      - "a Total counts only when it clears the dimension's fixed columns (RelGraph.removal)"
+    implementations:
+      - layer: result_set
+        incorta: "(b) a result set on the dimension list instead of the fact, to copy Power BI"
+        sql_template: null
+        result_set: "the dimension's members LEFT JOIN the fact's result"
+    texts:
+      topic: "{dim} rows without {fact} rows (never-blank measures)"
+      text: "Incorta lists only {dim} values with {fact} rows; Power BI also lists the {count}{dim} rows without, because {measures} {verb} never blank."
+      count: "{n:,} "
+      verb_one: "is"
+      verb_many: "are"
+      ranks: " Ranks of rows with zero or negative {orders} differ for the same reason."
+      ranks_default: "ranked value"
+      cards: " Cards ({cards}) show blank in Incorta when the slicers select only {dim} values without {fact} rows."
+      insights: " Insights: {insights}."
+      options: "(a) accept and document; (b) build the result set on the {dim} list instead of {fact} to copy Power BI"
+      recommendation: "(a)"
+      reason: "never-blank rule: these measures have a value for a member without fact rows (rank, ALL() benchmark, HASONEVALUE, blank-as-0 arithmetic), so Power BI keeps the row"
+    known_differences:
+      - "Accepted with decision (a): the reconcile turns the missing rows into 'Accepted difference (D#)'."
+    sources: [dax-semantics]
+    verified: {tests: [tests/test_reconcile_decisions.py], reports_hit: 1, measures_hit: 0, reconciled_match: 0, reconciled_accepted: 0, reconciled_unexplained: 0, reconciled_not_run: 0}

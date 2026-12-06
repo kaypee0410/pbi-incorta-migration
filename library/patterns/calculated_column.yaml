@@ -1,0 +1,48 @@
+family: calculated_column
+description: "DAX calculated columns: a physical schema formula column when row level, an MV column when it aggregates."
+patterns:
+  - id: calc_column_row
+    order: 10
+    title: "Row-level calculated column"
+    dax_shape:
+      description: "Calculated column, row level (arithmetic, IF, text, dates, RELATED over one join)"
+      detector: {kind: shape, name: calc_row}
+      applies_to: [column]
+    context: []
+    home: schema_formula
+    reason: "row-level logic; a physical schema formula column may not aggregate"
+    needs_check: false
+    implementations:
+      - layer: physical_formula
+        incorta: "physical schema formula column"
+        sql_template: null
+        result_set: null
+    texts:
+      detail: "row-level expression"
+    known_differences:
+      - "A physical formula column cannot use another formula column of the same table: repeat its logic."
+    sources: [incorta-formula-column, project-spec]
+    verified: {tests: [tests/test_incorta_homes.py], reports_hit: 6, measures_hit: 0, reconciled_match: 0, reconciled_accepted: 0, reconciled_unexplained: 0, reconciled_not_run: 0}
+
+  - id: calc_column_agg
+    order: 20
+    title: "Aggregating calculated column"
+    dax_shape:
+      description: "Calculated column that aggregates (CALCULATE, SUM, COUNTROWS, RELATEDTABLE, EARLIER ...)"
+      detector: {kind: shape, name: calc_agg}
+      applies_to: [column]
+    context: []
+    home: mv
+    reason: "Incorta does not allow aggregation functions in a physical schema formula column"
+    needs_check: false
+    implementations:
+      - layer: mv
+        incorta: "MV column"
+        sql_template: null
+        result_set: null
+    texts:
+      detail: "aggregates: {items}"
+      why_mv_default: "calculated column needs an MV"
+    known_differences: []
+    sources: [incorta-formula-column]
+    verified: {tests: [tests/test_incorta_homes.py], reports_hit: 4, measures_hit: 0, reconciled_match: 0, reconciled_accepted: 0, reconciled_unexplained: 0, reconciled_not_run: 0}

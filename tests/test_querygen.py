@@ -152,7 +152,7 @@ def test_month_functions_per_dialect():
 
 def test_unrelated_dimensions_are_joined_not_left_out():
     from pbi_insights.analyze.graph import RelGraph
-    from pbi_insights.analyze.ir import Lit
+    from pbi_insights.analyze.ir import Lit, Review
     from pbi_insights.analyze.querygen import Dim, MeasureSpec, QueryBuilder
 
     rel = [{"from_table": "F", "from_column": "ak", "to_table": "A", "to_column": "ak"},
@@ -169,6 +169,10 @@ def test_unrelated_dimensions_are_joined_not_left_out():
     assert con.execute(listed.sql).fetchall() == [("x", "p")]  # a list: the combinations the fact table has
     alone = QueryBuilder(RelGraph([]), "sqlite").build([Dim("A", "a", "a"), Dim("B", "b", "b")], [], [], [])
     assert alone.reviews and con.execute(alone.sql).fetchall() == [("x",), ("y",)]
+    # an untranslated measure is not a constant: the combinations the fact table has, its NULL and its review kept
+    unknown = qb.build(dims, [MeasureSpec("m", "m", Review("no translation"))], [], [])
+    assert unknown.reviews and "CROSS" not in unknown.sql.upper()
+    assert con.execute(unknown.sql).fetchall() == [("x", "p", None)]
 
 
 # ------------------------------------------------------------- exact or flagged: never a wrong number without a review
@@ -240,3 +244,40 @@ def test_a_list_of_constant_values_respects_its_filters():
     f = FilterSpec("Store", "Region", Bin("=", Col("Store", "Region"), Lit("East")), "Region = East")
     plan = QueryBuilder(RelGraph([]), "sqlite").build([Dim("Store", "Region", "Region")], [MeasureSpec("c", "c", Lit(1))], [f], [])
     assert sqlite_with_data().execute(plan.sql).fetchall() == [("East", 1)]
+
+
+def test_the_test_run_knows_every_table_a_query_reads(model):
+    """A query can read a table only in a nested CTE (a measure over a second fact): it must be loaded, and when it is
+    not (too many rows) the query is Not run, never an SQLite 'no such table' error."""
+    import sqlite3
+
+    import pandas as pd
+
+    from pbi_insights.analyze.profile import _index_join_keys, sql_tables
+    sql = ("WITH g1 AS (SELECT s.StoreID FROM vw_sales AS s), g2 AS (SELECT COUNT(*) AS n FROM vw_store AS st) "
+           "SELECT * FROM g1 CROSS JOIN g2")
+    assert sql_tables(sql, model) == {"Sales", "Store"}
+    assert sql_tables("SELECT 1 FROM vw_sales_extra", model) == set()       # a name that only starts like a view
+    con = sqlite3.connect(":memory:")
+    frames = {"Sales": pd.DataFrame({"StoreID": [1, 2], "Amount": [1.0, 2.0]}), "Store": pd.DataFrame({"StoreID": [1]})}
+    for t, df in frames.items():
+        df.to_sql(f"vw_{t.lower()}", con, index=False)
+    _index_join_keys(con, model, frames, lambda t: f"vw_{t.lower()}")
+    indexed = {r[0] for r in con.execute("SELECT tbl_name FROM sqlite_master WHERE type = 'index'")}
+    assert indexed == {"vw_sales", "vw_store"}
+
+
+@pytest.mark.parametrize("order, op", [("DESC", "<="), ("ASC", ">="), ("", ">=")])
+def test_isonorafter_is_the_comparison_it_stands_for(order, op):
+    """ISONORAFTER(d, MAX(d), DESC) (Power BI's running-total quick measure) is d <= MAX(d); ASC (the default) >=."""
+    arg = f", {order}" if order else ""
+    quick, _ = _query(f"CALCULATE([Total], FILTER(ALLSELECTED(Sales[Day]), ISONORAFTER(Sales[Day], MAX(Sales[Day]){arg})))",
+                      REGION)
+    hand, _ = _query(f"CALCULATE([Total], FILTER(ALLSELECTED(Sales[Day]), Sales[Day] {op} MAX(Sales[Day])))", REGION)
+    assert quick.sql == hand.sql and quick.reviews == hand.reviews
+
+
+def test_isonorafter_over_several_pairs_is_flagged():
+    plan, _ = _query("CALCULATE([Total], FILTER(ALL(Sales), ISONORAFTER(Sales[Day], MAX(Sales[Day]), DESC, "
+                     "Sales[Amount], MAX(Sales[Amount]), DESC)))", REGION)
+    assert any("ISONORAFTER" in r for r in plan.reviews)

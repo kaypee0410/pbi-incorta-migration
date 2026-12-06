@@ -241,17 +241,19 @@ def levels(calc_cols: list[str], deps: dict[str, list[str]]) -> list[list[str]]:
 
 
 def table_mv_sql(table: str, source_cols: list[str], calc_cols: list[str], deps: dict, translator: Translator,
-                 names, source_label: str, types: dict | None = None) -> dict:
-    """Spark SQL computing the calculated columns of `table` over its loaded Incorta table. Date columns are cast
-    to DATE so joins to a date MV compare the same type."""
+                 names, source_label: str, types: dict | None = None, casts: dict | None = None) -> dict:
+    """Spark SQL computing the calculated columns of `table` over its loaded Incorta table. `casts`: source column
+    -> Spark type (DOUBLE, BIGINT, DATE, STRING ...), from the query's Changed Type steps, so the calculated columns
+    compute on the types Power BI uses. Without `casts`, date columns (`types`) are cast to DATE."""
     sr = SparkRender(names, table)
     reviews, notes = [], []
     ds = f"ds_source_{snake(table)}"
     types = types or {}
+    casts = casts if casts is not None else {c: "DATE" for c, t in types.items() if t == "date"}
 
     def src_item(c):
         n = sid(names.column(table, c))
-        return f"CAST({n} AS DATE) AS {n}" if types.get(c) == "date" else n
+        return f"CAST({n} AS {casts[c]}) AS {n}" if casts.get(c) else n
 
     src_select = ",\n    ".join(src_item(c) for c in source_cols)
     ctes = [(ds, f"-- {source_label}\n  SELECT\n    {src_select}\n  FROM {names.object_raw(table)}")]

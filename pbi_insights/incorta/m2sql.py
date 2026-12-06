@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import logging
 import re
+from typing import NamedTuple
 from dataclasses import dataclass, field
 
 import sqlglot
@@ -186,6 +187,15 @@ class Rel:
         return None
 
 
+class PQDecision(NamedTuple):
+    """A Power Query step whose Spark SQL cannot follow Power BI without a choice: one Decision Log entry. `kind` and
+    `objects` make its stable key (power_query.<kind>:<query>|<objects>); consumers read the fields by name."""
+    topic: str
+    question: str
+    kind: str
+    objects: tuple = ()
+
+
 @dataclass
 class QueryResult:
     query: str
@@ -201,7 +211,7 @@ class QueryResult:
     raw_columns: list = field(default_factory=list)      # columns of the raw source table (native SELECT / file header)
     lineage: dict = field(default_factory=dict)          # output M column -> raw source column (cleaned copy)
     file_steps: list = field(default_factory=list)       # file / sheet selection done before the data (folder, sheet)
-    decisions: list = field(default_factory=list)        # (topic, question) for the decision log
+    decisions: list = field(default_factory=list)        # [PQDecision] for the decision log
     values: dict = field(default_factory=dict)           # output M column -> every value it can hold, when known
     helper: bool = False                                 # sample file / parameter query: no table, no MV
 
@@ -738,10 +748,12 @@ class QueryTranslator:
                 self.note_once("a column mixes numbers and text in Power Query (Power BI stores it as text): it is text "
                                "in the MV, numbers written without trailing zeros")
                 if not any(d[0] == "number or text column" for d in self.res.decisions):
-                    self.res.decisions.append(("number or text column", f"Step '{self.step}' returns a number or a text "
+                    self.res.decisions.append(PQDecision(
+                        "number or text column", f"Step '{self.step}' returns a number or a text "
                                                f"marker (e.g. '-') in one column. The MV keeps Power BI's behaviour (text). "
                                                f"Recommended for Incorta: a DOUBLE column with NULL for the marker, "
-                                               f"formatted in the insight, so it can be summed and filtered as a number."))
+                                               f"formatted in the insight, so it can be summed and filtered as a number.",
+                                               "number_or_text"))
             if not _maybe_null(c) or isinstance(e, exp.Null):
                 return exp.Case(ifs=[exp.If(this=c, true=t)], default=e)
             # Power Query raises an error when the condition is null (null < 0): Power BI loads the cell as blank
@@ -1496,11 +1508,12 @@ class QueryTranslator:
                            + ("; the MV keeps the row of the first Table.Combine input, as Power BI does, and within "
                               "an input the first by the other columns (Spark has no load order)" if "__part" in rel.cols
                               else "; Spark has no load order, so the MV keeps the first by the other columns"))
-            self.res.decisions.append(("one row per " + ", ".join(keys),
+            self.res.decisions.append(PQDecision("one row per " + ", ".join(keys),
                                        f"Power Query keeps the first {', '.join(keys)} row it loads; rows with the same "
                                        f"key but different values are resolved by load order, which Incorta does not "
                                        f"have. Confirm the rule (first input of the union, then alphabetical) or pick one "
-                                       f"(latest, most frequent)."))
+                                       f"(latest, most frequent).",
+                                       "first_row_per", tuple(keys)))
         return inner
 
     def t_List_Zip(self, a, env):
@@ -1548,10 +1561,11 @@ class QueryTranslator:
     def rows_above_header(self):
         topic = "rows above the header"
         if not any(d[0] == topic for d in self.res.decisions):
-            self.res.decisions.append((topic, f"Step '{self.step}' drops rows of the file before the header row is taken. "
+            self.res.decisions.append(PQDecision(topic, f"Step '{self.step}' drops rows of the file before the header row is taken. "
                                        "Incorta reads the file with one header row: save or skip the file so its first "
                                        "row is the real header, and apply the same row filter (see the Power Query code) "
-                                       "to the rows below it."))
+                                       "to the rows below it.",
+                                       "header_rows"))
         for src in self.res.sources:
             note = "remove the title and blank rows so the first row of the file is the real header row"
             if note not in src.notes:
@@ -1870,10 +1884,11 @@ class QueryTranslator:
                         agg = exp.Min(this=c)
                         self.note_once(f"List.First of [{inner[2]}] per group: Power Query takes the first row it loads; Spark "
                                        f"has no load order, so the MV takes the first alphabetically")
-                        self.res.decisions.append((f"one {inner[2]} per " + ", ".join(keys),
+                        self.res.decisions.append(PQDecision(f"one {inner[2]} per " + ", ".join(keys),
                                                    f"Power Query keeps the first non-blank {inner[2]} it loads per "
                                                    f"{', '.join(keys)}; Incorta has no load order. Confirm the rule (first "
-                                                   f"alphabetically) or pick one (latest, most frequent)."))
+                                                   f"alphabetically) or pick one (latest, most frequent).",
+                                                   "first_value_per", tuple([inner[2]] + list(keys))))
                     else:
                         agg = {"List.Sum": exp.Sum, "List.Max": exp.Max, "List.Min": exp.Min, "List.Average": exp.Avg,
                                "List.NonNullCount": exp.Count}.get(fn, lambda this: None)(this=c)
@@ -1905,10 +1920,11 @@ class QueryTranslator:
             self.file_step(f"unpivots every column except {', '.join(keep)} into {attr} / {value}: load the file in "
                            f"long format ({', '.join(keep)}, {attr}, {value}) - see the decision")
             if not any(d[0].startswith("wide file") for d in self.res.decisions):
-                self.res.decisions.append(("wide file layout", f"The file has one column per {attr} (columns change "
+                self.res.decisions.append(PQDecision("wide file layout", f"The file has one column per {attr} (columns change "
                                            f"when new ones are added). Load it in long format ({', '.join(keep + [attr, value])}): "
                                            f"reshape the file at the source (recommended), or keep it wide and list "
-                                           f"today's columns in a stack() MV that must change with every new column."))
+                                           f"today's columns in a stack() MV that must change with every new column.",
+                                           "wide_layout", tuple([attr])))
             for src in self.res.sources:
                 src.notes.append(f"reshape to long format before loading: {', '.join(keep + [attr, value])}")
             cols = keep + [attr, value]

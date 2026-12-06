@@ -1,0 +1,193 @@
+family: decide
+description: "What the rule table cannot place: home todo (a person decides, in the Decision Log), and the home rules that apply to every measure (inheritance, cycles)."
+patterns:
+  - id: selector
+    order: 260
+    title: "Reads the user's selection"
+    dax_shape:
+      description: "SELECTEDVALUE / ISFILTERED / HASONEVALUE / ISINSCOPE that no selector case resolves"
+      detector: {kind: shape, name: selector}
+      applies_to: [measure, column]
+    context:
+      - "IF(HASONEVALUE(x) / ISINSCOPE(x), RANKX(...)[, BLANK()]) is a rank blank on totals, not a selector (the selector match is dropped)"
+      - "SELECTEDVALUE(c[, alt]) and IF(HASONEVALUE(c), VALUES(c)[, alt]) read one value: selector_row_value / selector_filter_pv / selector_switch_pv when every visual that uses the measure groups or filters by c"
+      - "what stays: ISFILTERED, ISINSCOPE, ISCROSSFILTERED, a HASONEVALUE guard, a one-value read of an expression, or a visual where c is neither grouped nor filtered"
+    home: todo
+    reason: "reads the user's selection: decide a presentation variable or a filter"
+    needs_check: true
+    implementations:
+      - layer: insight
+        incorta: "presentation variable (check)"
+        sql_template: null
+        result_set: null
+    texts:
+      detail: "{functions}"
+    known_differences: []
+    sources: [practice]
+    verified: {tests: [tests/test_incorta_homes.py], reports_hit: 2, measures_hit: 5, reconciled_match: 0, reconciled_accepted: 0, reconciled_unexplained: 0, reconciled_not_run: 7}
+
+  - id: parameter_table
+    order: 270
+    title: "Field or what-if parameter"
+    dax_shape:
+      description: "Field parameter or what-if parameter table"
+      detector: {kind: shape, name: parameter_table, params: {table_functions: [NAMEOF, GENERATESERIES]}}
+      applies_to: [measure, column]
+    context: []
+    home: todo
+    reason: "a field / what-if parameter has no direct Incorta equivalent"
+    needs_check: true
+    implementations:
+      - layer: insight
+        incorta: "presentation variable (check)"
+        sql_template: null
+        result_set: null
+    texts:
+      detail: "uses parameter table {table}"
+    known_differences: []
+    sources: [practice]
+    verified: {tests: [tests/test_incorta_homes.py], reports_hit: 0, measures_hit: 0, reconciled_match: 0, reconciled_accepted: 0, reconciled_unexplained: 0, reconciled_not_run: 0}
+
+  - id: relationship_unmapped
+    order: 280
+    title: "Relationship function with no schema equivalent"
+    dax_shape:
+      description: "CROSSFILTER(..., None / OneWay), or TREATAS / USERELATIONSHIP whose columns or relationship cannot be found"
+      detector: {kind: shape, name: relationship_unmapped}
+      applies_to: [measure, column]
+    context: []
+    home: todo
+    reason: "a filter-path change with no schema prerequisite"
+    needs_check: true
+    implementations:
+      - layer: insight
+        incorta: "(decide)"
+        sql_template: null
+        result_set: null
+    texts:
+      detail_column: "{functions} in a calculated column"
+      not_paired: "{text}: source and target columns do not pair up"
+      no_relationship: "{text}: no relationship joins these columns"
+      direction: "{text}: direction {direction} has no schema equivalent"
+    known_differences: []
+    sources: [incorta-base-table]
+    verified: {tests: [tests/test_incorta_homes.py], reports_hit: 0, measures_hit: 0, reconciled_match: 0, reconciled_accepted: 0, reconciled_unexplained: 0, reconciled_not_run: 0}
+
+  - id: unclassified
+    order: 290
+    title: "Not in the rule table"
+    dax_shape:
+      description: "A DAX function this table does not know, or DAX that does not parse"
+      detector: {kind: shape, name: unclassified}
+      applies_to: [measure, column]
+    context: ["functions.yaml lists the known functions (classified: false marks one the rule table does not place)"]
+    home: todo
+    reason: "not in the rule table"
+    needs_check: true
+    implementations:
+      - layer: insight
+        incorta: "(decide)"
+        sql_template: null
+        result_set: null
+    texts:
+      detail_parse: "DAX does not parse: {error}"
+      detail_unknown: "function(s) not in the rule table: {functions}"
+      not_in_model_reason: "measure not in the model"
+      not_in_model_check: "not in the model"
+      implicit_reason: "implicit aggregate not recognised"
+      implicit_function: "(decide)"
+    known_differences: []
+    sources: [project-spec]
+    verified: {tests: [tests/test_incorta_homes.py, tests/test_robustness.py], reports_hit: 0, measures_hit: 0, reconciled_match: 0, reconciled_accepted: 0, reconciled_unexplained: 0, reconciled_not_run: 0}
+
+  - id: inherits
+    title: "A measure takes the insight-level home of what it uses"
+    dax_shape:
+      description: "A measure that references measures (or calculated columns) with a later insight-level home (lookup, level_based, rank, time_series, result_set): its formula expands theirs in the same insight"
+      detector: {kind: engine, name: "HomeEngine._decide"}
+      applies_to: [measure]
+    context:
+      - "mv and todo do not pass up: a measure keeps its own home; it reads an mv measure from that measure's MV (mv_read) and waits for a todo one (blocked)"
+    implementations:
+      - layer: insight
+        incorta: "(see the measure it uses)"
+        sql_template: null
+        result_set: null
+    texts:
+      function: "(see {ref})"
+      reason: "uses {ref}, whose home is {home}"
+      implicit_reason: "aggregates {column}, whose home is {home}"
+      result_sets_off: " (INCORTA_RESULT_SETS=off: no result sets, so an MV)"
+    known_differences: []
+    sources: [project-spec]
+    verified: {tests: [tests/test_incorta_homes.py], reports_hit: 4, measures_hit: 129, reconciled_match: 0, reconciled_accepted: 0, reconciled_unexplained: 0, reconciled_not_run: 0}
+
+  - id: blocked
+    title: "Uses a measure that waits for a decision"
+    dax_shape:
+      description: "A measure (or calculated column) it uses, directly or through other measures, has home todo"
+      detector: {kind: engine, name: "HomeEngine.measure_home (blocked_by)"}
+      applies_to: [measure]
+    context: ["the measure keeps its own home; it can be built once the decision on what it uses is made"]
+    implementations:
+      - layer: insight
+        incorta: "(its own home, after the decision)"
+        sql_template: null
+        result_set: null
+    texts:
+      status: "Blocked by {refs}"
+      note: "keeps its own home ({home}); waits for {refs} (home todo)"
+      todo_line: "blocked by {refs}"
+    known_differences: []
+    sources: [project-spec]
+    verified: {tests: [tests/test_incorta_homes.py, tests/test_mv_read.py], reports_hit: 1, measures_hit: 4, reconciled_match: 0, reconciled_accepted: 0, reconciled_unexplained: 0, reconciled_not_run: 0}
+
+  - id: cycle
+    title: "Dependency cycle"
+    dax_shape:
+      description: "Measures that reference each other"
+      detector: {kind: engine, name: "HomeEngine.measure_home"}
+      applies_to: [measure]
+    context: []
+    home: insight_formula
+    implementations:
+      - layer: insight
+        incorta: ""
+        sql_template: null
+        result_set: null
+    texts:
+      reason: "dependency cycle"
+    known_differences: []
+    sources: [project-spec]
+    verified: {tests: [tests/test_robustness.py], reports_hit: 0, measures_hit: 0, reconciled_match: 0, reconciled_accepted: 0, reconciled_unexplained: 0, reconciled_not_run: 0}
+
+  - id: needs_design
+    title: "A measure waiting for a decision"
+    dax_shape:
+      description: "No Incorta formula, a translation review, or home todo"
+      detector: {kind: plan, name: "IncortaPlanner._measures / _model_decisions"}
+      applies_to: [measure]
+    context: []
+    implementations:
+      - layer: insight
+        incorta: "(decide)"
+        sql_template: null
+        result_set: null
+    texts:
+      placement: "Decision needed"
+      no_translation: "no translation"
+      no_formula: "no Incorta formula equivalent for this logic"
+      home_todo: "home todo ({rule}): decide it in the Decision Log"
+      decision_topic: "Measure {measure}"
+      decision: "Design {measure} in Incorta"
+      decision_reason: "the rule engine has no automatic home for it"
+      options_topn: "(a) insight-level design: an aggregated table grouped by the ranked column with a Top N filter on the measure and a level-based total, so every dashboard filter still applies; (b) MV with a rank per month (fast, but ignores the other slicers); (c) Incorta SQL table with presentation variables"
+      options_allselected: "(a) level-based measure on the kept columns; (b) MV at the insight grain"
+      options_userelationship: "(a) alias of the date table with its own join; (b) MV"
+      options_default: "(a) hand-written formula reviewed by a developer; (b) MV at the insight grain; (c) leave out"
+      waits: "{measure}: waits for decision {decision}"
+      waits_default: "(see Decision Log)"
+      tab_decide: "decide: {measures} (home todo, see TODO)"
+    known_differences: []
+    sources: [project-spec]
+    verified: {tests: [tests/test_incorta.py], reports_hit: 6, measures_hit: 156, reconciled_match: 0, reconciled_accepted: 0, reconciled_unexplained: 0, reconciled_not_run: 0}

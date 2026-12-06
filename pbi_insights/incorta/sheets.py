@@ -6,9 +6,11 @@ from openpyxl import Workbook
 from openpyxl.styles import Font
 
 from ..report.workbook import WRAP, _set, _sheet
+from .plan import group_checks
 
 SHEETS = ["Incorta Source Map", "Power Query Lineage", "Incorta Joins", "Incorta Formula Columns", "Incorta MVs",
-          "Incorta Business Schema", "Incorta Measures", "Incorta Insights", "Decision Log", "Manual Checks"]
+          "Incorta Business Schema", "Incorta Tabs", "Schema Prereqs", "Incorta Measures", "Incorta Insights",
+          "Incorta Dashboard Filters", "Presentation Variables", "Decision Log", "Manual Checks", "Manual Check Detail"]
 
 
 def _notes(x) -> str:
@@ -65,35 +67,88 @@ def add_incorta_sheets(wb, plan: dict, files: dict | None = None) -> None:
            [[b["business_schema"], b["view"], b["column"], b["label"], b["kind"], b["source"], b["formula"],
              b["hidden"], b["sort_by"], b["status"]] for b in plan["business_schema"]],
            [150, 140, 170, 170, 130, 300, 420, 60, 120, 90], code=(7,))
+    if plan.get("tabs") is not None:
+        _sheet(wb, "Incorta Tabs",
+               ["Tab", "Class", "Facts", "Dimensions", "Grain", "Why MV", "Checks", "TODOs"],
+               [[t["tab"], t["class"], ", ".join(t["facts"]), ", ".join(t["dims"]), ", ".join(t["grain"]),
+                 _notes(t["why_mv"]), _notes(t["checks"]), _notes(t["todos"])] for t in plan["tabs"]],
+               [170, 90, 200, 220, 320, 360, 460, 460], wrap=(3, 4, 5, 6, 7, 8))
+        _sheet(wb, "Schema Prereqs",
+               ["Type", "Tables", "Columns", "Flag column", "Reason", "Measures", "Tabs", "Run order", "Rule evidence"],
+               [[p["type"], ", ".join(p["tables"]), ", ".join(f"{t}[{c}]" for t, c in p["columns"]), p.get("column", ""),
+                 p["reason"], ", ".join(p["measures"]), ", ".join(p["tabs"]), " -> ".join(p.get("run_order") or []),
+                 p.get("rule_evidence", "")]
+                for p in plan.get("schema_prereqs") or []],
+               [100, 200, 320, 240, 460, 260, 220, 300, 240], wrap=(2, 3, 5, 6, 7, 8, 9))
     _sheet(wb, "Incorta Measures",
-           ["Measure", "Power BI table", "Business view", "Incorta name", "Home", "Incorta formula", "Expanded formula",
-            "Power BI DAX", "Pattern", "Used by", "Used via", "Format", "Status", "Decision", "Notes"],
-           [[m["measure"], m["pbi_table"], m["view"], m["incorta_name"], m.get("home"), m["formula"],
+           ["Measure", "Power BI table", "Business view", "Incorta name", "Home", "Incorta function", "Rule",
+            "Placement", "Incorta formula", "Expanded formula", "Power BI DAX", "Pattern", "Used by", "Used via",
+            "Format", "Status", "Decision", "Checks", "Schema prereqs", "Notes"],
+           [[m["measure"], m["pbi_table"], m["view"], m["incorta_name"], m.get("home"), m.get("incorta_function", ""),
+             m.get("rule", ""), m.get("placement", ""), m["formula"],
              m["formula_expanded"] if m["formula_expanded"] != m["formula"] else "", m["dax"], m["pattern"],
              ", ".join(m["used_by"]), ", ".join(m["used_via"]), m["format"], m["status"], m.get("decision", ""),
-             _notes(m["notes"])] for m in plan["measures"]],
-           [170, 130, 120, 160, 220, 420, 360, 380, 170, 160, 160, 110, 90, 70, 360],
-           wrap=(5, 10, 11, 15), code=(6, 7, 8))
+             _notes(m.get("checks")), _notes([f"{p['type']}: {p.get('column') or ', '.join(p['tables'])}"
+                                              for p in m.get("prereqs") or []]), _notes(m["notes"])]
+            for m in plan["measures"]],
+           [170, 130, 120, 160, 110, 200, 120, 220, 420, 360, 380, 170, 160, 160, 110, 90, 70, 360, 240, 360],
+           wrap=(6, 8, 13, 14, 18, 19, 20), code=(9, 10, 11))
     _sheet(wb, "Incorta Insights",
-           ["ID", "Dashboard", "Tab", "Title", "Power BI visual", "Incorta visualization", "Base table", "Dimensions",
-            "Measures", "Insight formulas", "Filters", "Sort", "Drill", "Objects used", "Expected rows", "Reconciled",
-            "Status", "Notes"],
-           [[i["id"], i["dashboard"], i["tab"], i["title"], i["pbi_visual"], i["visualization"], i["base_table"],
-             i["dimensions"], i["measures"], "\n".join(f"{f['measure']} = {f['formula']}" for f in i["formulas"]),
+           ["ID", "Dashboard", "Tab", "Tab class", "Title", "Power BI visual", "Incorta visualization", "Base table",
+            "Dimensions", "Measures", "Result set", "Insight formulas", "Filters", "Sort", "Drill", "Objects used",
+            "Expected rows", "Reconciled", "Status", "Rule evidence", "Notes"],
+           [[i["id"], i["dashboard"], i["tab"], i.get("tab_class", ""), i["title"], i["pbi_visual"], i["visualization"],
+             i["base_table"] or i.get("base_text", ""), i["dimensions"], i["measures"], i.get("result_set", ""),
+             "\n".join(f"{f['measure']} = {f['formula']}" for f in i["formulas"]),
              i["filters"], i["sort"], i["drill"], i["objects"], i["expected_rows"], i["reconciled"], i["status"],
-             _notes(i["notes"])] for i in plan["insights"]],
-           [60, 140, 150, 220, 150, 170, 170, 260, 300, 420, 200, 160, 200, 260, 70, 80, 90, 360],
-           wrap=(4, 8, 9, 11, 14, 18), code=(10,), nums={15: "#,##0"})
+             i.get("rule_evidence", ""), _notes(i["notes"])] for i in plan["insights"]],
+           [60, 140, 150, 90, 220, 150, 170, 170, 260, 300, 320, 420, 200, 160, 200, 260, 70, 80, 90, 220, 360],
+           wrap=(5, 9, 10, 11, 13, 16, 20, 21), code=(12,), nums={17: "#,##0"})
+    _sheet(wb, "Incorta Dashboard Filters",
+           ["Tab", "Filter", "Power BI field", "From visual", "Type", "Condition", "Presentation variable", "Applies to",
+            "Notes"],
+           [[f["tab"], f["field"], f.get("pbi_field", ""), f.get("visual", ""), f.get("type", ""),
+             f.get("condition", ""), f.get("pv", ""), f.get("applies_to", ""), _notes(f.get("notes"))]
+            for f in plan.get("dashboard_filters") or []],
+           [150, 260, 200, 70, 260, 300, 160, 160, 420], wrap=(2, 5, 6, 9))
+    _sheet(wb, "Presentation Variables",
+           ["Name", "Reference", "Type", "Bound to", "Values", "Default", "Kind", "Dashboard filters", "Measures",
+            "Notes"],
+           [[v["name"], v["reference"], v.get("type", ""), v["bound_to"], v.get("values", ""), v["default"], v["kind"],
+             _notes(v.get("filters")), ", ".join(v["measures"]), _notes(v.get("notes"))]
+            for v in plan.get("presentation_variables") or []],
+           [160, 160, 70, 180, 260, 120, 120, 300, 300, 420], wrap=(5, 8, 9, 10))
+    if plan.get("reconciliation"):
+        _sheet(wb, "Reconciliation",
+               ["Insight", "Tab", "Title", "Variant", "Dashboard filter", "Result", "Power BI rows", "Incorta rows",
+                "First keys", "Notes"],
+               [[r["insight"], r["tab"], r["title"], r["variant"], r["filter"], r["result"], r["rows_truth"],
+                 r["rows_incorta"], r["keys"], r["notes"]] for r in plan["reconciliation"]],
+               [60, 150, 220, 140, 220, 260, 80, 80, 260, 360], wrap=(3, 5, 6, 9, 10), nums={7: "#,##0", 8: "#,##0"})
+    from ..library import lib
+    from .decisions import NOT_APPLIED, not_applied_text
     _sheet(wb, "Decision Log",
-           ["ID", "Round", "Topic", "Decision", "Options", "Recommendation", "Reason", "Owner", "Date", "Status",
-            "Source"],
-           [[d["id"], d["round"], d["topic"], d["decision"], d["options"], d["recommendation"], d["reason"],
-             d["owner"], d["date"], d["status"], d["source"]] for d in plan["decisions"]],
-           [40, 50, 170, 300, 380, 120, 420, 90, 80, 90, 90], wrap=(3, 4, 5, 7))
+           ["ID", "Key", "Round", "Topic", "Decision", "Options", "Recommendation", "Reason", "Owner", "Date",
+            "Status", "Source"],
+           [[d["id"], d.get("key", ""), d["round"], d["topic"], d["decision"], d["options"], d["recommendation"],
+             d["reason"], d["owner"], d["date"], d["status"], d["source"]] for d in plan["decisions"]]
+           + [["-", k, "", lib().decision_text("not_applied_topic"), not_applied_text(k), "", "",
+               lib().decision_text("not_applied_reason"), "", "", NOT_APPLIED, "Recorded"]
+              for k in plan.get("decisions_not_applied") or []],
+           [40, 200, 50, 170, 300, 380, 120, 420, 90, 80, 90, 90], wrap=(2, 4, 5, 6, 8))
+    groups = plan.get("manual_check_groups") or group_checks(plan["manual_checks"])
     _sheet(wb, "Manual Checks",
-           ["ID", "Object", "Issue", "Impact", "Risk", "Required action"],
-           [[c["id"], c["object"], c["issue"], c["impact"], c["risk"], c["action"]] for c in plan["manual_checks"]],
-           [50, 240, 420, 300, 60, 380], wrap=(2, 3, 4, 6))
+           ["ID", "Risk", "Rule", "Cause", "Count", "Affected insights / measures", "Impact", "Required action",
+            "Checks (Manual Check Detail)"],
+           [[g["id"], g["risk"], g["rule"], g["cause"], g["count"], g["affected"], g["impact"], g["action"],
+             ", ".join(g["checks"])] for g in groups],
+           [50, 60, 110, 380, 50, 380, 300, 360, 160], wrap=(4, 6, 7, 8, 9), nums={5: "#,##0"})
+    group_of = {c: g["id"] for g in groups for c in g["checks"]}
+    _sheet(wb, "Manual Check Detail",
+           ["ID", "Group", "Object", "Issue", "Impact", "Risk", "Required action"],
+           [[c["id"], group_of.get(c["id"], ""), c["object"], c["issue"], c["impact"], c["risk"], c["action"]]
+            for c in plan["manual_checks"]],
+           [50, 50, 240, 420, 300, 60, 380], wrap=(3, 4, 5, 7))
 
 
 def write_build_plan(plan: dict, path, files: dict | None = None, overview: list | None = None):
@@ -108,8 +163,21 @@ def write_build_plan(plan: dict, path, files: dict | None = None, overview: list
             ("Physical formula columns", s["formula_columns"]), ("Business view formulas", s["business_view_formulas"]),
             ("Insight formulas", s["insight_formulas"]), ("Measures in scope", s["measures"]),
             ("Measures needing a decision", s["measures_needing_design"]), ("Insights", s["insights"]),
-            ("Dashboard filters", s["dashboard_filters"]), ("Decisions to settle", s["decisions"]),
-            ("Manual checks", s["manual_checks"]), ("Complexity", s["complexity"])]
+            ("Dashboard filters", s["dashboard_filters"]),
+            ("Filter x insight pairs not reached (before / after the fix)",
+             f"{s.get('filter_reach_fails_before', 0)} / {s.get('filter_reach_fails', 0)}"),
+            ("Insights reconciled with Power BI",
+             ", ".join(f"{k} {v}" for k, v in sorted((s.get("reconciled") or {}).items(), key=lambda kv: -kv[1]))
+             + (f" (truth: {s['reconcile_truth']})" if s.get("reconcile_truth") else "") or "not run (--reconcile)"),
+            ("Decisions to settle", s["decisions"]),
+            ("Manual checks (grouped rows / checks)",
+             f"{s.get('manual_check_groups', s['manual_checks'])} / {s['manual_checks']}"),
+            ("Complexity", s["complexity"]),
+            ("Tabs by Incorta class", ", ".join(f"{k} {v}" for k, v in (s.get("tab_classes") or {}).items()) or "-"),
+            ("Measures by home", ", ".join(f"{k} {v}" for k, v in sorted((s.get("measures_by_home") or {}).items(),
+                                                                          key=lambda kv: -kv[1])) or "-"),
+            ("Schema prerequisites", ", ".join(f"{k} {v}" for k, v in sorted((s.get("schema_prereqs") or {}).items()))
+             or "none")]
     _set(ws, 1, 1, "Incorta build plan", font=Font(bold=True, size=12))
     for r, (k, v) in enumerate(rows[1:], start=3):
         _set(ws, r, 1, k, font=Font(bold=True))

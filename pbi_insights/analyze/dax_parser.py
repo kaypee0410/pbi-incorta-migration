@@ -6,6 +6,8 @@ function calls, VAR/RETURN, table constructors). It produces a tuple-based AST:
   ("num", 1.5) ("str", "x") ("bool", True) ("col", table, column) ("ref", name) ("table", name)
   ("name", identifier) ("func", NAME, [args]) ("bin", op, left, right) ("neg", x) ("not", x)
   ("in", x, table_expr) ("var", [(name, expr), ...], body) ("tablector", [items]) ("tuple", [items]) ("empty",)
+  ("datepart", ("col", table, column), level): T[C].[Level], a level of Power BI's auto date/time hierarchy of a date
+  column (Year, Quarter, QuarterNo, Month, MonthNo, Day, Date): a column of a hidden date table, not of T
 """
 from __future__ import annotations
 
@@ -28,9 +30,9 @@ _TOKEN_RE = re.compile(r"""
    (?P<ws>\s+)
   |(?P<comment>(?://|--)[^\n]*|/\*.*?\*/)
   |(?P<str>"(?:[^"]|"")*")
-  |(?P<qtable>'(?:[^']|'')+')(?P<qcol>\[(?:[^\]]|\]\])*\])?
+  |(?P<qtable>'(?:[^']|'')+')(?:(?P<qcol>\[(?:[^\]]|\]\])*\])(?:\s*\.\s*(?P<qlevel>\[(?:[^\]]|\]\])*\]))?)?
   |(?P<num>(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?)
-  |(?P<ident>[A-Za-z_][A-Za-z0-9_.]*)(?P<icol>\[(?:[^\]]|\]\])*\])?
+  |(?P<ident>[A-Za-z_][A-Za-z0-9_.]*)(?:(?P<icol>\[(?:[^\]]|\]\])*\])(?:\s*\.\s*(?P<ilevel>\[(?:[^\]]|\]\])*\]))?)?
   |(?P<bracket>\[(?:[^\]]|\]\])*\])
   |(?P<op>&&|\|\||<=|>=|<>|==|[-+*/^&=<>(),{}])
 """, re.S | re.X)
@@ -54,7 +56,8 @@ def tokenize(text: str) -> list[Tok]:
         elif m.group("qtable") is not None:
             table = m.group("qtable")[1:-1].replace("''", "'")
             if m.group("qcol") is not None:
-                toks.append(Tok("COL", (table, _unbracket(m.group("qcol"))), pos))
+                toks.append(Tok("COL", (table, _unbracket(m.group("qcol")))
+                                + ((_unbracket(m.group("qlevel")),) if m.group("qlevel") else ()), pos))
             else:
                 toks.append(Tok("TBL", table, pos))
         elif m.group("num") is not None:
@@ -62,7 +65,8 @@ def tokenize(text: str) -> list[Tok]:
             toks.append(Tok("NUM", float(raw) if any(c in raw for c in ".eE") else int(raw), pos))
         elif m.group("ident") is not None:
             if m.group("icol") is not None:
-                toks.append(Tok("COL", (m.group("ident"), _unbracket(m.group("icol"))), pos))
+                toks.append(Tok("COL", (m.group("ident"), _unbracket(m.group("icol")))
+                                + ((_unbracket(m.group("ilevel")),) if m.group("ilevel") else ()), pos))
             else:
                 toks.append(Tok("IDENT", m.group("ident"), pos))
         elif m.group("bracket") is not None:
@@ -213,7 +217,8 @@ class _Parser:
         if t.kind == "STR":
             return ("str", t.val)
         if t.kind == "COL":
-            return ("col", t.val[0], t.val[1])
+            col = ("col", t.val[0], t.val[1])
+            return ("datepart", col, t.val[2]) if len(t.val) > 2 else col
         if t.kind == "REF":
             return ("ref", t.val)
         if t.kind == "TBL":

@@ -13,8 +13,8 @@ import re
 from dataclasses import dataclass, field, replace
 
 from .dax_parser import DaxSyntaxError, functions_used, parse_dax
-from .ir import (Agg, BlankArith, Bin, Case, Col, CorrAgg, Fn, InList, IsNull, Lit, Lookup, Null, OuterCol, Rank,
-                 Review, SafeDiv, Scalar, Star, TimeShift, Total, Un, aggs_in, and_, cols_in, conjuncts, has_agg, has_outer,
+from .ir import (Agg, BlankArith, Bin, CalendarCount, Case, Col, CorrAgg, Fn, InList, IsNull, Lit, Lookup, Null, OuterCol, Rank,
+                 Hidden, Review, SafeDiv, Scalar, Star, TimeShift, Total, Un, aggs_in, and_, cols_in, conjuncts, has_agg, has_outer,
                  is_boolean, is_constant, override, removal_text, reviews_in, row_cols, top_aggs, transform, walk,
                  window_total_issue, windowable_total)
 from .graph import RelGraph
@@ -42,7 +42,11 @@ TIME_PART = {"DAY": "Day", "MONTH": "Month", "QUARTER": "Quarter", "YEAR": "Year
 TO_DATE = {"DATESYTD": "Year", "DATESQTD": "Quarter", "DATESMTD": "Month",
            "TOTALYTD": "Year", "TOTALQTD": "Quarter", "TOTALMTD": "Month"}
 PREVIOUS = {"PREVIOUSDAY": "Day", "PREVIOUSMONTH": "Month", "PREVIOUSQUARTER": "Quarter", "PREVIOUSYEAR": "Year"}
-SQL_GAP_PREFIXES = ("time intelligence (", "RANKX:", "REMOVEFILTERS / ALL:")
+SQL_GAP_PREFIXES = ("time intelligence (", "RANKX:", "REMOVEFILTERS / ALL:", "ISINSCOPE:",
+                    "calendar period count (")
+# automatic date / time levels SELECTEDVALUE reads (T[Date].[Level]): Power BI's hidden date table columns
+DATE_LEVEL_FNS = {"YEAR": ("YEAR",), "MONTHNO": ("MONTH",), "QUARTERNO": ("QUARTER",), "DAY": ("DAY",),
+                  "MONTH": ("TIMEFMT", "%B"), "QUARTER": ("QTR",)}
 
 
 def _blank_as(value):
@@ -111,6 +115,7 @@ class _Ctx:
     outer: tuple = ()                # tables whose direct column references mean the OUTER row
     nested: tuple = ()               # outer row contexts reachable with EARLIER
     tkeep: tuple = ()                # conditions of `pred` that come from FILTER(table): not just one column's filter
+    avars: tuple = ()                # ((name, ast), ...): the VARs as written (analyze/periods.py reads the DAX)
 
     def var(self, name: str):
         for n, v in reversed(self.vars):
@@ -255,7 +260,7 @@ class Translator:
         if k == "var":
             c = ctx
             for name, e in n[1]:
-                c = replace(c, vars=c.vars + ((name, self.tr(e, c)),))
+                c = replace(c, vars=c.vars + ((name, self.tr(e, c)),), avars=c.avars + ((name, e),))
             return self.tr(n[2], c)
         if k == "neg":
             x = self.tr(n[1], ctx)
@@ -268,6 +273,9 @@ class Translator:
             return self.binary(n[1], n[2], n[3], ctx)
         if k == "func":
             return self.func(n[1], n[2], ctx)
+        if k == "datepart":                       # which rows the hidden date table keeps depends on the visual
+            return self.review(f"auto date/time level {n[1][1]}[{n[1][2]}].[{n[2]}]: a column of Power BI's hidden "
+                               f"date table for {n[1][2]}, not of {n[1][1]}")
         return self.review(f"unsupported construct {k}")
 
     # ---- references ----------------------------------------------------------------------------------
@@ -474,8 +482,40 @@ class Translator:
         return InList(X, tuple(items))
 
     # ---- functions ---------------------------------------------------------------------------------
+    def date_level(self, n, ctx: _Ctx):
+        """T[Date].[Level] (an automatic date / time level) -> (that level of the date column, its table), or None."""
+        spec = DATE_LEVEL_FNS.get(str(n[2]).upper())
+        col = self.column_arg(n[1], ctx) if spec else None
+        if not col:
+            return None
+        c = Col(*col)
+        if spec[0] == "TIMEFMT":
+            return Fn("TIMEFMT", (c, Lit(spec[1]))), col[0]
+        if spec[0] == "QTR":
+            return Fn("CONCAT", (Lit("Qtr "), Fn("QUARTER", (c,)))), col[0]
+        return Fn(spec[0], (c,)), col[0]
+
     def func(self, name: str, args: list, ctx: _Ctx):
         a = args
+        if name in ("CALCULATE", "COUNTROWS", "SUMX") and ctx.mode == "measure" and ctx.pred is None and not ctx.calc:
+            cal = self._calendar(("func", name, args), ctx)
+            if cal is not None:
+                return cal
+        if name == "SELECTEDVALUE" and a and a[0][0] == "datepart":
+            e = self.date_level(a[0], ctx)
+            if e is not None:                         # the one value of the level: the row's / the filter's
+                expr, table = e
+                alt = self.tr(a[1], ctx) if len(a) > 1 else Null()
+                self.note("SELECTEDVALUE of a date level becomes that level of the date column (COUNT DISTINCT = 1).")
+                return Case(((Bin("=", Agg("COUNT", expr, table, True, ctx.pred), Lit(1)),
+                              Agg("MAX", expr, table, False, ctx.pred)),), alt)
+        if name == "ISINSCOPE" and len(a) == 1:
+            col = self.column_arg(a[0], ctx)
+            if col:                                   # known per visual from its grouping (Incorta formulas)
+                return Fn("ISINSCOPE", (Col(*col),))
+        level = next((x for x in a if isinstance(x, tuple) and x and x[0] == "datepart"), None)
+        if level is not None:                         # MAX(T[Date].[MonthNo]), SELECTEDVALUE(...): the level's reason
+            return self.tr(level, ctx)
         if name in AGG:
             if name in ("MIN", "MAX") and len(a) == 2:
                 return Fn("LEAST" if name == "MIN" else "GREATEST", (self.tr(a[0], ctx), self.tr(a[1], ctx)))
@@ -512,6 +552,8 @@ class Translator:
             self.pattern("Ratio")
             return SafeDiv(num, den, alt)
         if name == "IF":
+            if len(a) > 1 and _one_value_read(a[0], a[1]):      # IF(HASONEVALUE(c), VALUES(c)[, alt]) = SELECTEDVALUE
+                return self.func("SELECTEDVALUE", [a[1][2][0]] + list(a[2:3]), ctx)
             c = self.cond(a[0], ctx)
             then = self.tr(a[1], ctx) if len(a) > 1 else Null()
             other = self.tr(a[2], ctx) if len(a) > 2 else Null()
@@ -546,6 +588,13 @@ class Translator:
             self.note("SELECTEDVALUE becomes 'the single value in each row of the visual' (COUNT DISTINCT = 1).")
             return Case(((Bin("=", Agg("COUNT", Col(*col), col[0], True, ctx.pred), Lit(1)),
                           Agg("MAX", Col(*col), col[0], False, ctx.pred)),), alt)
+        if name == "ISONORAFTER":                    # one pair: a >= b (ASC, the default) / a <= b (DESC)
+            if len(a) not in (2, 3):
+                return self.review("ISONORAFTER over several pairs (a lexicographic comparison)")
+            order = str(a[2][1]).upper() if len(a) == 3 and a[2][0] in ("name", "str") else "ASC"
+            if order not in ("ASC", "DESC"):
+                return self.review(f"ISONORAFTER with sort order {order}")
+            return Bin(">=" if order == "ASC" else "<=", self.tr(a[0], ctx), self.tr(a[1], ctx))
         if name == "HASONEVALUE":
             col = self.column_arg(a[0], ctx) if a else None
             if not col:
@@ -851,7 +900,71 @@ class Translator:
             return self.review("CALCULATE evaluated per row (context transition): needs a grouped subquery")
         return self._calculate(a, ctx)
 
+    def _avar(self, ctx: _Ctx):
+        def resolve(x, depth=0):
+            while isinstance(x, tuple) and x and x[0] == "name" and depth < 10:
+                v = next((e for n, e in reversed(ctx.avars) if n.lower() == str(x[1]).lower()), None)
+                if v is None:
+                    break
+                x, depth = v, depth + 1
+            return x
+        return resolve
+
+    def _calendar(self, node, ctx: _Ctx):
+        """COUNTROWS / SUMX over the date table's rows in the anchor's period, no fact table (analyze/periods.py
+        calendar_spec) -> CalendarCount: a column of the date table's MV, read as max(). None for anything else, or
+        when its row condition does not translate."""
+        from .periods import calendar_label, calendar_spec, date_key
+        resolve = self._avar(ctx)
+        spec = calendar_spec(node, resolve, lambda n: self.column_arg(n, ctx), self.table_arg,
+                             lambda c: date_key(self.idx.model, c))
+        if spec is None:
+            return None
+        before = (len(self.acc.reviews), len(self.acc.notes))
+        rctx = replace(ctx, mode="row", host=spec.table, row_tables=(spec.table,), pred=None, any_table=False)
+        cond = None
+        for c in spec.conds:
+            cond = and_(cond, self.cond(resolve(c), rctx))
+        arg = self.tr(resolve(spec.arg), rctx) if spec.arg is not None else None
+        if any(isinstance(n, (Review, Agg, CorrAgg, Scalar, Total, TimeShift, Lookup, OuterCol))
+               for x in (cond, arg) if x is not None for n in walk(x)):
+            del self.acc.reviews[before[0]:]
+            del self.acc.notes[before[1]:]
+            return None
+        d = Col(*spec.date)
+        key = f"{spec.func}|{spec.part}|{'todate' if spec.todate else 'period'}|{d!r}|{cond!r}|{arg!r}"
+        label = calendar_label(spec, lambda n: (self.idx.column(n[1], n[2]) or (None, None))[1])
+        self.pattern("Calendar period count")
+        if spec.anchor == "SELECTEDVALUE":
+            self.note(f"the period reads SELECTEDVALUE({d.table}[{d.column}]): with several dates selected Power BI has "
+                      f"no anchor (blank); Incorta reads the insight's dates")
+        return CalendarCount(spec.table, key, label, d, spec.part, spec.todate, spec.func,
+                             Hidden(arg) if arg is not None else None, Hidden(cond) if cond is not None else None)
+
+    def _period(self, a, ctx: _Ctx):
+        """A hand-written period filter (analyze/periods.py): period to date, or the whole period n back of the
+        anchor -> TimeShift (Incorta toDate() / ago(), the period MV per insight). None for anything else."""
+        from .periods import calculate_spec
+        resolve = self._avar(ctx)
+        spec = calculate_spec(a, resolve, lambda n: self.column_arg(n, ctx), self.table_arg)
+        if spec is None:
+            return None
+        d = Col(*spec.date)
+        node = TimeShift(self.tr(a[0], ctx), d, spec.kind, spec.n, spec.part, spec.whole)
+        if spec.move:                                      # the previous year's period to date
+            m = spec.move
+            n, part = (m // 12, "Year") if m % 12 == 0 else (m // 3, "Quarter") if m % 3 == 0 else (m, "Month")
+            node = TimeShift(node, d, "ago", n, part)
+        self.pattern("Time intelligence")
+        if spec.anchor == "SELECTEDVALUE":
+            self.note(f"the date filter reads SELECTEDVALUE({d.table}[{d.column}]): with several dates selected Power BI "
+                      f"has no anchor (blank); Incorta reads the insight's date")
+        return node
+
     def _calculate(self, a, ctx: _Ctx):
+        period = self._period(a, ctx)
+        if period is not None:
+            return period
         expr, filters = a[0], a[1:]
         tfilters = []                                      # (table, condition) of FILTER(table, condition)
         new = keep = independent = shift = removed = None
@@ -1130,6 +1243,13 @@ _WORD = {"SUM": "sum of", "AVERAGE": "average of", "MIN": "minimum of", "MAX": "
          "COUNTA": "count of", "DISTINCTCOUNT": "distinct count of", "MEDIAN": "median of"}
 
 
+def _one_value_read(cond, then) -> bool:
+    """IF(HASONEVALUE(c), VALUES(c) | DISTINCT(c), ...): the one value of c, as SELECTEDVALUE(c, ...) reads it."""
+    return (isinstance(cond, tuple) and cond[:2] == ("func", "HASONEVALUE") and len(cond[2]) == 1
+            and isinstance(then, tuple) and then[0] == "func" and then[1] in ("VALUES", "DISTINCT")
+            and len(then[2]) == 1 and then[2][0] == cond[2][0] and then[2][0][0] == "col")
+
+
 def explain(n, depth: int = 0) -> str:
     """Plain-English template of a DAX expression (measure names kept, not expanded)."""
     if depth > 6:
@@ -1143,6 +1263,8 @@ def explain(n, depth: int = 0) -> str:
         return str(n[1]).upper()
     if k == "col":
         return f"{n[1]}[{n[2]}]"
+    if k == "datepart":
+        return f"{n[1][1]}[{n[1][2]}].[{n[2]}]"
     if k == "ref":
         return f"[{n[1]}]"
     if k in ("table", "name"):

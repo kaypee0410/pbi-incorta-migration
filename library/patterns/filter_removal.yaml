@@ -1,0 +1,87 @@
+family: filter_removal
+description: "ALL / ALLEXCEPT / REMOVEFILTERS / ALLSELECTED: a level-based total, or (when the removed column is a slicer / filter of the tab) an insight over a result set that ignores that dashboard filter."
+patterns:
+  - id: filter_removal
+    order: 80
+    title: "Total at a coarser grain"
+    dax_shape:
+      description: "ALL / ALLEXCEPT / REMOVEFILTERS / ALLSELECTED (totals, share of total)"
+      detector: {kind: functions, groups: [removal]}
+      applies_to: [measure]
+    context:
+      - "not the table RANKX / TOPN rank (RANKX(ALL(c), ...)): that is the ranked set, not a removal"
+      - "not the FILTER(ALL(date)) of a running total"
+      - "no slicer, page / report filter or visual filter of the tab sets a removed column (else ignore_filter)"
+    home: level_based
+    reason: "a total at a coarser grain; groupBy columns must be the insight's leading grouping columns, in order"
+    needs_check: false
+    implementations:
+      - layer: insight
+        incorta: "sum(x, groupBy(...))"
+        sql_template: null
+        result_set: null
+    checks:
+      leading_columns: "{text} keeps {kept}, not the leading grouping columns of the visual ({grouping})"
+      unresolved: "{text}: argument(s) not in the model ({unresolved})"
+      visual: "{visual}: {check}"
+    texts:
+      note_allselected: "level-based measure: groupBy() lists the insight's grouping columns that Power BI keeps (same order). Dashboard filters apply in Incorta, and ALLSELECTED keeps the slicers in Power BI too"
+      note_level_based: "level-based measure: groupBy() lists the insight's grouping columns that Power BI keeps (same order); no slicer or filter on its tabs sets the columns it removes"
+      write_it: "(write it: see the DAX)"
+    known_differences:
+      - "groupBy() keeps the insight's leading grouping columns: a removal that keeps a later column needs the columns reordered (check)."
+      - "ALLSELECTED keeps the slicers in Power BI and in Incorta: no difference."
+    sources: [incorta-aggregation, dax-semantics]
+    verified: {tests: [tests/test_filter_removal_matrix.py, tests/test_all_removefilters.py, tests/test_incorta_homes.py], reports_hit: 6, measures_hit: 23, reconciled_match: 2, reconciled_accepted: 1, reconciled_unexplained: 1, reconciled_not_run: 24}
+
+  - id: ignore_filter
+    order: 210
+    title: "Ignores a dashboard filter"
+    dax_shape:
+      description: "ALL / ALLEXCEPT / REMOVEFILTERS on columns a slicer or filter of the tab sets"
+      detector: {kind: context, name: ignore_filter}
+      applies_to: [measure]
+    context:
+      - "a removal (not ALLSELECTED) clears a column that a slicer, a page / report filter or the visual's own filter sets"
+      - "the visual does not group by that column"
+      - "a TOPN / per-entity measure keeps its own result set (and gets a check to leave the filter out of it)"
+    home: result_set
+    reason: "Incorta has no per-measure 'ignore dashboard filter': the result set leaves the filter out and the insight over it applies it"
+    needs_check: false
+    implementations:
+      - layer: result_set
+        incorta: "result set without those dashboard filters; sum(x, groupBy(...)) in the insight over it"
+        sql_template: null
+        result_set: "group by the kept columns, the visual's other columns, then the removed filtered columns; the dashboard filters on the removed columns NOT applied; base measures and <leaf>_All = sum(<leaf>, groupBy(<kept>)); the insight applies the removed-column filters only to choose rows and reads max(<leaf>_All)"
+    checks:
+      total_unchanged: "the total must not change when the {columns} filter changes"
+      total_marker: "the total must not change"
+      own_result_set: "{visual}: Power BI ignores the {columns} filter here: leave it out of the result set and apply it in the insight over it"
+      manual_object: "Measures {measures} (insights {insights})"
+      manual_issue: "ALL / REMOVEFILTERS / ALLEXCEPT ignores the slicer / filter on {columns} in Power BI; Incorta has no per-measure 'ignore dashboard filter'"
+      manual_impact: "the total (share, benchmark) follows the dashboard filter in Incorta, not in Power BI"
+      manual_action: "1. per insight, build the result set in the Result set column of Incorta Insights: group by the columns Power BI keeps first (groupBy needs the leading columns), then the insight's other columns, then {columns}; leave the dashboard filters on {columns} out of it and apply all others; add the base measures and, for each base measure of {own}, a column <measure>_All = sum(<measure>, groupBy(<columns Power BI keeps>)). 2. build the insight on the result set: group by the insight's columns, apply the {columns} filters only to choose rows (a card with no grouping on them whose measures all ignore them: apply them nowhere), and read the totals as max(<measure>_All){users}. 3. check: the total must not change when the {columns} filter changes"
+      manual_users: "; compute {users} in the same insight"
+      manual_own_default: "the total"
+      manual_risk: "Medium"
+    texts:
+      base_measure: "{measure} (its aggregate, without the filter removal)"
+      function_user: "computed in the insight over the result set"
+      placement: "Insight over a result set (ignores the {filters} filter; {insights})"
+      note: "ignores the {filters} filter in Power BI; Incorta has no per-measure 'ignore dashboard filter', so {insights} compute it in an insight over a result set without that filter (Incorta Insights, Result set)"
+      measure_ref: "{measure} (insight over the result set)"
+      result_set_name: "{insight}_RS"
+      result_set_default: "the result set"
+      formula_leaf: "sum({rs}.{leaf})"
+      formula_total: "max({rs}.{leaf}_All)"
+      formula_own_total: "max({rs}.{column})"
+      write_over: "(write it over {rs}: the totals are max({rs}.<measure>_All))"
+      spec: "Result set {rs}: group by {group} (the columns Power BI keeps first); columns {columns}; dashboard filters on {removed} NOT applied to the result set; all other dashboard filters applied. Insight on {rs}: group by {insight_group}; {where}; the totals are max({rs}.<measure>_All) (formulas in the Formulas column){users}. Check: {check}"
+      spec_no_columns: "(base measures)"
+      spec_where_nowhere: "apply the {removed} filter nowhere (the card shows totals only)"
+      spec_where_rows: "apply the {removed} filter here only to choose rows"
+      spec_users: "; {users} computed in the same insight"
+    known_differences:
+      - "A (Blank) member of the removed column: the result set has no row for it when no fact row carries it."
+    sources: [practice, incorta-result-sets, incorta-aggregation]
+    verified: {tests: [tests/test_ignore_filter.py, tests/test_incorta_tabs.py], reports_hit: 4, measures_hit: 11, reconciled_match: 1, reconciled_accepted: 1, reconciled_unexplained: 2, reconciled_not_run: 9}

@@ -1,0 +1,90 @@
+family: per_entity
+description: "Two-step queries: a measure evaluated per entity then aggregated again, a running total, an aggregate per row of another table. Home: an insight over a result set (a result set is limited to its insight)."
+patterns:
+  - id: per_entity
+    order: 170
+    title: "A measure per entity, aggregated again"
+    dax_shape:
+      description: "SUMX / AVERAGEX / MAXX ... over VALUES / SUMMARIZE of a column with a measure inside"
+      detector: {kind: shape, name: per_entity}
+      applies_to: [measure]
+    context:
+      - "a visual whose grouping holds every key of the iterator (the same column, or the other end of a relationship) runs over one entity per cell: an insight formula there (collapsed_on)"
+      - "a SUMX over scope combos with a scope flag is a plain sum"
+    home: result_set
+    reason: "a measure evaluated per entity, then aggregated again"
+    needs_check: false
+    implementations:
+      - layer: result_set
+        incorta: "insight over a result set"
+        sql_template: null
+        result_set: "group by the iterator's keys (and the visual's columns); the inner measure as a column; the insight aggregates it again"
+    texts:
+      detail: "{iterator} over {table}{per_row}"
+      detail_per_row: " with a measure per row"
+      detail_scope: "{iterator} over the {x} scope combos: a result set grouped by {keys}"
+      detail_scope_default: "the scope columns"
+      result_set_cell: "group by {group}; measures {measures}"
+    known_differences: []
+    sources: [incorta-result-sets]
+    verified: {tests: [tests/test_tabs.py, tests/test_incorta_homes.py], reports_hit: 3, measures_hit: 19, reconciled_match: 0, reconciled_accepted: 0, reconciled_unexplained: 0, reconciled_not_run: 23}
+
+  - id: running_total
+    order: 190
+    title: "Running total"
+    dax_shape:
+      description: "CALCULATE with FILTER(ALL(date), date <= MAX(date)), or FILTER(ALLSELECTED(date), ISONORAFTER(date, MAX(date), DESC)) (the quick-measure form)"
+      detector: {kind: shape, name: running_total}
+      applies_to: [measure]
+    context: ["the FILTER(ALL(d)) of a running total is not a level-based total: the filter_removal match on ALL / ALLSELECTED / REMOVEFILTERS is dropped"]
+    home: result_set
+    reason: "a running total needs a two-step query"
+    needs_check: false
+    implementations:
+      - layer: result_set
+        incorta: "insight over a result set (running total)"
+        sql_template: null
+        result_set: "the measure per date; the insight sums the rows up to each date"
+    texts:
+      detail: "FILTER({table}, ...) compares {column} with a moving bound"
+    known_differences: []
+    sources: [incorta-result-sets]
+    verified: {tests: [tests/test_incorta_homes.py], reports_hit: 2, measures_hit: 3, reconciled_match: 0, reconciled_accepted: 0, reconciled_unexplained: 0, reconciled_not_run: 13}
+
+  - id: relatedtable
+    order: 200
+    title: "RELATEDTABLE in a measure"
+    dax_shape:
+      description: "RELATEDTABLE in a measure"
+      detector: {kind: functions, groups: [relatedtable]}
+      applies_to: [measure]
+    context: []
+    home: result_set
+    reason: "an aggregate per row of another table"
+    needs_check: true
+    implementations:
+      - layer: result_set
+        incorta: "insight over a result set"
+        sql_template: null
+        result_set: null
+    known_differences: []
+    sources: [incorta-result-sets]
+    verified: {tests: [tests/test_incorta_homes.py], reports_hit: 0, measures_hit: 0, reconciled_match: 0, reconciled_accepted: 0, reconciled_unexplained: 0, reconciled_not_run: 0}
+
+  - id: result_set_reuse
+    title: "One result-set measure in many visuals"
+    dax_shape:
+      description: "A result-set measure (its own rule) used by TAB_MV_REUSE_MIN visuals or more on one tab"
+      detector: {kind: tab, name: "TabAnalyzer.tab (result-set reuse)"}
+      applies_to: [tab]
+    context: ["an ignore_filter result set belongs to one visual: it does not count as reuse"]
+    implementations:
+      - layer: mv
+        incorta: "tab MV"
+        sql_template: null
+        result_set: null
+    texts:
+      reason: "{measure} needs a result set and {n} visuals use it (TAB_MV_REUSE_MIN={reuse_min}); one result set feeds one insight"
+    known_differences: []
+    sources: [incorta-result-sets]
+    verified: {tests: [tests/test_tabs.py], reports_hit: 1, measures_hit: 0, reconciled_match: 0, reconciled_accepted: 0, reconciled_unexplained: 0, reconciled_not_run: 0}

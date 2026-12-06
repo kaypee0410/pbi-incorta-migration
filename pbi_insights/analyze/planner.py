@@ -236,6 +236,7 @@ class Planner:
     # ---- one visual ----------------------------------------------------------------------------------
     def plan_visual(self, v: dict, page_filters: list, report_filters: list, slicer_filters: list) -> dict:
         base = {"id": v["id"], "page": v["page"], "title": v["title"], "visual_type": v["visual_type"],
+                "slicer_single": v.get("slicer_single"), "slicer_mode": v.get("slicer_mode"),
                 "generic_type": v["generic_type"], "notes": [], "reviews": [], "sql": "", "dims": [], "measures": [],
                 "filters": [], "lineage": []}
         tools = TOOL_VISUALS.get(v["visual_type"], ("Closest native chart",) * 3)
@@ -312,6 +313,19 @@ class Planner:
             if f.get("field_kind") == "Measure":
                 base["reviews"].append(f"{f['level']} filter on a measure ({f['condition']}): apply it after aggregation")
                 continue
+            if f.get("filter_type") == "TopN" and f.get("topn"):
+                t = f["topn"]
+                res = self.idx.column(t["table"], t["column"])
+                by = t.get("by") or {}
+                name = self.idx.measure(by.get("field")) if by.get("kind") == "Measure" else None
+                if res and name:
+                    base["topn"] = {"n": t["n"], "desc": t["desc"], "table": res[0], "column": res[1],
+                                    "measure": name, "level": f["level"]}
+                    word = "Top" if t["desc"] else "Bottom"
+                    base["reviews"].append(f"{word} N {t['n']} by {name} on {res[0]}[{res[1]}]: the reference SQL "
+                                           f"does not apply it (keep the rows ranked within N)")
+                    ftexts.append(f"{f['level']}: {f['condition']}")
+                    continue
             if f.get("filter_type") in ("TopN", "RelativeDate", "RelativeTime"):
                 base["reviews"].append(f"{f['filter_type']} filter ({f['condition']}) needs manual SQL")
                 if f.get("filter_type") == "TopN" and any(windowable_total(x) for m in measures for x in walk(m.ir)):

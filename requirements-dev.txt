@@ -1,1 +1,2 @@
 pytest>=8
+jsonschema>=4.18     # validates library/ against library/schema.json (tests/test_library.py)

@@ -1,0 +1,50 @@
+family: ratio
+description: "Scalar logic over aggregates (DIVIDE, IF, SWITCH, arithmetic on measures) and where the formula is written."
+patterns:
+  - id: ratio_logic
+    order: 50
+    title: "Ratio and scalar logic"
+    dax_shape:
+      description: "DIVIDE, IF, SWITCH and arithmetic on measures"
+      detector: {kind: functions, groups: [scalar_logic]}
+      applies_to: [measure]
+    context: []
+    home: insight_formula
+    reason: "scalar logic over aggregates"
+    needs_check: false
+    implementations:
+      - layer: insight
+        incorta: "formula in the measure tray (x / y, if(), case())"
+        sql_template: null
+        result_set: null
+      - layer: business_view
+        incorta: "a business view formula when two or more insights (or other measures) use it"
+        sql_template: null
+        result_set: null
+    texts:
+      placement_insight: "Insight formula ({insight})"
+      placement_bv: "Business view formula ({business_schema}.{view})"
+      placement_per_insight: "Insight formula (groupBy uses the insight's columns)"
+    known_differences:
+      - "DIVIDE(x, 0) is BLANK in Power BI: the Incorta formula is if(y != 0, x / y, null)."
+    sources: [incorta-aggregation, practice]
+    verified: {tests: [tests/test_incorta.py, tests/test_incorta_homes.py], reports_hit: 9, measures_hit: 108, reconciled_match: 10, reconciled_accepted: 1, reconciled_unexplained: 3, reconciled_not_run: 472}
+
+  - id: arithmetic
+    title: "Arithmetic on measures and literals (default)"
+    dax_shape:
+      description: "Arithmetic on measures and literals"
+      detector: {kind: default}
+      applies_to: [measure]
+    context: ["no rule of the table matches the measure's own DAX"]
+    home: insight_formula
+    reason: "scalar logic over aggregates"
+    needs_check: false
+    implementations:
+      - layer: insight
+        incorta: "formula in the measure tray"
+        sql_template: null
+        result_set: null
+    known_differences: []
+    sources: [incorta-aggregation]
+    verified: {tests: [tests/test_incorta_homes.py], reports_hit: 7, measures_hit: 62, reconciled_match: 10, reconciled_accepted: 0, reconciled_unexplained: 0, reconciled_not_run: 11}

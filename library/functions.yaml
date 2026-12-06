@@ -1,0 +1,1026 @@
+# DAX function -> Incorta formula, Spark SQL, the layers where Incorta can compute it.
+# The engine reads `groups` (the function sets of the pattern detectors), `classified` (false: a measure
+# using it is unclassified, home todo), `implicit` (a visual's implicit aggregate) and `prereq` (relationship
+# functions: a schema prerequisite). `incorta` / `spark_sql` / `layers` / `notes` are the reference for a
+# reviewer and for new patterns. Placeholders: {x} a column, {expr} a row expression, {date} the date column.
+# Layers: physical_formula, business_view, insight, result_set, mv (incorta_capabilities.yaml).
+version: 1
+functions:
+  ABS:
+    groups: [simple_scalar]
+    incorta: "abs({x})"
+    spark_sql: "ABS({x})"
+    layers: [physical_formula, business_view, insight, result_set, mv]
+    sources: [incorta-date]
+  ADDCOLUMNS:
+    groups: [entity_table, computed_table]
+    incorta: null
+    spark_sql: null
+    layers: []
+  ALL:
+    groups: [removal, table_valued]
+    incorta: "sum({x}, groupBy({kept columns}))"
+    spark_sql: "{AGG}({x}) OVER (PARTITION BY {kept columns})"
+    layers: [business_view, insight, result_set, mv]
+    notes: "a total at a coarser grain; groupBy columns must be the insight's leading grouping columns"
+    sources: [incorta-aggregation]
+  ALLCROSSFILTERED:
+    groups: [removal]
+    incorta: null
+    spark_sql: null
+    layers: [business_view, insight, result_set, mv]
+    notes: "a total at a coarser grain; groupBy columns must be the insight's leading grouping columns"
+    sources: [incorta-aggregation]
+  ALLEXCEPT:
+    groups: [removal]
+    incorta: "sum({x}, groupBy({kept columns}))"
+    spark_sql: "{AGG}({x}) OVER (PARTITION BY {kept columns})"
+    layers: [business_view, insight, result_set, mv]
+    notes: "a total at a coarser grain; groupBy columns must be the insight's leading grouping columns"
+    sources: [incorta-aggregation]
+  ALLNOBLANKROW:
+    groups: [removal]
+    incorta: null
+    spark_sql: null
+    layers: [business_view, insight, result_set, mv]
+    notes: "a total at a coarser grain; groupBy columns must be the insight's leading grouping columns"
+    sources: [incorta-aggregation]
+  ALLSELECTED:
+    groups: [removal, table_valued]
+    incorta: "sum({x}, groupBy({kept columns}))"
+    spark_sql: null
+    layers: [business_view, insight, result_set, mv]
+    notes: "a total at a coarser grain; groupBy columns must be the insight's leading grouping columns"
+    sources: [incorta-aggregation]
+  AND:
+    groups: [scalar_logic]
+    incorta: "and({a}, {b})"
+    spark_sql: "{a} AND {b}"
+    layers: [physical_formula, business_view, insight, result_set, mv]
+  APPROXIMATEDISTINCTCOUNT:
+    groups: [distinct_count]
+    incorta: "distinct({x})"
+    spark_sql: null
+    layers: [business_view, insight, result_set, mv]
+    sources: [incorta-aggregation]
+  AVERAGE:
+    groups: [aggregate, calc_aggregating]
+    incorta: "average({x})"
+    spark_sql: "AVG({x})"
+    layers: [business_view, insight, result_set, mv]
+    implicit: {name: Average, incorta_function: "average()"}
+    sources: [incorta-aggregation]
+  AVERAGEX:
+    groups: [iterator, calc_aggregating]
+    incorta: "average({expr})"
+    spark_sql: "AVG({expr})"
+    layers: [business_view, insight, result_set, mv]
+    sources: [incorta-aggregation]
+  BLANK:
+    groups: [scalar_logic]
+    incorta: "null"
+    spark_sql: "NULL"
+    layers: [physical_formula, business_view, insight, result_set, mv]
+  CALCULATE:
+    groups: [filter_context, calc_aggregating]
+    incorta: "{agg}(if({filter}, {x}, null))"
+    spark_sql: "{AGG}(CASE WHEN {filter} THEN {x} END)"
+    layers: [business_view, insight, result_set, mv]
+  CALCULATETABLE:
+    groups: [filter_context, table_valued, calc_aggregating]
+    incorta: null
+    spark_sql: null
+    layers: [business_view, insight, result_set, mv]
+  CALENDAR:
+    groups: [scalar]
+    incorta: null
+    spark_sql: null
+    layers: [physical_formula, business_view, insight, result_set, mv]
+    sources: [incorta-date]
+  CALENDARAUTO:
+    groups: [scalar]
+    incorta: null
+    spark_sql: null
+    layers: [physical_formula, business_view, insight, result_set, mv]
+    sources: [incorta-date]
+  CEILING:
+    groups: [scalar]
+    incorta: null
+    spark_sql: null
+    layers: [physical_formula, business_view, insight, result_set, mv]
+    sources: [incorta-date]
+  CLOSINGBALANCEMONTH:
+    groups: [other_time]
+    incorta: null
+    spark_sql: null
+    layers: [insight, mv]
+  CLOSINGBALANCEQUARTER:
+    groups: [other_time]
+    incorta: null
+    spark_sql: null
+    layers: [insight, mv]
+  CLOSINGBALANCEYEAR:
+    groups: [other_time]
+    incorta: null
+    spark_sql: null
+    layers: [insight, mv]
+  COALESCE:
+    groups: [scalar_logic]
+    incorta: "if(isNull({a}), {b}, {a})"
+    spark_sql: "COALESCE({a}, {b})"
+    layers: [physical_formula, business_view, insight, result_set, mv]
+  CONCATENATE:
+    groups: [scalar]
+    incorta: "concat({a}, {b})"
+    spark_sql: "CONCAT({a}, {b})"
+    layers: [physical_formula, business_view, insight, result_set, mv]
+    sources: [incorta-date]
+  CONCATENATEX:
+    groups: [scalar]
+    incorta: null
+    spark_sql: null
+    layers: [physical_formula, business_view, insight, result_set, mv]
+    sources: [incorta-date]
+  CONTAINS:
+    groups: [scalar]
+    incorta: null
+    spark_sql: null
+    layers: [physical_formula, business_view, insight, result_set, mv]
+    sources: [incorta-date]
+  CONTAINSSTRING:
+    groups: [scalar]
+    incorta: null
+    spark_sql: null
+    layers: [physical_formula, business_view, insight, result_set, mv]
+    sources: [incorta-date]
+  COUNT:
+    groups: [aggregate, calc_aggregating]
+    incorta: "count({x})"
+    spark_sql: "COUNT({x})"
+    layers: [business_view, insight, result_set, mv]
+    implicit: {name: Count, incorta_function: "count()"}
+    sources: [incorta-aggregation]
+  COUNTA:
+    groups: [aggregate, calc_aggregating]
+    incorta: "count({x})"
+    spark_sql: "COUNT({x})"
+    layers: [business_view, insight, result_set, mv]
+    sources: [incorta-aggregation]
+  COUNTAX:
+    groups: [iterator, calc_aggregating]
+    incorta: "count({expr})"
+    spark_sql: "COUNT({expr})"
+    layers: [business_view, insight, result_set, mv]
+    sources: [incorta-aggregation]
+  COUNTBLANK:
+    groups: [row_count, calc_aggregating]
+    incorta: "sum(if(isNull({x}), 1, 0))"
+    spark_sql: null
+    layers: [business_view, insight, result_set, mv]
+    sources: [incorta-aggregation]
+  COUNTROWS:
+    groups: [row_count, calc_aggregating]
+    incorta: "count({table key})"
+    spark_sql: "COUNT(*)"
+    layers: [business_view, insight, result_set, mv]
+    sources: [incorta-aggregation]
+  COUNTX:
+    groups: [iterator, calc_aggregating]
+    incorta: "count({expr})"
+    spark_sql: "COUNT({expr})"
+    layers: [business_view, insight, result_set, mv]
+    sources: [incorta-aggregation]
+  CROSSFILTER:
+    groups: [relationship]
+    incorta: null
+    spark_sql: null
+    layers: [mv]
+    prereq: {type: base_table, template: "set {many} as the base table of the insight so the filter on {many} reaches {one} (CROSSFILTER ... Both)"}
+    notes: "a schema prerequisite (join, flag column, base table or alias), not a home"
+  CROSSJOIN:
+    groups: [table_build, entity_table]
+    incorta: null
+    spark_sql: null
+    layers: [mv]
+    notes: "builds a table inside the measure: an MV"
+  DATATABLE:
+    groups: [table_build]
+    incorta: null
+    spark_sql: null
+    layers: [mv]
+    notes: "builds a table inside the measure: an MV"
+  DATE:
+    groups: [scalar]
+    incorta: "date({y}, {m}, {d})"
+    spark_sql: null
+    layers: [physical_formula, business_view, insight, result_set, mv]
+    sources: [incorta-date]
+  DATEADD:
+    groups: [time_shift]
+    incorta: "ago({date}, {n}, {datePart})"
+    spark_sql: "add_months({date}, {months}) (prior-period MV, sql/prior_period_block.sql)"
+    layers: [insight, mv]
+    notes: "fiscal years and custom calendars: check (the docs do not cover them)"
+    sources: [incorta-analytic]
+  DATEDIFF:
+    groups: [scalar]
+    incorta: null
+    spark_sql: null
+    layers: [physical_formula, business_view, insight, result_set, mv]
+    sources: [incorta-date]
+  DATESBETWEEN:
+    groups: [window, entity_table]
+    incorta: null
+    spark_sql: null
+    layers: [insight, mv]
+    sources: [incorta-analytic]
+  DATESINPERIOD:
+    groups: [window, entity_table]
+    incorta: null
+    spark_sql: null
+    layers: [insight, mv]
+    sources: [incorta-analytic]
+  DATESMTD:
+    groups: [to_date, entity_table]
+    incorta: "toDate({date}, \"Month\")"
+    spark_sql: null
+    layers: [insight, mv]
+    sources: [incorta-analytic]
+  DATESQTD:
+    groups: [to_date, entity_table]
+    incorta: "toDate({date}, \"Quarter\")"
+    spark_sql: null
+    layers: [insight, mv]
+    sources: [incorta-analytic]
+  DATESYTD:
+    groups: [to_date, entity_table]
+    incorta: "toDate({date}, \"Year\")"
+    spark_sql: null
+    layers: [insight, mv]
+    sources: [incorta-analytic]
+  DAY:
+    groups: [simple_scalar]
+    incorta: "day({x})"
+    spark_sql: "DAY({x})"
+    layers: [physical_formula, business_view, insight, result_set, mv]
+    sources: [incorta-date]
+  DISTINCT:
+    groups: [filter_context, table_valued, entity_table]
+    incorta: null
+    spark_sql: null
+    layers: [business_view, insight, result_set, mv]
+  DISTINCTCOUNT:
+    groups: [distinct_count, calc_aggregating]
+    incorta: "distinct({x})"
+    spark_sql: "COUNT(DISTINCT {x})"
+    layers: [business_view, insight, result_set, mv]
+    implicit: {name: CountDistinct, incorta_function: "distinct()"}
+    sources: [incorta-aggregation]
+  DISTINCTCOUNTNOBLANK:
+    groups: [distinct_count, calc_aggregating]
+    incorta: "distinct({x})"
+    spark_sql: "COUNT(DISTINCT {x})"
+    layers: [business_view, insight, result_set, mv]
+    sources: [incorta-aggregation]
+  DIVIDE:
+    groups: [scalar_logic]
+    incorta: "if({den} != 0, {num} / {den}, {alternate})"
+    spark_sql: "CASE WHEN {den} <> 0 THEN {num} / {den} END"
+    layers: [physical_formula, business_view, insight, result_set, mv]
+  EARLIER:
+    groups: [scalar]
+    incorta: null
+    spark_sql: null
+    layers: [physical_formula, business_view, insight, result_set, mv]
+    sources: [incorta-date]
+  EARLIEST:
+    groups: [scalar]
+    incorta: null
+    spark_sql: null
+    layers: [physical_formula, business_view, insight, result_set, mv]
+    sources: [incorta-date]
+  EDATE:
+    groups: [simple_scalar]
+    incorta: null
+    spark_sql: null
+    layers: [physical_formula, business_view, insight, result_set, mv]
+    sources: [incorta-date]
+  ENDOFMONTH:
+    groups: [other_time]
+    incorta: null
+    spark_sql: null
+    layers: [insight, mv]
+  ENDOFQUARTER:
+    groups: [other_time]
+    incorta: null
+    spark_sql: null
+    layers: [insight, mv]
+  ENDOFYEAR:
+    groups: [other_time]
+    incorta: null
+    spark_sql: null
+    layers: [insight, mv]
+  EOMONTH:
+    groups: [simple_scalar]
+    incorta: null
+    spark_sql: null
+    layers: [physical_formula, business_view, insight, result_set, mv]
+    sources: [incorta-date]
+  EXCEPT:
+    groups: [table_build]
+    incorta: null
+    spark_sql: null
+    layers: [mv]
+    notes: "builds a table inside the measure: an MV"
+  EXP:
+    groups: [simple_scalar]
+    incorta: null
+    spark_sql: null
+    layers: [physical_formula, business_view, insight, result_set, mv]
+    sources: [incorta-date]
+  "FALSE":
+    groups: [scalar]
+    incorta: null
+    spark_sql: null
+    layers: [physical_formula, business_view, insight, result_set, mv]
+    sources: [incorta-date]
+  FILTER:
+    groups: [filter_context, calc_aggregating]
+    incorta: "if({condition}, ...)"
+    spark_sql: null
+    layers: [business_view, insight, result_set, mv]
+  FILTERS:
+    groups: [table_valued]
+    classified: false
+    incorta: null
+    spark_sql: null
+    layers: []
+  FIND:
+    groups: [scalar]
+    incorta: null
+    spark_sql: null
+    layers: [physical_formula, business_view, insight, result_set, mv]
+    sources: [incorta-date]
+  FIRSTDATE:
+    groups: [other_time]
+    incorta: null
+    spark_sql: null
+    layers: [insight, mv]
+  FLOOR:
+    groups: [scalar]
+    incorta: null
+    spark_sql: null
+    layers: [physical_formula, business_view, insight, result_set, mv]
+    sources: [incorta-date]
+  FORMAT:
+    groups: [scalar]
+    incorta: "formatDate({x}, '{java pattern}')"
+    spark_sql: null
+    layers: [physical_formula, business_view, insight, result_set, mv]
+    sources: [incorta-date]
+  GENERATE:
+    groups: [table_build, entity_table]
+    incorta: null
+    spark_sql: null
+    layers: [mv]
+    notes: "builds a table inside the measure: an MV"
+  GENERATEALL:
+    groups: [table_build]
+    incorta: null
+    spark_sql: null
+    layers: [mv]
+    notes: "builds a table inside the measure: an MV"
+  GENERATESERIES:
+    groups: [table_build]
+    incorta: null
+    spark_sql: null
+    layers: [mv]
+    notes: "builds a table inside the measure: an MV"
+  GROUPBY:
+    groups: [entity_table, computed_table]
+    incorta: null
+    spark_sql: null
+    layers: []
+  HASONEFILTER:
+    groups: [selector]
+    incorta: null
+    spark_sql: null
+    layers: []
+    notes: "reads the user's selection: a presentation variable or a filter (decide)"
+  HASONEVALUE:
+    groups: [selector]
+    incorta: null
+    spark_sql: null
+    layers: []
+    notes: "reads the user's selection: a presentation variable or a filter (decide)"
+  HOUR:
+    groups: [simple_scalar]
+    incorta: null
+    spark_sql: null
+    layers: [physical_formula, business_view, insight, result_set, mv]
+    sources: [incorta-date]
+  IF:
+    groups: [scalar_logic]
+    incorta: "if({cond}, {then}, {else})"
+    spark_sql: "CASE WHEN {cond} THEN {then} ELSE {else} END"
+    layers: [physical_formula, business_view, insight, result_set, mv]
+  IFERROR:
+    groups: [scalar_logic]
+    incorta: "if(isNull({x}), {alternate}, {x})"
+    spark_sql: null
+    layers: [physical_formula, business_view, insight, result_set, mv]
+  IN:
+    groups: [scalar]
+    incorta: "inList({x}, {values})"
+    spark_sql: "{x} IN ({values})"
+    layers: [physical_formula, business_view, insight, result_set, mv]
+    sources: [incorta-date]
+  INT:
+    groups: [simple_scalar]
+    incorta: null
+    spark_sql: null
+    layers: [physical_formula, business_view, insight, result_set, mv]
+    sources: [incorta-date]
+  INTERSECT:
+    groups: [table_build]
+    incorta: null
+    spark_sql: null
+    layers: [mv]
+    notes: "builds a table inside the measure: an MV"
+  ISBLANK:
+    groups: [scalar_logic]
+    incorta: "isNull({x})"
+    spark_sql: "{x} IS NULL"
+    layers: [physical_formula, business_view, insight, result_set, mv]
+  ISONORAFTER:
+    groups: [scalar]
+    incorta: null
+    spark_sql: null
+    layers: [result_set, mv]
+    notes: "ISONORAFTER(d, MAX(d), DESC) in FILTER(ALLSELECTED(d), ...) is d <= MAX(d) (ASC: d >= MAX(d)): a running total (running_total)"
+    sources: [incorta-result-sets]
+  ISCROSSFILTERED:
+    groups: [selector]
+    incorta: null
+    spark_sql: null
+    layers: []
+    notes: "reads the user's selection: a presentation variable or a filter (decide)"
+  ISERROR:
+    groups: [scalar]
+    incorta: null
+    spark_sql: null
+    layers: [physical_formula, business_view, insight, result_set, mv]
+    sources: [incorta-date]
+  ISFILTERED:
+    groups: [selector]
+    incorta: null
+    spark_sql: null
+    layers: []
+    notes: "reads the user's selection: a presentation variable or a filter (decide)"
+  ISINSCOPE:
+    groups: [selector]
+    incorta: null
+    spark_sql: null
+    layers: []
+    notes: "reads the user's selection: a presentation variable or a filter (decide)"
+  ISNUMBER:
+    groups: [scalar]
+    incorta: null
+    spark_sql: null
+    layers: [physical_formula, business_view, insight, result_set, mv]
+    sources: [incorta-date]
+  ISTEXT:
+    groups: [scalar]
+    incorta: null
+    spark_sql: null
+    layers: [physical_formula, business_view, insight, result_set, mv]
+    sources: [incorta-date]
+  KEEPFILTERS:
+    groups: [filter_context]
+    incorta: null
+    spark_sql: null
+    layers: [business_view, insight, result_set, mv]
+  LASTDATE:
+    groups: [other_time]
+    incorta: null
+    spark_sql: null
+    layers: [insight, mv]
+  LEFT:
+    groups: [scalar]
+    incorta: "substring({x}, 0, {n})"
+    spark_sql: null
+    layers: [physical_formula, business_view, insight, result_set, mv]
+    sources: [incorta-date]
+  LEN:
+    groups: [simple_scalar]
+    incorta: "length({x})"
+    spark_sql: "LENGTH({x})"
+    layers: [physical_formula, business_view, insight, result_set, mv]
+    sources: [incorta-date]
+  LN:
+    groups: [simple_scalar]
+    incorta: null
+    spark_sql: null
+    layers: [physical_formula, business_view, insight, result_set, mv]
+    sources: [incorta-date]
+  LOG10:
+    groups: [simple_scalar]
+    incorta: null
+    spark_sql: null
+    layers: [physical_formula, business_view, insight, result_set, mv]
+    sources: [incorta-date]
+  LOOKUPVALUE:
+    groups: [lookup]
+    incorta: "lookup({result}, {key}, {value})"
+    spark_sql: "(SELECT {result} FROM {table} WHERE {key} = {value})"
+    layers: [physical_formula, business_view, insight, result_set, mv]
+    sources: [incorta-misc]
+  LOWER:
+    groups: [simple_scalar]
+    incorta: "lower({x})"
+    spark_sql: "LOWER({x})"
+    layers: [physical_formula, business_view, insight, result_set, mv]
+    sources: [incorta-date]
+  MAX:
+    groups: [aggregate, calc_aggregating]
+    incorta: "max({x})"
+    spark_sql: "MAX({x})"
+    layers: [business_view, insight, result_set, mv]
+    implicit: {name: Max, incorta_function: "max()"}
+    sources: [incorta-aggregation]
+  MAXA:
+    groups: [scalar]
+    incorta: null
+    spark_sql: null
+    layers: [physical_formula, business_view, insight, result_set, mv]
+    sources: [incorta-date]
+  MAXX:
+    groups: [iterator, calc_aggregating]
+    incorta: "max({expr})"
+    spark_sql: "MAX({expr})"
+    layers: [business_view, insight, result_set, mv]
+    sources: [incorta-aggregation]
+  MEDIAN:
+    groups: [aggregate, calc_aggregating]
+    incorta: "median({x})"
+    spark_sql: "PERCENTILE_CONT(0.5) WITHIN GROUP (ORDER BY {x})"
+    layers: [business_view, insight, result_set, mv]
+    implicit: {name: Median, incorta_function: "median()"}
+    sources: [incorta-aggregation]
+  MEDIANX:
+    groups: [iterator, calc_aggregating]
+    incorta: "median({expr})"
+    spark_sql: null
+    layers: [business_view, insight, result_set, mv]
+    sources: [incorta-aggregation]
+  MID:
+    groups: [scalar]
+    incorta: null
+    spark_sql: null
+    layers: [physical_formula, business_view, insight, result_set, mv]
+    sources: [incorta-date]
+  MIN:
+    groups: [aggregate, calc_aggregating]
+    incorta: "min({x})"
+    spark_sql: "MIN({x})"
+    layers: [business_view, insight, result_set, mv]
+    implicit: {name: Min, incorta_function: "min()"}
+    sources: [incorta-aggregation]
+  MINA:
+    groups: [scalar]
+    incorta: null
+    spark_sql: null
+    layers: [physical_formula, business_view, insight, result_set, mv]
+    sources: [incorta-date]
+  MINUTE:
+    groups: [simple_scalar]
+    incorta: null
+    spark_sql: null
+    layers: [physical_formula, business_view, insight, result_set, mv]
+    sources: [incorta-date]
+  MINX:
+    groups: [iterator, calc_aggregating]
+    incorta: "min({expr})"
+    spark_sql: "MIN({expr})"
+    layers: [business_view, insight, result_set, mv]
+    sources: [incorta-aggregation]
+  MOD:
+    groups: [scalar]
+    incorta: null
+    spark_sql: null
+    layers: [physical_formula, business_view, insight, result_set, mv]
+    sources: [incorta-date]
+  MONTH:
+    groups: [simple_scalar]
+    incorta: "month({x})"
+    spark_sql: "MONTH({x})"
+    layers: [physical_formula, business_view, insight, result_set, mv]
+    sources: [incorta-date]
+  NATURALINNERJOIN:
+    groups: [table_build]
+    incorta: null
+    spark_sql: null
+    layers: [mv]
+    notes: "builds a table inside the measure: an MV"
+  NATURALLEFTOUTERJOIN:
+    groups: [table_build]
+    incorta: null
+    spark_sql: null
+    layers: [mv]
+    notes: "builds a table inside the measure: an MV"
+  NEXTDAY:
+    groups: [time_shift]
+    incorta: null
+    spark_sql: null
+    layers: [insight, mv]
+    notes: "fiscal years and custom calendars: check (the docs do not cover them)"
+    sources: [incorta-analytic]
+  NEXTMONTH:
+    groups: [time_shift]
+    incorta: null
+    spark_sql: null
+    layers: [insight, mv]
+    notes: "fiscal years and custom calendars: check (the docs do not cover them)"
+    sources: [incorta-analytic]
+  NEXTQUARTER:
+    groups: [time_shift]
+    incorta: null
+    spark_sql: null
+    layers: [insight, mv]
+    notes: "fiscal years and custom calendars: check (the docs do not cover them)"
+    sources: [incorta-analytic]
+  NEXTYEAR:
+    groups: [time_shift]
+    incorta: null
+    spark_sql: null
+    layers: [insight, mv]
+    notes: "fiscal years and custom calendars: check (the docs do not cover them)"
+    sources: [incorta-analytic]
+  NOT:
+    groups: [scalar_logic]
+    incorta: "not({x})"
+    spark_sql: "NOT {x}"
+    layers: [physical_formula, business_view, insight, result_set, mv]
+  NOW:
+    groups: [scalar]
+    incorta: null
+    spark_sql: null
+    layers: [physical_formula, business_view, insight, result_set, mv]
+    sources: [incorta-date]
+  OPENINGBALANCEMONTH:
+    groups: [other_time]
+    incorta: null
+    spark_sql: null
+    layers: [insight, mv]
+  OPENINGBALANCEQUARTER:
+    groups: [other_time]
+    incorta: null
+    spark_sql: null
+    layers: [insight, mv]
+  OPENINGBALANCEYEAR:
+    groups: [other_time]
+    incorta: null
+    spark_sql: null
+    layers: [insight, mv]
+  OR:
+    groups: [scalar_logic]
+    incorta: "or({a}, {b})"
+    spark_sql: "{a} OR {b}"
+    layers: [physical_formula, business_view, insight, result_set, mv]
+  PARALLELPERIOD:
+    groups: [time_shift]
+    incorta: "ago({date}, {n}, {datePart})"
+    spark_sql: null
+    layers: [insight, mv]
+    notes: "fiscal years and custom calendars: check (the docs do not cover them)"
+    sources: [incorta-analytic]
+  PATH:
+    groups: [path]
+    incorta: null
+    spark_sql: null
+    layers: [insight, mv]
+    sources: [incorta-misc]
+  PATHCONTAINS:
+    groups: [path]
+    incorta: "descendantOf({field}, {value})"
+    spark_sql: null
+    layers: [insight, mv]
+    sources: [incorta-misc]
+  PATHITEM:
+    groups: [path]
+    incorta: null
+    spark_sql: null
+    layers: [insight, mv]
+    sources: [incorta-misc]
+  PATHITEMREVERSE:
+    groups: [path]
+    incorta: null
+    spark_sql: null
+    layers: [insight, mv]
+    sources: [incorta-misc]
+  PATHLENGTH:
+    groups: [path]
+    incorta: null
+    spark_sql: null
+    layers: [insight, mv]
+    sources: [incorta-misc]
+  POWER:
+    groups: [scalar]
+    incorta: null
+    spark_sql: null
+    layers: [physical_formula, business_view, insight, result_set, mv]
+    sources: [incorta-date]
+  PREVIOUSDAY:
+    groups: [time_shift]
+    incorta: null
+    spark_sql: null
+    layers: [insight, mv]
+    notes: "fiscal years and custom calendars: check (the docs do not cover them)"
+    sources: [incorta-analytic]
+  PREVIOUSMONTH:
+    groups: [time_shift]
+    incorta: "ago({date}, 1, \"Month\")"
+    spark_sql: null
+    layers: [insight, mv]
+    notes: "fiscal years and custom calendars: check (the docs do not cover them)"
+    sources: [incorta-analytic]
+  PREVIOUSQUARTER:
+    groups: [time_shift]
+    incorta: "ago({date}, 1, \"Quarter\")"
+    spark_sql: null
+    layers: [insight, mv]
+    notes: "fiscal years and custom calendars: check (the docs do not cover them)"
+    sources: [incorta-analytic]
+  PREVIOUSYEAR:
+    groups: [time_shift]
+    incorta: "ago({date}, 1, \"Year\")"
+    spark_sql: null
+    layers: [insight, mv]
+    notes: "fiscal years and custom calendars: check (the docs do not cover them)"
+    sources: [incorta-analytic]
+  QUARTER:
+    groups: [simple_scalar]
+    incorta: null
+    spark_sql: "QUARTER({x})"
+    layers: [physical_formula, business_view, insight, result_set, mv]
+    sources: [incorta-date]
+  RANKX:
+    groups: [rank, calc_aggregating]
+    incorta: "rank(groupBy({columns}), orderBy({measure}, {ascending}))"
+    spark_sql: "RANK() OVER (PARTITION BY {kept columns} ORDER BY {measure} DESC)"
+    layers: [insight, result_set, mv]
+    sources: [incorta-analytic]
+  RELATED:
+    groups: [filter_context]
+    incorta: "{parent table}.{column} (through the join)"
+    spark_sql: null
+    layers: [business_view, insight, result_set, mv]
+  RELATEDTABLE:
+    groups: [relatedtable, calc_aggregating]
+    incorta: null
+    spark_sql: null
+    layers: [result_set, mv]
+    sources: [incorta-result-sets]
+  REMOVEFILTERS:
+    groups: [removal]
+    incorta: "sum({x}, groupBy({kept columns}))"
+    spark_sql: "{AGG}({x}) OVER (PARTITION BY {kept columns})"
+    layers: [business_view, insight, result_set, mv]
+    notes: "a total at a coarser grain; groupBy columns must be the insight's leading grouping columns"
+    sources: [incorta-aggregation]
+  REPT:
+    groups: [scalar]
+    incorta: null
+    spark_sql: null
+    layers: [physical_formula, business_view, insight, result_set, mv]
+    sources: [incorta-date]
+  RIGHT:
+    groups: [scalar]
+    incorta: null
+    spark_sql: null
+    layers: [physical_formula, business_view, insight, result_set, mv]
+    sources: [incorta-date]
+  ROUND:
+    groups: [scalar]
+    incorta: "round({x}, {digits})"
+    spark_sql: "ROUND({x}, {digits})"
+    layers: [physical_formula, business_view, insight, result_set, mv]
+    sources: [incorta-date]
+  ROUNDDOWN:
+    groups: [scalar]
+    incorta: null
+    spark_sql: null
+    layers: [physical_formula, business_view, insight, result_set, mv]
+    sources: [incorta-date]
+  ROUNDUP:
+    groups: [scalar]
+    incorta: null
+    spark_sql: null
+    layers: [physical_formula, business_view, insight, result_set, mv]
+    sources: [incorta-date]
+  SAMEPERIODLASTYEAR:
+    groups: [time_shift]
+    incorta: "ago({date}, 1, \"Year\")"
+    spark_sql: null
+    layers: [insight, mv]
+    notes: "fiscal years and custom calendars: check (the docs do not cover them)"
+    sources: [incorta-analytic]
+  SEARCH:
+    groups: [scalar]
+    incorta: null
+    spark_sql: null
+    layers: [physical_formula, business_view, insight, result_set, mv]
+    sources: [incorta-date]
+  SECOND:
+    groups: [simple_scalar]
+    incorta: null
+    spark_sql: null
+    layers: [physical_formula, business_view, insight, result_set, mv]
+    sources: [incorta-date]
+  SELECTCOLUMNS:
+    groups: [entity_table]
+    incorta: null
+    spark_sql: null
+    layers: []
+  SELECTEDVALUE:
+    groups: [selector]
+    incorta: null
+    spark_sql: null
+    layers: []
+    notes: "reads the user's selection: a presentation variable or a filter (decide)"
+  SIGN:
+    groups: [simple_scalar]
+    incorta: null
+    spark_sql: null
+    layers: [physical_formula, business_view, insight, result_set, mv]
+    sources: [incorta-date]
+  SQRT:
+    groups: [simple_scalar]
+    incorta: null
+    spark_sql: null
+    layers: [physical_formula, business_view, insight, result_set, mv]
+    sources: [incorta-date]
+  STARTOFMONTH:
+    groups: [other_time]
+    incorta: null
+    spark_sql: null
+    layers: [insight, mv]
+  STARTOFQUARTER:
+    groups: [other_time]
+    incorta: null
+    spark_sql: null
+    layers: [insight, mv]
+  STARTOFYEAR:
+    groups: [other_time]
+    incorta: null
+    spark_sql: null
+    layers: [insight, mv]
+  SUBSTITUTE:
+    groups: [scalar]
+    incorta: null
+    spark_sql: null
+    layers: [physical_formula, business_view, insight, result_set, mv]
+    sources: [incorta-date]
+  SUM:
+    groups: [aggregate, calc_aggregating]
+    incorta: "sum({x})"
+    spark_sql: "SUM({x})"
+    layers: [business_view, insight, result_set, mv]
+    implicit: {name: Sum, incorta_function: "sum()"}
+    sources: [incorta-aggregation]
+  SUMMARIZE:
+    groups: [table_valued, entity_table, computed_table]
+    incorta: null
+    spark_sql: null
+    layers: []
+  SUMMARIZECOLUMNS:
+    groups: [entity_table, computed_table]
+    incorta: null
+    spark_sql: null
+    layers: []
+  SUMX:
+    groups: [iterator, calc_aggregating]
+    incorta: "sum({expr})"
+    spark_sql: "SUM({expr})"
+    layers: [business_view, insight, result_set, mv]
+    sources: [incorta-aggregation]
+  SWITCH:
+    groups: [scalar_logic]
+    incorta: "case({cond1}, {value1}, ..., {else})"
+    spark_sql: "CASE WHEN ... END"
+    layers: [physical_formula, business_view, insight, result_set, mv]
+  TIME:
+    groups: [scalar]
+    incorta: null
+    spark_sql: null
+    layers: [physical_formula, business_view, insight, result_set, mv]
+    sources: [incorta-date]
+  TODAY:
+    groups: [scalar]
+    incorta: "currentDate()"
+    spark_sql: "CURRENT_DATE()"
+    layers: [physical_formula, business_view, insight, result_set, mv]
+    sources: [incorta-date]
+  TOPN:
+    groups: [topn, entity_table, calc_aggregating]
+    incorta: null
+    spark_sql: null
+    layers: [result_set, mv]
+    sources: [incorta-result-sets]
+  TOTALMTD:
+    groups: [to_date, entity_table]
+    incorta: "toDate({date}, \"Month\")"
+    spark_sql: null
+    layers: [insight, mv]
+    sources: [incorta-analytic]
+  TOTALQTD:
+    groups: [to_date, entity_table]
+    incorta: "toDate({date}, \"Quarter\")"
+    spark_sql: null
+    layers: [insight, mv]
+    sources: [incorta-analytic]
+  TOTALYTD:
+    groups: [to_date, entity_table]
+    incorta: "toDate({date}, \"Year\")"
+    spark_sql: null
+    layers: [insight, mv]
+    sources: [incorta-analytic]
+  TREATAS:
+    groups: [relationship]
+    incorta: null
+    spark_sql: "CASE WHEN EXISTS (...) THEN 1 ELSE 0 END (flag column, sql/flag_column.sql)"
+    layers: [mv]
+    prereq: {type: schema_join, template: "add a join between {source} and {target} in the schema (a virtual relationship in Power BI)"}
+    notes: "a schema prerequisite (join, flag column, base table or alias), not a home"
+  TRIM:
+    groups: [simple_scalar]
+    incorta: "trim({x})"
+    spark_sql: "TRIM({x})"
+    layers: [physical_formula, business_view, insight, result_set, mv]
+    sources: [incorta-date]
+  "TRUE":
+    groups: [scalar]
+    incorta: null
+    spark_sql: null
+    layers: [physical_formula, business_view, insight, result_set, mv]
+    sources: [incorta-date]
+  TRUNC:
+    groups: [scalar]
+    incorta: null
+    spark_sql: null
+    layers: [physical_formula, business_view, insight, result_set, mv]
+    sources: [incorta-date]
+  UNICHAR:
+    groups: [scalar]
+    incorta: null
+    spark_sql: null
+    layers: [physical_formula, business_view, insight, result_set, mv]
+    sources: [incorta-date]
+  UNION:
+    groups: [table_build]
+    incorta: null
+    spark_sql: null
+    layers: [mv]
+    notes: "builds a table inside the measure: an MV"
+  UPPER:
+    groups: [simple_scalar]
+    incorta: "upper({x})"
+    spark_sql: "UPPER({x})"
+    layers: [physical_formula, business_view, insight, result_set, mv]
+    sources: [incorta-date]
+  USERELATIONSHIP:
+    groups: [relationship]
+    incorta: null
+    spark_sql: null
+    layers: [mv]
+    prereq: {type: alias_table, template: "add an alias of {one} joined on {many_col} = {one_col} (the inactive relationship) and use the alias in this measure"}
+    notes: "a schema prerequisite (join, flag column, base table or alias), not a home"
+  VALUE:
+    groups: [simple_scalar]
+    incorta: null
+    spark_sql: null
+    layers: [physical_formula, business_view, insight, result_set, mv]
+    sources: [incorta-date]
+  VALUES:
+    groups: [filter_context, table_valued, entity_table]
+    incorta: null
+    spark_sql: null
+    layers: [business_view, insight, result_set, mv]
+  WEEKDAY:
+    groups: [simple_scalar]
+    incorta: null
+    spark_sql: null
+    layers: [physical_formula, business_view, insight, result_set, mv]
+    sources: [incorta-date]
+  WEEKNUM:
+    groups: [simple_scalar]
+    incorta: null
+    spark_sql: null
+    layers: [physical_formula, business_view, insight, result_set, mv]
+    sources: [incorta-date]
+  YEAR:
+    groups: [simple_scalar]
+    incorta: "year({x})"
+    spark_sql: "YEAR({x})"
+    layers: [physical_formula, business_view, insight, result_set, mv]
+    sources: [incorta-date]

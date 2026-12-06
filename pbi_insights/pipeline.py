@@ -26,8 +26,8 @@ log = logging.getLogger(__name__)
 
 SQL_DIALECT = "spark"               # Incorta only: every generated query is Spark SQL
 STEPS = ["Open file", "Read report layout", "Decode semantic model", "Decode Power Query sources",
-         "Translate DAX to SQL", "Plan insights", "Check data","Plan the Incorta build", "Business meaning",
-         "Write workbook"]
+         "Translate DAX to SQL", "Plan insights", "Check data", "Plan the Incorta build", "Classify tabs",
+         "Business meaning", "Write workbook"]
 
 PATTERN_NOTES = {
     "Mixed grain (fact + dimension)": "Mixes a fact-table aggregate with a dimension-table aggregate. On one flat "
@@ -52,6 +52,29 @@ class Options:
     incorta_schema: str = ""         # physical schema name (default: the report name in capitals)
     incorta_check: bool = True       # run each Power Query MV on the rows saved in the .pbix (DuckDB, local)
     explain_llm: bool = False        # glossary + business meaning per measure from the Claude API (pbi_insights.llm)
+    reconcile: str = ""              # with incorta: "desktop" (Power BI Desktop via MCP) or "saved" (earlier truth CSVs)
+    decisions_dir: str = "decisions"  # recorded decisions per report: <dir>/<file stem>.json (git-ignored)
+
+
+def _reconcile(plan: dict, data: dict, out: Path, stem: str, mode: str) -> None:
+    """Power BI truth vs the emulated Incorta build; warnings carry counts only (rows stay in the CSV files and the
+    workbook)."""
+    from .reconcile import run_reconcile
+    from .reconcile.compare import ACCEPTED, MATCH, NOT_RUN
+    try:
+        counts = run_reconcile(plan, data, out, stem, mode=mode)
+    except Exception as ex:  # noqa: BLE001 - the package is still written
+        log.exception("Reconcile failed")
+        data["summary"].setdefault("warnings", []).append(f"Reconcile with Power BI not run ({type(ex).__name__}).")
+        return
+    off = sum(n for k, n in counts.items() if not k.startswith(MATCH) and k not in (NOT_RUN, ACCEPTED))
+    warns = data["summary"].setdefault("warnings", [])
+    if off:
+        warns.append(f"Reconcile: {off} insight(s) do not match Power BI (Reconciliation sheet).")
+    if counts.get(NOT_RUN):
+        why = plan["summary"].get("reconcile_truth") or ""
+        warns.append(f"Reconcile: {counts[NOT_RUN]} insight(s) not run"
+                     + (f" ({why})." if why.startswith(NOT_RUN) else "."))
 
 
 @dataclass
@@ -197,12 +220,22 @@ def run(path: str | Path, out_dir: str | Path, options: Options | None = None, p
     if options.incorta:
         try:
             from .incorta.package import write_package
-            from .incorta.plan import build_plan
+            from .incorta.plan import build_plan, classify_tabs
 
             say(7, "Planning the Incorta build (rules from the build spec)")
             plan = build_plan(data, schema=options.incorta_schema or None, report_name=stem,
-                              check_data=options.incorta_check)
-            say(7, "Writing the Incorta build package")
+                              check_data=options.incorta_check, classify=False)
+            say(8, "Classifying tabs for Incorta")
+            classify_tabs(plan)
+            from .incorta.decisions import apply as apply_decisions
+            apply_decisions(plan, Path(options.decisions_dir) / f"{stem}.json")
+            from .incorta.decisions import warnings as decision_warnings
+            data["summary"].setdefault("warnings", []).extend(decision_warnings(plan) + list(plan.get("rule_errors") or []))
+            data["summary"].setdefault("warnings", []).extend((plan.get("tab_closure") or {}).get("warnings") or [])
+            if options.reconcile:
+                say(8, "Reconciling every insight with Power BI")
+                _reconcile(plan, data, out, stem, options.reconcile)
+            say(8, "Writing the Incorta build package")
             pkg = write_package(plan, data, out, stem=stem)
             plan["files"], plan["build_steps"] = pkg["sql_files"], pkg["build_steps"]
             data["incorta"] = plan
@@ -211,6 +244,10 @@ def run(path: str | Path, out_dir: str | Path, options: Options | None = None, p
                                           "joins": s["joins"], "formula_columns": s["formula_columns"],
                                           "measures_needing_design": s["measures_needing_design"],
                                           "power_query_mvs": s.get("power_query_mvs", 0),
+                                          "tab_classes": s.get("tab_classes", {}),
+                                          "measures_by_home": s.get("measures_by_home", {}),
+                                          "schema_prereqs": s.get("schema_prereqs", {}),
+                                          "reconciled": s.get("reconciled", {}),
                                           "checks": dict(collections.Counter(c["status"] for c in plan.get("pq_checks") or []))}
             data["summary"].setdefault("warnings", []).extend(pkg["warnings"])
         except Exception as ex:  # noqa: BLE001 - the workbook is still written
@@ -222,11 +259,11 @@ def run(path: str | Path, out_dir: str | Path, options: Options | None = None, p
                 f"Incorta package not built ({type(ex).__name__}: {ex}). The workbook is complete; "
                 f"send this message to the tool's maintainer.")
     if options.explain_llm:
-        say(8, "Writing business meanings (AI)")
+        say(9, "Writing business meanings (AI)")
         try:
             from .llm.explain import explain
 
-            llm = explain(data, path, out, say=lambda msg: say(8, msg))
+            llm = explain(data, path, out, say=lambda msg: say(9, msg))
             data["llm"] = llm
             m = llm["meanings"]["counts"]
             data["summary"]["llm"] = {"glossary_terms": len(llm["glossary"].get("terms", [])),
@@ -241,7 +278,7 @@ def run(path: str | Path, out_dir: str | Path, options: Options | None = None, p
             data["summary"].setdefault("warnings", []).append(
                 f"Business meanings not added ({type(ex).__name__}: {ex}). The workbook is the same as without "
                 f"--explain-llm.")
-    say(9, "Writing the Excel workbook")
+    say(10, "Writing the Excel workbook")
     wb_path = out / f"{stem}_migration_inventory.xlsx"
     write_workbook(data, wb_path)
     json_path = out / f"{stem}_inventory.json"

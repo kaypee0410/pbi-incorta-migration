@@ -1,0 +1,65 @@
+family: lookup
+description: "A value by key from another table, or a parent-child test: lookup() / descendantOf()."
+patterns:
+  - id: lookupvalue
+    order: 140
+    title: "LOOKUPVALUE"
+    dax_shape:
+      description: "LOOKUPVALUE"
+      detector: {kind: functions, groups: [lookup]}
+      applies_to: [measure, column]
+    context: []
+    home: lookup
+    reason: "a value by key from another table"
+    needs_check: false
+    implementations:
+      - layer: insight
+        incorta: "lookup(result, key, value)"
+        sql_template: null
+        result_set: null
+    known_differences:
+      - "lookup() needs the key of the looked-up table to be unique (Manual Check otherwise)."
+    sources: [incorta-misc]
+    verified: {tests: [tests/test_incorta_homes.py], reports_hit: 0, measures_hit: 0, reconciled_match: 0, reconciled_accepted: 0, reconciled_unexplained: 0, reconciled_not_run: 0}
+
+  - id: related_far
+    order: 150
+    title: "RELATED with no direct join"
+    dax_shape:
+      description: "RELATED to a table with no direct join"
+      detector: {kind: shape, name: related_far}
+      applies_to: [measure, column]
+    context: []
+    home: lookup
+    reason: "no direct join from the table to the related one"
+    needs_check: false
+    implementations:
+      - layer: insight
+        incorta: "lookup(result, key, value)"
+        sql_template: null
+        result_set: null
+    texts:
+      detail: "RELATED({table}[{column}]) from {bases}: no direct join"
+    known_differences: []
+    sources: [incorta-misc]
+    verified: {tests: [tests/test_incorta_homes.py], reports_hit: 0, measures_hit: 0, reconciled_match: 0, reconciled_accepted: 0, reconciled_unexplained: 0, reconciled_not_run: 0}
+
+  - id: path
+    order: 160
+    title: "Parent-child path"
+    dax_shape:
+      description: "PATH / PATHCONTAINS (parent-child hierarchy)"
+      detector: {kind: functions, groups: [path]}
+      applies_to: [measure, column]
+    context: []
+    home: lookup
+    reason: "a parent-child test"
+    needs_check: true
+    implementations:
+      - layer: insight
+        incorta: "descendantOf(field, value[, depth])"
+        sql_template: null
+        result_set: null
+    known_differences: []
+    sources: [incorta-misc]
+    verified: {tests: [tests/test_incorta_homes.py], reports_hit: 0, measures_hit: 0, reconciled_match: 0, reconciled_accepted: 0, reconciled_unexplained: 0, reconciled_not_run: 0}

@@ -1,0 +1,120 @@
+family: schema_prereq
+description: "What to build in the schema before the insights (a join, a base table, an alias, a table's own MV). A prerequisite never changes a measure's home or the tab class; the relationship function sets needs_check on its measure."
+patterns:
+  - id: schema_join
+    title: "Virtual relationship (TREATAS over several columns)"
+    dax_shape:
+      description: "TREATAS over several columns (SUMMARIZE(...) onto several target columns)"
+      detector: {kind: shape, name: "HomeEngine.relationship_prereqs"}
+      applies_to: [measure]
+    context: ["none when the source table already reaches the target through relationships"]
+    implementations:
+      - layer: physical_formula
+        incorta: "a join between the values' columns and the target columns"
+        sql_template: null
+        result_set: null
+    checks:
+      measure: "{text}: {type} prerequisite ({reason}); check the measure after it"
+    known_differences: []
+    sources: [project-spec]
+    verified: {tests: [tests/test_incorta_tabs.py], reports_hit: 0, measures_hit: 0, reconciled_match: 0, reconciled_accepted: 0, reconciled_unexplained: 0, reconciled_not_run: 0}
+
+  - id: base_table
+    title: "CROSSFILTER(..., Both)"
+    dax_shape:
+      description: "CROSSFILTER(..., Both)"
+      detector: {kind: shape, name: "HomeEngine.relationship_prereqs"}
+      applies_to: [measure]
+    context: ["CROSSFILTER with None or OneWay has no prerequisite: relationship_unmapped (todo)"]
+    implementations:
+      - layer: insight
+        incorta: "a base table on the insight (the many side)"
+        sql_template: null
+        result_set: null
+    known_differences: []
+    sources: [incorta-base-table]
+    verified: {tests: [tests/test_incorta_tabs.py], reports_hit: 0, measures_hit: 0, reconciled_match: 0, reconciled_accepted: 0, reconciled_unexplained: 0, reconciled_not_run: 0}
+
+  - id: alias_table
+    title: "USERELATIONSHIP"
+    dax_shape:
+      description: "USERELATIONSHIP(a, b)"
+      detector: {kind: shape, name: "HomeEngine.relationship_prereqs"}
+      applies_to: [measure]
+    context: []
+    implementations:
+      - layer: physical_formula
+        incorta: "an alias of the one-side table joined on the inactive relationship's columns"
+        sql_template: null
+        result_set: null
+    known_differences: []
+    sources: [project-spec]
+    verified: {tests: [tests/test_incorta_tabs.py], reports_hit: 0, measures_hit: 0, reconciled_match: 0, reconciled_accepted: 0, reconciled_unexplained: 0, reconciled_not_run: 0}
+
+  - id: m2m_slicer
+    title: "Filter crossing a many-to-many relationship"
+    dax_shape:
+      description: "A grouping column or filter of a visual that uses the measure comes from the far side of a many-to-many relationship of the aggregated table (directly or through a dimension), and is not that relationship's key"
+      detector: {kind: shape, name: "HomeEngine.m2m_crossings (not the key)"}
+      applies_to: [measure]
+    context:
+      - "the visuals that use the measure (its usage: grouping columns, slicers, page / report / visual filters), dependencies included"
+      - "the far side filters the aggregated table only through the relationship (a one-direction relationship filters from its 'to' table only)"
+      - "the measure keeps its home: no MV is exact here (a row per fact row and far value counts a fact row once per selected far value); only the relationship's key crossing is exact (bridge_mv)"
+    implementations:
+      - layer: insight
+        incorta: "(design: bridge, presentation variable, or drop the slicer)"
+        sql_template: null
+        result_set: null
+    texts:
+      reason: "{kind} {column} crosses the many-to-many {relationship} to reach {fact}"
+      kind_filter: "slicer"
+      kind_grouping: "grouping column"
+      relationship: "{from_table}[{from_column}] - {to_table}[{to_column}]"
+      check: "{manual} {kind} {column} crosses many-to-many {relationship}: Incorta can't filter {fact} through it"
+      action: "options: bridge design, presentation variable, or drop the slicer"
+    known_differences:
+      - "A design that dedupes by the fact's row key (sum of max(value) per row key) could be exact for several far values; not confirmed in Incorta, so not generated."
+    sources: [incorta-base-table]
+    verified: {tests: [tests/test_incorta_homes.py, tests/test_selector_cases.py], reports_hit: 1, measures_hit: 17, reconciled_match: 0, reconciled_accepted: 0, reconciled_unexplained: 0, reconciled_not_run: 431}
+
+  - id: calc_table_mv
+    title: "Aggregates a DAX calculated table"
+    dax_shape:
+      description: "A measure aggregates a DAX calculated table"
+      detector: {kind: shape, name: "HomeEngine.calc_tables (tabs.schema_prereqs)"}
+      applies_to: [table]
+    context:
+      - "the measure keeps the home its own DAX gives; the table is built first as its own MV"
+      - "exact: Power BI computes a calculated table at refresh, so no slicer or filter changes its rows"
+      - "field and what-if parameter tables are not calculated tables here (parameter_table)"
+    implementations:
+      - layer: mv
+        incorta: "the table's MV (Materialized view (calculated table) in the source map), before the insights that use it"
+        sql_template: null
+        result_set: null
+    texts:
+      reason: "build the {table} MV first (a DAX calculated table: computed at refresh, no slicer changes its rows); its measures keep their homes"
+    known_differences: []
+    sources: [project-spec]
+    verified: {tests: [tests/test_incorta_homes.py, tests/test_incorta_tabs.py], reports_hit: 1, measures_hit: 198, reconciled_match: 0, reconciled_accepted: 0, reconciled_unexplained: 0, reconciled_not_run: 430}
+
+  - id: source_mv
+    title: "Table built with Power Query steps"
+    dax_shape:
+      description: "A table built with Power Query steps beyond select / rename / filter"
+      detector: {kind: shape, name: "HomeEngine.source_mv", params: {simple_steps: [Table.SelectRows]}}
+      applies_to: [table]
+    context: ["mquery.SIMPLE_STEPS and the simple_steps above are load-time steps (no MV)"]
+    implementations:
+      - layer: mv
+        incorta: "the table's own MV (<query>_MV in the source map), before the insights that use it"
+        sql_template: null
+        result_set: null
+    texts:
+      detail: "Power Query steps {steps}{more}"
+      more: " ..."
+      reason: "build the {table} MV first ({why}); its measures keep their homes"
+    known_differences: []
+    sources: [project-spec]
+    verified: {tests: [tests/test_incorta_tabs.py, tests/test_m2sql.py], reports_hit: 9, measures_hit: 438, reconciled_match: 19, reconciled_accepted: 1, reconciled_unexplained: 3, reconciled_not_run: 554}

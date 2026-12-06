@@ -10,8 +10,9 @@ Incorta specifics (docs.incorta.com, built-in functions): strings in double quot
 """
 from __future__ import annotations
 
-from .ir import (Agg, BlankArith, Bin, Case, Col, CorrAgg, Fn, InList, IsNull, Lit, Lookup, Null, OuterCol, Rank,
-                 Review, SafeDiv, Scalar, Star, TimeShift, Total, Un, context_values)
+from ..library import lib
+from .ir import (Agg, BlankArith, Bin, CalendarCount, Case, Col, CorrAgg, Fn, InList, IsNull, Lit, Lookup, Null, OuterCol, Rank,
+                 Review, SafeDiv, Scalar, Star, TimeShift, Total, Un, context_values, walk)
 
 AGG_NAMES = {
     "tableau": {"SUM": "SUM", "AVG": "AVG", "MIN": "MIN", "MAX": "MAX", "COUNT": "COUNT", "MEDIAN": "MEDIAN"},
@@ -59,8 +60,12 @@ class ToolFormula:
     names the column counted for COUNTROWS; `level_dims` / `rank_dims` are the insight's grouping columns
     used for groupBy() in level-based totals and ranks (empty: groupBy() with no columns)."""
 
-    def __init__(self, tool: str, namer=None, key_of=None, level_dims=None, rank_dims=None, typer=None):
+    def __init__(self, tool: str, namer=None, key_of=None, level_dims=None, rank_dims=None, typer=None, pv=None,
+                 scope=None, reads=None):
         self.tool = tool
+        self.pv = pv or {}                 # (table, column) -> how the formula reads its presentation variable
+        self.scope = scope                 # the insight's grouping columns {(table, column)}: ISINSCOPE known; None: not
+        self.reads = reads or {}           # repr(IR of an mv measure) -> its formula on its MV's parts (mv_read)
         self.typer = typer                 # (table, column) -> "string" / "long" / ... for casts in concat()
         self.namer = namer
         self.key_of = key_of
@@ -93,6 +98,9 @@ class ToolFormula:
     # ---- tree ---------------------------------------------------------------------------------------------
     def r(self, n) -> str:
         t = self.tool
+        if self.reads and repr(n) in self.reads:    # an mv measure: read from its MV (mv_read)
+            self.used.add("mv_read")
+            return self.reads[repr(n)]
         if isinstance(n, Col):
             return self.col(n)
         if isinstance(n, Lit):
@@ -161,6 +169,11 @@ class ToolFormula:
             return self.total(n)
         if isinstance(n, Rank):
             return self.rank(n)
+        if isinstance(n, CalendarCount):
+            if t != "incorta" or self.mods:            # a column of the date table's MV, not a fact aggregate
+                raise _Unsupported()
+            self.used.add("calendar")
+            return f"max({self.col(Col(n.table, n.key))})"
         if isinstance(n, (Review, Star, CorrAgg, OuterCol)):
             raise _Unsupported()
         raise _Unsupported()
@@ -171,12 +184,37 @@ class ToolFormula:
             return ToolFormula._flatten(n.left, op) + ToolFormula._flatten(n.right, op)
         return [n]
 
+    def _static(self, cond):
+        """True / False when the condition is known for the insight (ISINSCOPE and the insight's grouping), else None."""
+        if isinstance(cond, Fn) and cond.name == "ISINSCOPE" and self.scope is not None:
+            c = cond.args[0]
+            return (c.table, c.column) in self.scope
+        if isinstance(cond, Un) and cond.op == "NOT":
+            v = self._static(cond.x)
+            return None if v is None else not v
+        return None
+
     def case(self, n: Case) -> str:
         t = self.tool
         default = n.default if n.default is not None else Null()
+        whens, changed = [], False
+        for c, v in n.whens:                        # ISINSCOPE known per insight: keep the branch it takes
+            known = self._static(c)
+            if known is None:
+                whens.append((c, v))
+                continue
+            changed = True
+            if known:
+                default = v
+                break
+        if changed:
+            return self.r(Case(tuple(whens), default)) if whens else self.r(default)
         if (len(n.whens) == 1 and isinstance(default, Null) and _is_one_value_guard(n.whens[0][0])
                 and isinstance(n.whens[0][1], Rank)):
             return self.r(n.whens[0][1])            # IF(HASONEVALUE(x), RANKX(...)): hide the total row instead
+        pv = self._pv_read(n)
+        if pv is not None:                          # SELECTEDVALUE(c, alt) of a dashboard filter: its variable
+            return pv
         if t == "tableau":
             parts = [f"IF {self.r(c)} THEN {self.r(v)}" if i == 0 else f"ELSEIF {self.r(c)} THEN {self.r(v)}"
                      for i, (c, v) in enumerate(n.whens)]
@@ -186,9 +224,57 @@ class ToolFormula:
         if t == "quicksight":
             args = [x for c, v in n.whens for x in (self.r(c), self.r(v))]
             return f"ifelse({', '.join(args)}, {self.r(default)})"
+        conds = [_unparen(self.r(c)) for c, _v in n.whens]
+        if len(n.whens) > 1 and self.pv and all(any(ref in c for ref in self.pv.values()) for c in conds):
+            # a parameter table switching measures (selector case iii): case(<PV> = v1, m1, <PV> = v2, m2, else)
+            args = [x for c, (_w, v) in zip(conds, n.whens) for x in (c, self.r(v))]
+            return f"case({', '.join(args + [self.r(default)])})"
         out = self.r(default)
-        for c, v in reversed(n.whens):
-            out = f"if({_unparen(self.r(c))}, {self.r(v)}, {out})"
+        for c, v in zip(reversed(conds), [v for _c, v in reversed(n.whens)]):
+            out = f"if({c}, {self.r(v)}, {out})"
+        return out
+
+    def _pv_read(self, n: Case) -> str | None:
+        """SELECTEDVALUE(c, alt) = case(distinct(c) = 1, max(c), alt) where c has a presentation variable here (a
+        dashboard filter column the insight does not group by): the variable, whose default is alt. For a date level
+        (distinct(month(c)) ...) the level of the variable."""
+        if not self.pv or len(n.whens) != 1 or not _is_one_value_guard(n.whens[0][0]):
+            return None
+        g, v = n.whens[0][0].left.arg, n.whens[0][1]
+        if not (isinstance(v, Agg) and v.func == "MAX" and not v.distinct and v.arg == g):
+            return None
+        if isinstance(g, Col):
+            ref = self.pv.get((g.table, g.column))
+            if ref is not None:
+                self.used.add("pv")
+                return self._pv_typed(ref, g, n.default)
+            return None
+        cols = [x for x in walk(g) if isinstance(x, Col)]
+        if len(cols) == 1 and (cols[0].table, cols[0].column) in self.pv:
+            self.used.add("pv")
+            return self.r(g).replace(self.col(cols[0]), self.pv[(cols[0].table, cols[0].column)])
+        return None
+
+    def _pv_typed(self, ref: str, col: Col, alt) -> str:
+        """One typed variable per column (the dashboard filter's type): where the formula uses it as another type
+        (SELECTEDVALUE's alternate is a number on a text column, say) convert it with Incorta's documented conversion
+        functions (incorta_capabilities.yaml conversion_functions): a text variable read as a whole number is
+        long(double($pv)), as a decimal double($pv); a whole-number variable read as text string($pv). No documented
+        form (a decimal or date read as text, a date read as a number): the variable as is, marked pv_convert_missing."""
+        if not isinstance(alt, Lit) or isinstance(alt.value, bool) or self.typer is None:
+            return ref
+        want = "number" if isinstance(alt.value, (int, float)) else "string" if isinstance(alt.value, str) else None
+        typ = str(self.typer(col.table, col.column) or "string")
+        have = "long" if typ in ("long", "int", "bigint") else "double" if typ in ("double", "decimal") else             "date" if typ in ("date", "timestamp") else "string"
+        if want is None or want == have or (want == "number" and have in ("long", "double")):
+            return ref
+        key = {("string", "number"): "string_as_long" if isinstance(alt.value, int) else "string_as_double",
+               ("long", "string"): "long_as_string"}.get((have, want))
+        out = lib().convert(key, ref) if key else None
+        if out is None:
+            self.used.add("pv_convert_missing")
+            return ref
+        self.used.add(f"pv_convert:{lib().convert(key, '')}")
         return out
 
     def agg(self, a: Agg) -> str:
@@ -256,9 +342,13 @@ class ToolFormula:
             mod = f'toDate({d}, "{n.part}")'
         self.mods.append(mod)
         try:
-            return self.r(n.expr)
+            out = self.r(n.expr)
         finally:
             self.mods.pop()
+        if n.kind == "todate" and n.n:              # through the previous month-end: at month grain, the period to
+            self.used.add("toDate_lag")              # date less the month itself (0, not blank, in its first month)
+            return f"({out} - {self.r(n.expr)})"
+        return out
 
     def total(self, n: Total) -> str:
         t = self.tool
@@ -289,6 +379,12 @@ class ToolFormula:
     def fn(self, n: Fn) -> str:
         t = self.tool
         name = n.name
+        if name == "ISINSCOPE":
+            known = self._static(n)
+            if known is not None:
+                return self.lit(known)
+            self.used.add("inscope")                # known per insight only
+            return f"isInScope({self.r(n.args[0])})"
         if name == "COALESCE" and t == "incorta" and isinstance(n.args[0], Lookup) and n.args[0].default is None:
             return self.lookup(Lookup(n.args[0].result, n.args[0].keys, n.args[1]))
         a = [self.r(x) for x in n.args]

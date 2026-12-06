@@ -1,0 +1,3 @@
+--! tab_mv: the SQL of a tab MV is designed by hand; the reference queries follow this header.
+-- [MANUAL CHECK REQUIRED] design {name} by hand: one row per {grain} with the measures {measures} computed per fact and joined on the shared columns; the insights {insights} read it.
+-- Reference queries (Power BI semantics, generic view names):

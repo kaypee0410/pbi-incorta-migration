@@ -13,12 +13,13 @@ dependencies = [
     "openpyxl>=3.1",
     "pandas>=2.1",
     "pbixray==0.15.5",
+    "pyyaml>=6.0",
     "sqlglot==30.33.0",
     "python-dotenv>=1.0",
 ]
 
 [project.optional-dependencies]
-dev = ["pytest>=8"]
+dev = ["pytest>=8", "jsonschema>=4.18"]
 
 [project.scripts]
 pbi-insights = "pbi_insights.cli:main"
@@ -28,3 +29,4 @@ include = ["pbi_insights*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+markers = ["corpus: planner output of every samples/ file vs tests/corpus/_golden/ (slow; -m \"not corpus\" skips it)"]

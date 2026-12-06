@@ -1,0 +1,150 @@
+family: selector
+description: "One value of the user's selection (SELECTEDVALUE(c[, alt]), IF(HASONEVALUE(c), VALUES(c)[, alt])), by where c is used in the visuals that show the measure (its usage, dependencies included). Every call and every visual must resolve, else the selector rule (todo) stays."
+patterns:
+  - id: selector_row_value
+    order: 255
+    title: "One value read on the visual's rows"
+    dax_shape:
+      description: "SELECTEDVALUE(c[, alt]) / IF(HASONEVALUE(c), VALUES(c)[, alt]) where c is a grouping column of the visual"
+      detector: {kind: shape, name: selector_row_value}
+      applies_to: [measure]
+    context: ["c is a grouping column of every visual that uses the measure where it is not a filter column"]
+    home: insight_formula
+    reason: "the one value is the row's value of the grouping column"
+    needs_check: false
+    implementations:
+      - layer: insight
+        incorta: "if(distinct(c) = 1, max(c), alt): the row's value; alt on total rows, as in Power BI"
+        sql_template: null
+        result_set: null
+    texts:
+      detail: "{columns} grouped by the visual"
+    known_differences: []
+    sources: [incorta-aggregation]
+    verified: {tests: [tests/test_incorta_homes.py], reports_hit: 1, measures_hit: 4, reconciled_match: 0, reconciled_accepted: 0, reconciled_unexplained: 0, reconciled_not_run: 33}
+
+  - id: selector_filter_pv
+    order: 256
+    title: "Value of a dashboard filter (presentation variable)"
+    dax_shape:
+      description: "SELECTEDVALUE(c[, alt]) / IF(HASONEVALUE(c), VALUES(c)[, alt]) where c is a slicer or filter column of the visual, the value used as a scalar (dates, numbers, comparisons)"
+      detector: {kind: shape, name: selector_filter_pv}
+      applies_to: [measure]
+    context: ["the presentation variable is bound to the dashboard filter on c; its default is SELECTEDVALUE's alternate (blank without one)"]
+    home: insight_formula
+    reason: "the selected value is a presentation variable bound to the dashboard filter"
+    needs_check: true
+    implementations:
+      - layer: insight
+        incorta: "$<name> in the insight formula; the dashboard filter on c is written c = $<name> (one selection drives both)"
+        sql_template: null
+        result_set: null
+    checks:
+      pv: "presentation variable {name} bound to the dashboard filter on {column} (default {default}): Power BI gives {default} when several values are selected; {syntax}"
+      result_set: "{manual} presentation variables in result sets are not covered by the Incorta docs; test it: {measures} in the result set of {insight}"
+    texts:
+      detail: "{columns} filtered on the tab (or a disconnected table with no filter: the default): presentation variable"
+      name: "pv_{column}"
+      kind: "filter value"
+      syntax_confirmed: "written as {ref}"
+      default_blank: "blank"
+      placement: "Insight formula in {insights} (reads presentation variable {pvs}: insight formulas and filters only, never the business view)"
+      placement_readers: "Insight formula in each insight that shows it (reads presentation variable {pvs}: insight formulas and filters only, never the business view)"
+      filter_type: "Dashboard filter: {field} = {ref} (presentation variable, single value)"
+      filter_condition: "{field} = {ref}"
+      filter_note: "one selection drives both: this filter is {field} = {ref} and the formulas read {ref}"
+      single_note: "Power BI's slicer on {column} ({visual}) allows several values; the presentation variable keeps one (the Incorta docs cover single values only)"
+      range_note: "Power BI's slicer on {column} ({visual}) is a range ({mode}); the presentation variable keeps one value"
+      values: "the distinct values of {source}"
+      convert_note: "presentation variable {pvs} keeps its column's type ({types}, the filter's); the formula converts it where it uses it as another type ({functions}, Incorta conversion functions)"
+      convert_missing: "{manual} presentation variable {pvs} ({types}) is used as another type and Incorta's conversion functions have no documented form for it: check the formula"
+      decision_topic: "Slicers read by SELECTEDVALUE: one selection or two"
+      decision: "{n} dashboard filter(s) whose value a formula reads ({filters}). Default per filter: {defaults}"
+      decision_options: "(a) the presentation variable drives the dashboard filter (filter = $<name>, single-select): one selection; (b) a normal multi-select dashboard filter plus a separate presentation variable prompt: two selections the user keeps in step"
+      decision_recommendation: "(a) for date / period columns, (b) for other columns"
+      decision_reason: "Power BI reads one slicer both ways (it filters, and SELECTEDVALUE reads it); Incorta documents single-value presentation variables. (a) keeps one selection but makes the filter single-select; (b) keeps multi-select filtering but asks for the value twice. Record a choice for all filters, or per column, in decisions/<report>.json"
+      option_a: "(a)"
+      option_b: "(b)"
+      filter_type_b: "Dashboard filter (prompt, multi-select); the variable {ref} is a separate prompt (option b)"
+      filter_note_b: "two selections (option b): this filter is a normal multi-select filter; {ref} is its own prompt and the formulas read it, so the user sets both"
+      decided_note: "{option} chosen in the Decision Log ({decision})"
+      result_set_cause: "presentation variables in result sets are not covered by the Incorta docs; test it"
+      result_set_action: "test the result set with the variable set to a value and to its default; if Incorta does not apply it there, move the measure out of the result set"
+      result_set_impact: "the result set may ignore the selected value"
+    known_differences:
+      - "Several selected values: Power BI's SELECTEDVALUE gives the alternate; a single-value presentation variable keeps one value (the docs cover single values only)."
+      - "Result sets: the docs do not say whether a presentation variable applies inside a result set (Manual Check)."
+    sources: [incorta-presentation-variable, incorta-derived-variable, incorta-global-variable]
+    verified: {tests: [tests/test_incorta_homes.py, tests/test_selector_cases.py], reports_hit: 2, measures_hit: 16, reconciled_match: 0, reconciled_accepted: 0, reconciled_unexplained: 0, reconciled_not_run: 311}
+
+  - id: parameter_prompt
+    title: "Slicer on a parameter table: a prompt only"
+    dax_shape:
+      description: "A slicer on a table with no active relationship (none, or only inactive ones): it filters no data"
+      detector: {kind: plan, name: "IncortaPlanner._insights (slicers on disconnected tables)"}
+      applies_to: [tab]
+    context:
+      - "not a dashboard filter, not in filter reach, not in the 'one selection or two' decision (it lists connected columns only)"
+      - "the presentation variable is created even when no formula reads the column as one value (noted)"
+    implementations:
+      - layer: insight
+        incorta: "presentation variable prompt $<name> (no dashboard filter)"
+        sql_template: null
+        result_set: null
+    texts:
+      kind: "prompt only (parameter table)"
+      note: "{column} is on a table with no active relationship: the slicer filters no data, so it is a presentation variable prompt only (no dashboard filter)"
+      unread: "no formula reads {column} as one value: check what uses this slicer"
+      filter: "{tab}: prompt only ({ref})"
+    known_differences: []
+    sources: [incorta-presentation-variable]
+    verified: {tests: [tests/test_periods.py], reports_hit: 1, measures_hit: 0, reconciled_match: 0, reconciled_accepted: 0, reconciled_unexplained: 0, reconciled_not_run: 0}
+
+  - id: selector_switch_pv
+    order: 257
+    title: "Parameter table switching measures (presentation variable)"
+    dax_shape:
+      description: "SWITCH / IF on SELECTEDVALUE(P[c]) choosing between measures, P a disconnected parameter table filtered on the tab"
+      detector: {kind: shape, name: selector_switch_pv}
+      applies_to: [measure]
+    context: ["P has no relationship; the presentation variable lists P[c]'s values; the formula is case($<name> = v1, m1, $<name> = v2, m2, ..., else)"]
+    home: insight_formula
+    reason: "a parameter table switching measures is a presentation variable with a list of values"
+    needs_check: true
+    implementations:
+      - layer: insight
+        incorta: "case($<name> = v1, m1, $<name> = v2, m2, ..., else)"
+        sql_template: null
+        result_set: null
+    checks:
+      pv: "presentation variable {name} lists the values of {column} (default {default}); {syntax}"
+    texts:
+      detail: "{columns} switches measures: presentation variable with a list"
+      kind: "parameter switch"
+    known_differences: []
+    sources: [incorta-presentation-variable, incorta-derived-variable]
+    verified: {tests: [tests/test_incorta_homes.py], reports_hit: 2, measures_hit: 8, reconciled_match: 0, reconciled_accepted: 0, reconciled_unexplained: 0, reconciled_not_run: 362}
+
+  - id: selector_in_scope
+    order: 258
+    title: "ISINSCOPE known from the visual's grouping"
+    dax_shape:
+      description: "ISINSCOPE(c): true on the rows of a visual grouped by c, false in a visual that is not"
+      detector: {kind: shape, name: selector_in_scope}
+      applies_to: [measure]
+    context: ["known per insight at plan time; total and subtotal rows: Power BI gives false there"]
+    home: insight_formula
+    reason: "ISINSCOPE is known per insight from its grouping columns"
+    needs_check: false
+    implementations:
+      - layer: insight
+        incorta: "per insight: the branch for true where the insight groups by c, the branch for false elsewhere"
+        sql_template: null
+        result_set: null
+    checks:
+      totals: "ISINSCOPE({columns}) is true on the rows of {visuals}; on their total and subtotal rows Power BI gives false: check the total row"
+    texts:
+      detail: "{columns}: known per visual"
+    known_differences: []
+    sources: [practice]
+    verified: {tests: [tests/test_incorta_homes.py, tests/test_selector_cases.py], reports_hit: 0, measures_hit: 0, reconciled_match: 0, reconciled_accepted: 0, reconciled_unexplained: 0, reconciled_not_run: 0}

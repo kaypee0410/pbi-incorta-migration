@@ -80,8 +80,12 @@ Rules by pattern:
 - Dimension-grain aggregate → insight with the dimension as base table.
 - Mixed grain → MV at the insight's grain; a level-based measure is an option when its levels are the insight's
   grouping dimensions (same order; cannot be used in filters).
-- Ignores filters (FILTER(ALL), REMOVEFILTERS) → level-based measure, an insight with its own filter kept out of
-  dashboard filters, or an MV.
+- Ignores filters (FILTER(ALL), REMOVEFILTERS) → level-based measure when no slicer or filter of the tab sets the
+  removed columns; otherwise an insight over a result set grouped by the visual's columns plus the removed filtered
+  columns, without those dashboard filters, which the insight over it applies (Incorta has no per-measure "ignore
+  dashboard filter"; confirmed in practice).
+- Business view formulas may reference other business view formulas (confirmed in practice): keep a reused measure
+  in the business view.
 - Time intelligence → Incorta time-series functions in the measure tray (ago(), toDate()), or a date table plus
   an MV.
 - Ranking (RANKX) → rank() / denseRank(groupBy(...), orderBy(measure, false)) in the insight.

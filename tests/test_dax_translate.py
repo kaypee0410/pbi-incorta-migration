@@ -52,3 +52,17 @@ def test_calculated_column(model):
     t = tr.calc_column("Store", "Size")
     s = generic_measure_sql(t.ir, "tsql")
     assert s == "CASE WHEN Store.Area > 100 THEN 'Big' ELSE 'Small' END"
+
+
+def test_auto_date_time_level_is_flagged_not_guessed():
+    """T[Date].[MonthNo] reads Power BI's hidden date table, whose filters depend on the visual: Review, never MONTH()."""
+    import copy
+
+    from conftest import tmsl
+    from pbi_insights.extract.model import from_tmsl
+    tm = copy.deepcopy(tmsl())
+    tm["model"]["tables"][0]["measures"].append({"name": "Month Shown", "expression": "MAX(Sales[Day].[MonthNo])"})
+    tr, _ = _tr(from_tmsl(tm))
+    t = tr.measure("Month Shown")
+    assert any("auto date/time level Sales[Day].[MonthNo]" in r for r in t.reviews), t.reviews
+    assert not t.status.startswith("Translated")

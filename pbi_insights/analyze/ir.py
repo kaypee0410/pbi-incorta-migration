@@ -146,12 +146,39 @@ class Lookup:
 
 @dataclass(frozen=True)
 class TimeShift:
-    """Time intelligence: `expr` evaluated over a shifted ('ago') or period-to-date ('todate') date range."""
+    """Time intelligence: `expr` evaluated over a shifted ('ago') or period-to-date ('todate') date range.
+    todate: n = months left out at the end (0, or 1: through the previous month-end). `whole`: a hand-written date
+    filter (analyze/periods.py) that selects whole periods: ago - the whole period n back, exact where the insight's
+    date grain is `part`; todate - through the end of the anchor's month, exact at month grain or coarser."""
     expr: object
     date: Col
     kind: str                    # ago | todate
     n: int = 1
     part: str = "Month"          # Day Week Month Quarter Year
+    whole: bool = False
+
+
+@dataclass(frozen=True)
+class Hidden:
+    """A value carried by an IR node that the tree walks do not enter (a calendar count's own row expressions)."""
+    node: object
+
+
+@dataclass(frozen=True)
+class CalendarCount:
+    """COUNTROWS / SUMX over the date table's rows in the anchor's period, with no fact table (library
+    calendar_period_count): a property of the period, computed once per date row as a column of the date table's MV
+    (`label`: Days_IsWorkday_In_Month, Days_MTD ...) and read as max(<date table>.<column>). `cond` / `arg` (Hidden):
+    the attribute condition and the summed expression on the date table's row (None: every row / COUNTROWS)."""
+    table: str                   # the date table
+    key: str                     # what the column computes, one per distinct shape (the plan names it `label`)
+    label: str
+    date: Col
+    part: str                    # Year | Quarter | Month
+    todate: bool                 # through the anchor date, else the whole period
+    func: str                    # COUNT | SUM
+    arg: object = None           # Hidden(row expression) for SUM
+    cond: object = None          # Hidden(row predicate) or None
 
 
 @dataclass(frozen=True)
@@ -226,7 +253,7 @@ def is_constant(n) -> bool:
 
 
 IR_TYPES = (Col, Lit, Null, Star, Agg, Bin, Un, Case, Fn, SafeDiv, BlankArith, IsNull, InList, Scalar, Review,
-            OuterCol, CorrAgg, Lookup, TimeShift, Rank, Total)
+            OuterCol, CorrAgg, Lookup, TimeShift, Rank, Total, CalendarCount)
 BOOL_OPS = {"=", "<>", "<", ">", "<=", ">=", "AND", "OR"}
 
 
@@ -334,11 +361,16 @@ def sql_gaps(node) -> list[str]:
     for n in walk(node):
         why = None
         if isinstance(n, TimeShift):
-            what = (f"{n.part}-to-date" if n.kind == "todate"
+            what = (f"{n.part}-to-date" + (" through the previous month-end" if n.n else "") if n.kind == "todate"
                     else f"{n.n} {n.part.lower()}{'s' if abs(n.n) != 1 else ''} back")
             why = f"time intelligence ({what}): needs a date-offset join to the date table"
         elif isinstance(n, Rank):
             why = "RANKX: needs a window function over the rows of the visual"
+        elif isinstance(n, CalendarCount):
+            why = (f"calendar period count ({n.label}): needs a grouped subquery on {n.table} for the period of the "
+                   f"last date")
+        elif isinstance(n, Fn) and n.name == "ISINSCOPE":
+            why = "ISINSCOPE: true on the rows of a visual grouped by the column, false elsewhere (known per visual)"
         elif isinstance(n, Total) and not n.independent:
             why = window_total_issue(n) or None
         elif isinstance(n, Agg) and any(windowable_total(x) for p in (n.arg, n.pred) for x in walk(p)):
@@ -372,7 +404,7 @@ def has_agg(node) -> bool:
 def is_boolean(node) -> bool:
     return (isinstance(node, Bin) and node.op in BOOL_OPS) or isinstance(node, (IsNull, InList)) \
         or (isinstance(node, Un) and node.op == "NOT") or (isinstance(node, Lit) and isinstance(node.value, bool)) \
-        or (isinstance(node, Fn) and node.name.startswith("LIKE_"))
+        or (isinstance(node, Fn) and (node.name.startswith("LIKE_") or node.name == "ISINSCOPE"))
 
 
 def and_(a, b):
