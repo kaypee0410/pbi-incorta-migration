@@ -367,8 +367,9 @@ def _plan_sheet(wb, x: _Ctx):
                 _set(ws, r, c, v, WRAP if c - c0 + 1 >= wrap_from else TOP)
 
     inc = d.get("incorta")
-    if inc:
-        _incorta_plan_blocks(block, inc)
+    if inc:                              # the build is in the Incorta Workbook, inside the Incorta package
+        r += 2
+        _set(ws, r, c0, incorta_package_line(s), font=Font(bold=True))
         if s.get("warnings"):
             block("Warnings", ["#", "Warning"], [(str(i), w) for i, w in enumerate(s["warnings"], start=1)])
         for col, w in zip("ABCDEFG", (24, 190, 120, 170, 300, 420, 360)):
@@ -391,51 +392,13 @@ def _plan_sheet(wb, x: _Ctx):
         ws.column_dimensions[col].width = round(w / 7, 1)
 
 
-TAB_CLASS_TEXT = {
-    "static": "Text and images only: recreate by hand.",
-    "direct": "Insights on the physical schema and the business views; formulas in Incorta Insights.",
-    "result-set": "Some insights are built over a result set (the Result set column of Incorta Insights).",
-    "tab-mv": "The tab reads an MV built for its grain (Incorta MVs).",
-}
-
-
-def _incorta_plan_blocks(block, inc: dict):
-    """The Plan sheet's build blocks when the Incorta option is on: everything comes from the Incorta plan (tab
-    classes, build steps, manual checks, Decision Log), so nothing here contradicts the Incorta sheets."""
-    s = inc.get("summary") or {}
-    by_tab: dict = {}
-    for i in inc.get("insights") or []:
-        by_tab.setdefault(i.get("tab"), []).append(i["id"])
-    block("How each tab gets built in Incorta", ["Tab", "Class", "What it means", "Insights"],
-          [(t["tab"], t["class"], TAB_CLASS_TEXT.get(t["class"], "") + (
-              f" Why an MV: {'; '.join(t['why_mv'])}" if t.get("why_mv") else ""),
-            ", ".join(by_tab.get(t["tab"], [])) or "-") for t in inc.get("tabs") or []])
-    homes = s.get("measures_by_home") or {}
-    block("Measures by Incorta home", ["Home", "Measures"],
-          [(h.replace("_", " "), str(n)) for h, n in sorted(homes.items(), key=lambda kv: -kv[1])])
-    st = s.get("measure_status") or {}
-    if st:                                # counted apart: a measure can be blocked and read from an MV, say
-        block("Measures that wait or read an MV", ["What", "Measures"],
-              [("Own todo (needs a decision)", str(st.get("own_todo", 0))),
-               ("Blocked (uses a todo measure)", str(st.get("blocked", 0))),
-               ("Own MV", str(st.get("own_mv", 0))),
-               ("Reads an MV measure from its MV", str(st.get("reads_mv", 0)))])
-    steps = inc.get("build_steps")
-    if steps is None:
-        try:
-            from ..incorta.package import build_steps
-            steps = build_steps(inc, inc.get("files") or {})
-        except Exception:  # noqa: BLE001 - the block is left out, the Incorta sheets still have it
-            log.exception("workbook: Incorta build steps")
-            steps = []
-    block("Migration steps (Incorta)", ["Step", "What"], [(str(k), t) for k, t in enumerate(steps, start=1)])
-    block("Manual checks that change the build (grouped; each check: Manual Check Detail)",
-          ["ID", "Risk", "Rule", "Cause", "Count", "Action"],
-          [(g["id"], g.get("risk", ""), g.get("rule", ""), g.get("cause", ""), str(g.get("count", "")),
-            g.get("action", "")) for g in inc.get("manual_check_groups") or []], wrap_from=3)
-    block("Open decisions (Decision Log)", ["ID", "Decision", "Options", "Recommendation"],
-          [(x["id"], x.get("decision", ""), x.get("options", ""), f"{x.get('recommendation', '')}: "
-            f"{x.get('reason', '')}".strip(": ")) for x in inc.get("decisions") or []])
+def incorta_package_line(summary: dict) -> str:
+    """The Plan sheet's one line when the Incorta option is on: the build is in the Incorta package."""
+    zip_name = str((summary.get("incorta") or {}).get("package") or "")
+    slug = zip_name[:-len("_incorta_outputs.zip")] if zip_name.endswith("_incorta_outputs.zip") else "<report>"
+    return (f"The Incorta build is in the Incorta package ({slug}_incorta/ and {slug}_incorta_outputs.zip, next to "
+            f"this workbook): the Incorta Workbook ({slug}_incorta_workbook.xlsx, sheets in build order), the SQL "
+            f"files, the design document and tabs/.")
 
 
 def _tabs_sheet(wb, x: _Ctx):
@@ -727,9 +690,7 @@ def write_workbook(data: dict, path: str | Path) -> Path:
         builders.append(("Data profile", _profile_sheet))
     for label, fn in builders:
         guard(label, fn, wb, x)
-    if data.get("incorta"):
-        from ..incorta.sheets import add_incorta_sheets
-        guard("Incorta sheets", add_incorta_sheets, wb, data["incorta"], data["incorta"].get("files"))
+    if data.get("incorta"):              # the Incorta sheets are in the Incorta Workbook (incorta/sheets.py)
         x.appendix = True
         for label, fn in appendix:
             guard(label, fn, wb, x)

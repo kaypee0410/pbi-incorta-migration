@@ -9,7 +9,7 @@ is its worst variant.
 Variants: "none" (no slicer selection), then each dashboard filter of the tab with its first value (the smallest
 non-blank value in Power BI).
 
-Rows stay in the CSV files and the build-plan workbook: the summary, the warnings and the log carry counts and key
+Rows stay in the CSV files and the Incorta Workbook: the summary, the warnings and the log carry counts and key
 names only (the AI layer reads the summary).
 """
 from __future__ import annotations

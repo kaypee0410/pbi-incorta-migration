@@ -1,11 +1,11 @@
-"""Write the Incorta build package: one SQL file per Incorta object, a design document, a lineage diagram, the build-plan workbook and the plan JSON, zipped like the Dataprep → Incorta packages.
+"""Write the Incorta build package: one SQL file per Incorta object, a design document, a lineage diagram, the Incorta Workbook and the plan JSON, zipped like the Dataprep → Incorta packages.
 
 <slug>__<object>.sql          header with the Incorta configuration, then the dataset / MV Spark SQL
 <slug>_doc.md / .pdf          A. Summary, B. Key transformations, C. Incorta optimization, D. Manual intervention,
                               E. Build steps, F. Decision log, appendices (measures, insights, SQL)
 <slug>_dag.png                sources → Incorta tables → MVs → business schema → dashboard tabs
 <slug>_pq_lineage.png         every Power Query query by level: physical tables and MVs, arrows = reads
-<slug>_incorta_build_plan.xlsx  Overview + the build-plan sheets of the spec
+<slug>_incorta_workbook.xlsx  Overview (counts, build order) + the build sheets of the spec, in build order
 <slug>_incorta_plan.json      the whole plan, for re-runs and tooling
 """
 from __future__ import annotations
@@ -19,7 +19,7 @@ from pathlib import Path
 
 from .. import __version__
 from .plan import MANUAL, NEEDS_DESIGN, NOT_NEEDED, ident, one_line, schema_name
-from .sheets import write_build_plan
+from .sheets import write_incorta_workbook
 
 log = logging.getLogger(__name__)
 
@@ -141,7 +141,7 @@ def _md_table(headers: list[str], rows: list[list]) -> str:
     def cell(x):
         t = str(x if x is not None else "")
         if len(t) > 700:                       # a table row must fit on a page: the workbook has the full text
-            t = t[:700] + " ... (full text in the build plan workbook)"
+            t = t[:700] + " ... (full text in the Incorta Workbook)"
         return t.replace("|", "\\|").replace("<", "&lt;").replace("\n", "<br>")
 
     out = ["| " + " | ".join(headers) + " |", "| " + " | ".join("---" for _ in headers) + " |"]
@@ -1040,7 +1040,7 @@ def write_package(plan: dict, data: dict, out_dir, stem: str | None = None) -> d
             warnings.append(f"SQL file for {obj} could not be generated ({type(ex).__name__}: {ex}); "
                             f"the file says so and the object needs a manual check")
             text = (f"-- [MANUAL CHECK REQUIRED] The SQL for {obj} could not be generated: "
-                    f"{type(ex).__name__}: {ex}\n-- See the build plan workbook for this object.\n")
+                    f"{type(ex).__name__}: {ex}\n-- See the Incorta Workbook for this object.\n")
         (folder / name).write_text(text, encoding="utf-8")
         files[obj] = name
         written.append(name)
@@ -1067,8 +1067,9 @@ def write_package(plan: dict, data: dict, out_dir, stem: str | None = None) -> d
         written.append(f"{slug}_dag.png")
     if attempt("Power Query lineage diagram", pq_lineage_png, plan, folder / f"{slug}_pq_lineage.png"):
         written.append(f"{slug}_pq_lineage.png")
-    if attempt("build plan workbook", write_build_plan, plan, folder / f"{slug}_incorta_build_plan.xlsx", files, steps):
-        written.append(f"{slug}_incorta_build_plan.xlsx")
+    if attempt("Incorta Workbook", write_incorta_workbook, plan, folder / f"{slug}_incorta_workbook.xlsx", files,
+               steps):
+        written.append(f"{slug}_incorta_workbook.xlsx")
     if plan.get("tab_closure"):
         import shutil
 

@@ -70,7 +70,7 @@ def _reconcile(plan: dict, data: dict, out: Path, stem: str, mode: str) -> None:
     off = sum(n for k, n in counts.items() if not k.startswith(MATCH) and k not in (NOT_RUN, ACCEPTED))
     warns = data["summary"].setdefault("warnings", [])
     if off:
-        warns.append(f"Reconcile: {off} insight(s) do not match Power BI (Reconciliation sheet).")
+        warns.append(f"Reconcile: {off} insight(s) do not match Power BI (Reconciliation sheet of the Incorta Workbook).")
     if counts.get(NOT_RUN):
         why = plan["summary"].get("reconcile_truth") or ""
         warns.append(f"Reconcile: {counts[NOT_RUN]} insight(s) not run"

@@ -105,7 +105,7 @@ def test_every_data_insight_has_a_base(plan):
 
 
 def test_the_build_plan_shows_the_base_field_per_measure(tmp_path):
-    """Incorta Insights in the build-plan workbook: the Base table cell lists the Base Field of each measure."""
+    """Incorta Insights in the Incorta Workbook: the Base table cell lists the Base Field of each measure."""
     from openpyxl import load_workbook
     from pbi_insights.pipeline import run
     path = tmp_path / "stitch.pbit"
@@ -114,7 +114,7 @@ def test_the_build_plan_shows_the_base_field_per_measure(tmp_path):
         z.writestr("Report/Layout", json.dumps(layout()).encode("utf-16-le"))
         z.writestr("Version", "1.28".encode("utf-16-le"))
     run(path, tmp_path / "out", Options(incorta=True, incorta_check=False), lambda i, msg: None)
-    bp = load_workbook(next((tmp_path / "out").rglob("*_incorta_build_plan.xlsx")), read_only=True)
+    bp = load_workbook(next((tmp_path / "out").rglob("*_incorta_workbook.xlsx")), read_only=True)
     rows = list(bp["Incorta Insights"].iter_rows(values_only=True))
     head = next(r for r in rows if r and "Base table" in r)
     col = head.index("Base table")

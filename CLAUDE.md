@@ -31,7 +31,12 @@ This file is a starter: grow it as the project grows (decisions, conventions, go
    `static/css/tokens.css` (all colours and fonts, fonts bundled in `static/fonts/`), `static/js/app.js`.
 8. `incorta/` (with `--incorta`): `plan.py` applies `incorta/spec.md` to the analysis (source map, joins,
    formula columns, MVs, business schema, measures, insights, decisions, manual checks); `sparksql.py` writes
-   MV Spark SQL; `package.py` writes the SQL files, design PDF, DAG PNG, build-plan workbook and the zip.
+   MV Spark SQL; `package.py` writes the SQL files, design PDF, DAG PNG, the Incorta Workbook and the zip.
+   Two workbooks: the migration workbook (`report/workbook.py`, for developers: Plan, Tabs, Insights, Insight
+   Lineage, Sources, Columns, Relationships, Measures, Insight SQL, Data Profile, Appendix sheets; with --incorta the
+   Plan sheet says in one line that the build is in the package) and the Incorta Workbook
+   (`<slug>_incorta_workbook.xlsx`, `incorta/sheets.py`: Overview, then `SHEETS` in build order), a file of the
+   package only (the page links the zip, never the Incorta Workbook on its own).
    Power Query: `mlang.py` parses M into a tuple AST; `m2sql.py` translates each query step by step to Spark
    SQL (Rel = the table so far, one CTE per group of steps) and `PowerQueryGraph` orders the queries by their
    references (one physical table per external source, one `<query>_MV` per query with steps); `verify.py`
@@ -154,7 +159,7 @@ This file is a starter: grow it as the project grows (decisions, conventions, go
 - Fine-grain the workbook layout with the team (it follows the Retail Analysis Sample Phase 1 plan).
 - Time intelligence (TOTALYTD, SAMEPERIODLASTYEAR, DATEADD) needs a date-table SQL pattern in the generic SQL;
   Incorta uses ago()/toDate().
-- Incorta plan round trip: read an edited build-plan workbook back (approved rows) and regenerate the package.
+- Incorta plan round trip: read an edited Incorta Workbook back (approved rows) and regenerate the package.
 - TOPN-style measures (Top N share) have no automatic Incorta home: Decision Log + manual design.
 - Thin reports (live connection) have no model inside: export a .pbit or use the model's own .pbix.
 - Reconcile does not emulate yet: ago() / toDate() / lookup(), hand-built tab MVs, listing tables without a

@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import json
 import zipfile
+from pathlib import Path
 
 import pytest
 
@@ -110,7 +111,7 @@ def plan(tmp_path_factory):
         z.writestr("Report/Layout", json.dumps(layout()).encode("utf-16-le"))
         z.writestr("Version", "1.28".encode("utf-16-le"))
     res = run(path, tmp / "out", Options(incorta=True, incorta_check=False))
-    return {**res.data["incorta"], "_workbook": str(res.workbook)}
+    return {**res.data["incorta"], "_workbook": str(next(Path(res.incorta_zip).parent.rglob("*_incorta_workbook.xlsx")))}
 
 
 def rows(plan) -> dict:

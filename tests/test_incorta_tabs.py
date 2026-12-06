@@ -108,7 +108,7 @@ def test_sheets_and_tabs_folder(result):
     assert (folder / "tabs" / "budgeted-by-category" / "brief.md").is_file()
     with zipfile.ZipFile(res.incorta_zip) as z:
         assert "tabs/tab-closure.json" in z.namelist() and "tabs/overview/brief.md" in z.namelist()
-    bp = load_workbook(next(folder.glob("*_incorta_build_plan.xlsx")), read_only=True)
+    bp = load_workbook(next(folder.glob("*_incorta_workbook.xlsx")), read_only=True)
     for name in ("Incorta Tabs", "Schema Prereqs"):
         assert name in bp.sheetnames
     prereqs = list(bp["Schema Prereqs"].iter_rows(values_only=True))
@@ -133,7 +133,7 @@ def test_sheets_and_tabs_folder(result):
     rows = list(wb["Tabs"].iter_rows(values_only=True))
     cls = {r[1]: r[rows[0].index("Incorta class")] for r in rows[1:]}
     assert cls["Totals"] == "tab-mv" and cls["By Category"] == "direct"
-    assert "Incorta Tabs" in wb.sheetnames and "Schema Prereqs" in wb.sheetnames
+    assert "Incorta Tabs" not in wb.sheetnames and "Schema Prereqs" not in wb.sheetnames   # Incorta Workbook
 
 
 def test_flag_sql_runs_in_duckdb():
