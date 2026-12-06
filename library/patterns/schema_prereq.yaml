@@ -117,4 +117,4 @@ patterns:
       reason: "build the {table} MV first ({why}); its measures keep their homes"
     known_differences: []
     sources: [project-spec]
-    verified: {tests: [tests/test_incorta_tabs.py, tests/test_m2sql.py], reports_hit: 9, measures_hit: 438, reconciled_match: 19, reconciled_accepted: 1, reconciled_unexplained: 3, reconciled_not_run: 554}
+    verified: {tests: [tests/test_incorta_tabs.py, tests/test_m2sql.py], reports_hit: 9, measures_hit: 438, reconciled_match: 70, reconciled_accepted: 1, reconciled_unexplained: 6, reconciled_not_run: 500}
