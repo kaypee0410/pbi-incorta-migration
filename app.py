@@ -30,6 +30,7 @@ except ImportError:
 
 from pbi_insights import __version__
 from pbi_insights.extract.package import SUPPORTED_EXTENSIONS
+from pbi_insights.analyze.profile import error_text
 from pbi_insights.pipeline import STEPS, Options, run
 from pbi_insights.report.webview import build_view, counts_from_summary, diff_counts
 
@@ -92,7 +93,7 @@ def _worker(job_id: str, upload: Path, options: Options):
             log.info("job %s done: %s", job_id, res.workbook)
         except Exception as ex:  # noqa: BLE001 - report every failure to the page
             log.error("job %s failed\n%s", job_id, traceback.format_exc())
-            _update(job_id, status="error", error=str(ex) or ex.__class__.__name__, finished=time.time())
+            _update(job_id, status="error", error=error_text(ex), finished=time.time())   # class + first line
         finally:
             gc.collect()                      # release the model's file handles before deleting (Windows)
             if not KEEP_UPLOADS:

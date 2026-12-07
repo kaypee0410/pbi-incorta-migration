@@ -14,7 +14,7 @@ from . import __version__
 from .analyze.findings import build_decisions, build_findings
 from .analyze.formulas import tool_formulas
 from .analyze.planner import Planner
-from .analyze.profile import data_checks
+from .analyze.profile import data_checks, error_text
 from .analyze.sources import analyze_sources, build_view, column_source, source_dialect
 from .analyze.sqlrender import Renderer, column, lookup_subquery
 from .analyze.dax_translate import SQL_GAP_PREFIXES
@@ -175,10 +175,16 @@ def analyze(path: str | Path, options: Options | None = None, progress=None) -> 
             c["ref_columns"] = planner.translator.calc_column(c["table"], c["column"]).column_refs
     views = [build_view(t, model, sources, planner.translator, planner.naming)
              for t in model.get("tables", []) if not t.get("auto_date")]
-    checks = None
+    checks, check_warnings = None, []
     if options.read_data:
         say(6, "Profiling the saved data and test-running the SQL")
-        checks = data_checks(model, report, plans, options.view_prefix, progress=lambda msg: say(6, msg))
+        try:
+            checks = data_checks(model, report, plans, options.view_prefix, progress=lambda msg: say(6, msg))
+        except Exception as ex:  # noqa: BLE001 - Check data is optional: the Incorta build and the workbook still come
+            log.exception("Check data failed")
+            why = f"Check data failed ({error_text(ex)}): the saved data was not profiled or test-run."
+            checks = {"tables": [], "columns": [], "findings": [], "test_run": {}, "note": why}
+            check_warnings.append(why)
     findings = build_findings(report, model, sources, measures, plans, planner.graph, checks)
     decisions = build_decisions(findings)
     data_plans = [p for p in plans if p["approach"] != "Static"]
@@ -200,7 +206,7 @@ def analyze(path: str | Path, options: Options | None = None, progress=None) -> 
         "sql_test_runs": len([r for r in runs.values() if r["status"] == "Runs"]) if runs else None,
         "sql_test_errors": len([r for r in runs.values() if r["status"] == "Error"]) if runs else None,
         "seconds": round(time.time() - t0, 1), "generated_at": dt.datetime.now().strftime("%Y-%m-%d %H:%M"),
-        "version": __version__, "warnings": report.get("warnings", []) + model.get("warnings", []),
+        "version": __version__, "warnings": report.get("warnings", []) + model.get("warnings", []) + check_warnings,
     }
     return {"summary": summary, "options": dataclasses.asdict(options), "report": report, "model": model,
             "sources": sources, "measures": measures, "plans": plans, "views": views, "findings": findings,

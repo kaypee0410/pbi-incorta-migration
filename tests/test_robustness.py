@@ -8,6 +8,7 @@ from __future__ import annotations
 import copy
 import json
 import random
+import sqlite3
 import zipfile
 
 import numpy as np
@@ -215,3 +216,133 @@ def test_pbir_reader_keeps_good_visuals_and_flags_damaged_ones(tmp_path):
     assert by["v1"]["sort_spec"][0]["direction"] == "DESC" and "_objects" not in by["v1"]
     assert by["v2"]["title"] == "Unreadable visual" and any("could not be read" in w for w in rep["warnings"])
     assert rep["pages"][0]["visual_count"] == 2
+
+
+# ---------------------------------------------------------------------------------------------- saved data, SQLite
+def _frames(amount=float):
+    from conftest import SALES_ROWS, STORE_ROWS
+    store = pd.DataFrame(STORE_ROWS, columns=["StoreID", "Area", "Region"])
+    store["Size"] = ["Big" if a > 100 else "Small" for a in store["Area"]]
+    sales = pd.DataFrame([(s, sc, amount(a)) for s, sc, a in SALES_ROWS], columns=["StoreID", "Scenario", "Amount"])
+    sales["Day"] = pd.Timestamp("2026-01-15")
+    return {"Sales": sales, "Store": store}
+
+
+def _results(res: dict) -> dict:
+    return {k: (r["status"], r["rows"], r.get("detail")) for k, r in res.items()}
+
+
+def test_fixed_decimal_columns_load_into_sqlite(report, model):
+    """A fixed decimal number column comes from the saved data as decimal.Decimal, which SQLite cannot bind: it loads
+    as a float and every query runs with the same result as on float data."""
+    from decimal import Decimal
+
+    from pbi_insights.analyze.profile import test_run
+    plain, dec = test_run(_frames(), report, model), test_run(_frames(lambda a: Decimal(str(a))), report, model)
+    assert dec and {r["status"] for r in dec.values()} == {"Runs"}
+    assert _results(dec) == _results(plain)
+
+
+def test_sqlite_copy_of_odd_columns():
+    """The SQLite copy: Decimal -> float, numpy scalars -> Python values, dates -> the date text, NA -> NULL, any other
+    value -> its text; of two names that differ only in case the first is kept (noted). The original frame (the column
+    profile reads it) is not changed."""
+    import datetime as dt
+    from decimal import Decimal
+
+    from pbi_insights.analyze.profile import _sqlite_frame
+    df = pd.DataFrame({"Amount": [Decimal("1.25"), None, Decimal("-3")],
+                       "Mixed": [1, "two", 3.5],
+                       "Odd": [{"k": 1}, [1, 2], dt.date(2026, 1, 15)],
+                       "Num": pd.Series([np.int64(4), np.float64(2.5), pd.NA], dtype=object),
+                       "amount": [9, 9, 9]})
+    before = df.copy(deep=True)
+    out, clashes = _sqlite_frame(df)
+    assert list(out.columns) == ["Amount", "Mixed", "Odd", "Num"]
+    assert clashes == [("Amount", "amount")]
+    assert list(out["Mixed"]) == [1, "two", 3.5]
+    assert list(out["Odd"]) == ["{'k': 1}", "[1, 2]", "2026-01-15 00:00:00"]
+    con = sqlite3.connect(":memory:")
+    out.to_sql("t", con, index=False)                                  # every value binds
+    assert con.execute("SELECT Amount, Num FROM t").fetchall() == [(1.25, 4), (None, 2.5), (-3.0, None)]
+    assert con.execute("SELECT SUM(Amount), COUNT(*) FROM t").fetchone() == (-1.75, 3)
+    assert df.equals(before) and list(df.columns)[-1] == "amount"
+
+
+def test_columns_that_differ_only_in_case_are_not_run(report, model, monkeypatch):
+    """Sales holds Amount and amount: SQLite keeps one and matches names case-insensitively, so an insight that reads
+    either name would read the kept column. Both are Not run with the reason; an insight that reads neither runs."""
+    from pbi_insights.analyze import planner, profile
+    plans = [{"id": "A-01", "approach": "Simple measures", "sql": "SELECT SUM(Amount) AS total FROM vw_sales",
+              "agg_tables": ["Sales"], "dims": []},
+             {"id": "A-02", "approach": "Simple measures", "sql": 'SELECT SUM(s."amount") AS total FROM vw_sales AS s',
+              "agg_tables": ["Sales"], "dims": []},
+             {"id": "A-03", "approach": "Simple measures", "sql": "SELECT COUNT(*) AS n, MAX(Scenario) AS m FROM vw_sales",
+              "agg_tables": ["Sales"], "dims": []}]
+    monkeypatch.setattr(planner.Planner, "plan_report", lambda self: plans)
+    frames = _frames()
+    frames["Sales"]["amount"] = frames["Sales"]["Amount"] * 100
+    notes = {}
+    res = profile.test_run(frames, report, model, load_notes=notes)
+    why = "column names differ only in case: Amount / amount"
+    assert res["A-01"] == {"status": "Not run", "rows": None, "detail": why}
+    assert res["A-02"] == {"status": "Not run", "rows": None, "detail": why}
+    assert res["A-03"]["status"] == "Runs" and res["A-03"]["rows"] == 1
+    assert notes == {"Sales": "column amount left out (same name as Amount apart from case)"}
+
+
+def test_a_table_sqlite_cannot_load_is_not_run(report, model, monkeypatch):
+    """A table SQLite still cannot load: it is left out ("Not loaded: <error>"), the insights that read it are Not
+    run with the reason, the others still run; never a stopped test run."""
+    from pbi_insights.analyze import profile
+    real = profile._sqlite_frame
+
+    def broken(df):
+        if "Scenario" in df.columns:                                   # the Sales frame
+            raise sqlite3.OperationalError("disk I/O error\nsecond line")
+        return real(df)
+    monkeypatch.setattr(profile, "_sqlite_frame", broken)
+    notes = {}
+    res = profile.test_run(_frames(), report, model, load_notes=notes)
+    assert notes == {"Sales": "Not loaded: OperationalError: disk I/O error"}
+    assert res and {r["status"] for r in res.values()} == {"Runs", "Not run"}
+    for r in res.values():
+        if r["status"] == "Not run":
+            assert r["detail"] == "table(s) not loaded: Sales: Sales (OperationalError: disk I/O error)"
+
+
+def test_a_failed_sqlite_plan_makes_every_insight_not_run(report, model, monkeypatch):
+    """A planner that raises in the SQLite dialect: every insight is Not run with the reason, nothing is raised."""
+    from pbi_insights.analyze import planner, profile
+    real = planner.Planner.plan_report
+
+    def plan_report(self):
+        if self.dialect == "sqlite":
+            raise RuntimeError("unexpected shape\nmore detail")
+        return real(self)
+    monkeypatch.setattr(planner.Planner, "plan_report", plan_report)
+    res = profile.test_run(_frames(), report, model, ids=["A-01", "A-02"])
+    assert res == {i: {"status": "Not run", "rows": None,
+                       "detail": "the SQLite queries could not be planned (RuntimeError: unexpected shape)"}
+                   for i in ("A-01", "A-02")}
+
+
+def test_a_failed_check_data_step_is_a_warning(tmp_path, monkeypatch):
+    """data_checks() failing as a whole: a page warning and a Data Profile note; the run goes on to the Incorta build
+    and the workbook."""
+    from pbi_insights import pipeline
+
+    def boom(*a, **k):
+        raise ValueError("cannot profile\nsecond line")
+    monkeypatch.setattr(pipeline, "data_checks", boom)
+    tm, lay = tmsl(), layout()
+    path = tmp_path / "Case.pbit"
+    with zipfile.ZipFile(path, "w") as z:
+        z.writestr("DataModelSchema", json.dumps(tm).encode("utf-16-le"))
+        z.writestr("Report/Layout", json.dumps(lay).encode("utf-16-le"))
+        z.writestr("Version", "1.28".encode("utf-16-le"))
+    res = run(path, tmp_path / "out", Options(read_data=True, incorta=True))
+    why = "Check data failed (ValueError: cannot profile): the saved data was not profiled or test-run."
+    assert why in res.summary["warnings"] and res.workbook.is_file() and res.incorta_zip and res.incorta_zip.is_file()
+    ws = load_workbook(res.workbook)["Data Profile"]
+    assert any(why in str(c.value) for row in ws.iter_rows() for c in row)

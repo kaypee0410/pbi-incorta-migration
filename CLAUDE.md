@@ -83,7 +83,11 @@ This file is a starter: grow it as the project grows (decisions, conventions, go
   non-empty str, no pandas NaN / numpy values, unnamed items dropped with a warning). The DAX and M
   translators never raise: unexpected shapes become `Review` / `Unsupported`. Each workbook sheet, each
   visual plan and each package file is guarded: a failure becomes a warning on the page ("Not written" sheet,
-  a SQL file that says so), never a stopped run. When a guard fires, fix the root cause and add the case to
+  a SQL file that says so), never a stopped run. Check data (`analyze/profile.py`): the SQLite copy of a table makes
+  every value bindable (`_sqlite_frame`: Decimal -> float, other types -> text); of two columns that differ only in
+  case one is left out and every insight whose SQL reads either name is "Not run"; a
+  table that still cannot load is "Not loaded: <error>" and its insights "Not run"; a failed SQLite plan makes every
+  insight "Not run"; a failed `data_checks()` is a page warning and the run goes on. When a guard fires, fix the root cause and add the case to
   `tests/test_robustness.py` (odd names, missing names, broken DAX/M, randomized mutations).
 - Correct or flagged, never guessed: anything the translator cannot reproduce exactly becomes a
   `Review(reason)`, and the insight's approach becomes "Needs review".

@@ -7,9 +7,16 @@
 """
 from __future__ import annotations
 
+import datetime as dt
 import re
 import sqlite3
 import time
+from decimal import Decimal
+
+import numpy as np
+import pandas as pd
+import sqlglot
+from sqlglot import exp
 
 MAX_ROWS = 5_000_000          # tables above this are not loaded
 QUERY_SECONDS = 20            # per insight query
@@ -108,15 +115,62 @@ def profile_frames(frames: dict, model: dict) -> dict:
     return {"columns": columns, "findings": findings}
 
 
-def _sqlite_frame(df):
-    out = df.copy()
+SQLITE_DATE = "%Y-%m-%d %H:%M:%S"            # how the test run keeps dates (add_date_functions reads this text)
+
+
+def _native(v) -> bool:
+    """Can SQLite bind this value as it is?"""
+    return v is None or isinstance(v, (str, int, float, bytes))
+
+
+def _bindable(v):
+    """A value SQLite can bind: a fixed decimal (Decimal) as a float, a numpy scalar as its Python value, a date as
+    the test run's date text, a missing value as NULL, anything else as its text."""
+    if _native(v):
+        return v
+    if isinstance(v, Decimal):
+        return float(v)
+    if v is pd.NaT or v is pd.NA:
+        return None
+    if isinstance(v, (dt.datetime, dt.date)):
+        return v.strftime(SQLITE_DATE)
+    if isinstance(v, np.generic):
+        return _bindable(v.item())
+    return str(v)
+
+
+def _sqlite_frame(df) -> tuple:
+    """The test run's SQLite copy of a saved table (the profile keeps the original values): dates as text, binary
+    columns as NULL, values SQLite cannot bind made bindable (_bindable). Two column names that differ only in case
+    are one name in SQLite: the first is kept. -> (frame, [(kept name, left-out name)])."""
+    keep, seen, clashes = [], {}, []
+    for i, c in enumerate(df.columns):
+        key = str(c).casefold()
+        if key in seen:
+            clashes.append((str(seen[key]), str(c)))
+            continue
+        seen[key] = c
+        keep.append(i)
+    out = df.iloc[:, keep].copy()
     for c in out.columns:
         s = out[c]
         if str(s.dtype).startswith("datetime"):
-            out[c] = s.dt.strftime("%Y-%m-%d %H:%M:%S")
+            out[c] = s.dt.strftime(SQLITE_DATE)
         elif _is_binary(s):
             out[c] = None            # images etc. are not needed to test the queries
-    return out
+        elif s.dtype == object and not s.map(_native).all():
+            out[c] = s.map(_bindable)
+    return out, clashes
+
+
+def _sql_names(sql: str) -> set[str]:
+    """The column names a query reads, case-folded (every identifier when sqlglot cannot parse it: more insights
+    Not run, never a wrong result)."""
+    try:
+        return {c.name.casefold() for c in sqlglot.parse_one(sql, read="sqlite").find_all(exp.Column)}
+    except Exception:  # noqa: BLE001
+        return {x.casefold() for groups in re.findall(r'"([^"]+)"|`([^`]+)`|\[([^\]]+)\]|(\w+)', sql)
+                for x in groups if x}
 
 
 def add_date_functions(con):
@@ -176,18 +230,45 @@ def _index_join_keys(con, model: dict, frames: dict, view) -> None:
                 pass
 
 
-def test_run(frames: dict, report: dict, model: dict, view_prefix: str = "vw_", progress=None) -> dict:
-    """Regenerate every insight query for SQLite and run it on the saved data."""
-    from .planner import Planner
+def error_text(ex: BaseException) -> str:
+    """The exception class and the first line of its message (pandas wraps a sqlite3 error: the cause is told)."""
+    ex = ex.__cause__ or ex
+    first = (str(ex).strip().splitlines() or [""])[0][:200]
+    return f"{type(ex).__name__}: {first}" if first else type(ex).__name__
 
-    planner = Planner(report, model, dialect="sqlite", view_prefix=view_prefix)
+
+def test_run(frames: dict, report: dict, model: dict, view_prefix: str = "vw_", progress=None, ids=(),
+             load_notes: dict | None = None) -> dict:
+    """Regenerate every insight query for SQLite and run it on the saved data. Never a stopped run: a failure of the
+    SQLite plan makes every insight of `ids` Not run with the reason; a table SQLite cannot load is left out
+    (load_notes[table] = "Not loaded: <error>") and the insights that read it are Not run. Two column names of a
+    table that differ only in case: the SQLite copy keeps one, and SQLite matches names case-insensitively, so an
+    insight that reads either name would read the kept column: Not run (load_notes says which column was left out)."""
+    load_notes = {} if load_notes is None else load_notes
+    try:
+        from .planner import Planner
+        planner = Planner(report, model, dialect="sqlite", view_prefix=view_prefix)
+        plans = planner.plan_report()
+    except Exception as ex:  # noqa: BLE001 - the SQLite plan failed: nothing to test-run
+        why = f"the SQLite queries could not be planned ({error_text(ex)})"
+        return {i: {"status": "Not run", "rows": None, "detail": why} for i in ids}
     con = sqlite3.connect(":memory:")
     add_date_functions(con)
+    failed, clashes = {}, {}
     for name, df in frames.items():
-        _sqlite_frame(df).to_sql(planner.naming.view(name), con, index=False)
+        try:
+            frame, clashes[name] = _sqlite_frame(df)
+            frame.to_sql(planner.naming.view(name), con, index=False)
+            if clashes[name]:
+                load_notes[name] = "; ".join(f"column {b} left out (same name as {a} apart from case)"
+                                             for a, b in clashes[name])
+        except Exception as ex:  # noqa: BLE001 - pandas wraps the sqlite3 error in its own DatabaseError
+            failed[name] = error_text(ex)
+            load_notes[name] = f"Not loaded: {failed[name]}"
+    frames = {k: v for k, v in frames.items() if k not in failed}
     _index_join_keys(con, model, frames, planner.naming.view)
     results = {}
-    for p in planner.plan_report():
+    for p in plans:
         if p["approach"] == "Static" or not p.get("sql"):
             continue
         if progress:
@@ -195,8 +276,18 @@ def test_run(frames: dict, report: dict, model: dict, view_prefix: str = "vw_", 
         reads = set(p.get("agg_tables") or []) | {d.table for d in p["dims"]} | sql_tables(p["sql"], model, view_prefix)
         missing = [t for t in sorted(reads) if t not in frames]
         if missing:
-            results[p["id"]] = {"status": "Not run", "rows": None, "detail": f"table(s) not loaded: {', '.join(missing)}"}
+            why = "; ".join(f"{t} ({failed[t]})" for t in missing if t in failed)
+            results[p["id"]] = {"status": "Not run", "rows": None,
+                                "detail": f"table(s) not loaded: {', '.join(missing)}" + (f": {why}" if why else "")}
             continue
+        pairs = [(a, b) for t in sorted(reads) for a, b in clashes.get(t, [])]
+        if pairs:
+            names = _sql_names(p["sql"])
+            hit = [f"{a} / {b}" for a, b in pairs if a.casefold() in names]
+            if hit:
+                results[p["id"]] = {"status": "Not run", "rows": None,
+                                    "detail": f"column names differ only in case: {'; '.join(hit)}"}
+                continue
         deadline = time.time() + QUERY_SECONDS
         con.set_progress_handler(lambda: 1 if time.time() > deadline else 0, 10_000)
         try:
@@ -227,5 +318,10 @@ def data_checks(model: dict, report: dict, plans: list[dict], view_prefix: str =
                 "note": "No data in this file (template or model-only), so nothing was profiled or test-run."}
     frames, info = load_frames(model, used_tables(model, plans, view_prefix), progress)
     prof = profile_frames(frames, model)
-    runs = test_run(frames, report, model, view_prefix, progress)
+    notes = {}
+    runs = test_run(frames, report, model, view_prefix, progress,
+                    ids=[p["id"] for p in plans if p["approach"] != "Static" and p.get("sql")], load_notes=notes)
+    for row in info:
+        if row["table"] in notes:
+            row["note"] = "; ".join(x for x in (row["note"], notes[row["table"]]) if x)
     return {"tables": info, "columns": prof["columns"], "findings": prof["findings"], "test_run": runs, "note": ""}
