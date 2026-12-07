@@ -8,7 +8,8 @@ from sqlglot import exp
 
 from ..library import lib
 from .ir import (NESTED_TOTAL, WINDOW_AGG, Agg, BlankArith, Bin, Case, Col, CorrAgg, Fn, InList, IsNull, Lit, Lookup,
-                 Null, OuterCol, Rank, Review, SafeDiv, Scalar, Star, TimeShift, Total, Un, ptd_ready, removal_text,
+                 Null, OuterCol, Rank, Review, SafeDiv, Scalar, Star, TimeShift, Total, Un, SHIFT_MONTHS, ago_ready,
+                 ptd_ready, removal_text,
                  sql_gaps, CalendarCount,
                  windowable_total)
 
@@ -24,6 +25,19 @@ def ptd_anchor_text(date: Col, view_of, where: str = "") -> str:
     """The anchor of a period to date (library sql period_to_date_anchor): the latest date of the date table, with
     `where` (Spark SQL on the date table's own name) for the filters of a visual on it."""
     return lib().sql("period_to_date_anchor", date=_spark(column(date.column, date.table)),
+                     date_table=_spark(table_ref(view_of(date.table), date.table)),
+                     where=f" WHERE {where}" if where else "")
+
+
+def shift_months(n: TimeShift) -> int:
+    """The months a translated shift (ago_ready) moves the dates: n periods back is -n x the period's months."""
+    return -n.n * SHIFT_MONTHS[n.part]
+
+
+def shifted_dates_text(date: Col, view_of, months: int, where: str = "") -> str:
+    """The dates in view moved `months` months by DATEADD's month-end rule (library sql period_back_dates), `where`
+    (Spark SQL on the date table's own name) for the filters of a visual on the date table."""
+    return lib().sql("period_back_dates", date=_spark(column(date.column, date.table)), months=months,
                      date_table=_spark(table_ref(view_of(date.table), date.table)),
                      where=f" WHERE {where}" if where else "")
 
@@ -65,7 +79,16 @@ def ptd_hooks(view_of, dialect: str) -> dict:
 
     def start(n: Fn, rnd) -> exp.Expression:
         return ptd_start_expr(n.args[1].value, n.args[2].value or None, anchor(n.args[0], rnd), dialect)
-    return {"PTD_ANCHOR": anchor, "PTD_START": start}
+
+    def bound(func: str, col: str):
+        def hook(n: Fn, rnd) -> exp.Expression:       # SHIFT_FROM / SHIFT_TO(date, months, filters on the date table ...)
+            where = " AND ".join(_spark(Renderer(SPARK, col_fn=lambda c: column(c.column, c.table)).r(p))
+                                 for p in n.args[2:])
+            dates = shifted_dates_text(n.args[0], view_of, n.args[1].value, where)
+            return sqlglot.parse_one(lib().sql("period_back_range", func=func, bound=col, dates=dates), read=SPARK)
+        return hook
+    return {"PTD_ANCHOR": anchor, "PTD_START": start, "SHIFT_FROM": bound("MIN", "shift_from"),
+            "SHIFT_TO": bound("MAX", "shift_to")}
 
 RESERVED = {
     "ADD", "ALL", "ALTER", "AND", "ANY", "AS", "ASC", "BETWEEN", "BY", "CASE", "CAST", "CHECK", "COLUMN",
@@ -158,6 +181,7 @@ class Renderer:
         self.ctx_fn = ctx_fn            # value of the visual used inside an aggregate -> pre-computed column
         self.total_fn = total_fn        # Total -> PARTITION BY expressions of its window (None: generic comment)
         self._inside = False            # rendering the argument / filter of an aggregate
+        self._months = 0                # inside a translated shift: the months its dates move (period_back)
         self._window = None             # (partition expressions, comment) while rendering a windowed total
 
     def _child(self, node, parent_prec: int, right: bool = False, strict_ops=("-", "/")) -> exp.Expression:
@@ -230,6 +254,8 @@ class Renderer:
             return self.col_fn(Col(n.table, n.column))
         if windowable_total(n) and self._window is None and not self._inside:
             return self.window_total(n)
+        if ago_ready(n) and self.view_of is not None and not self._inside:
+            return self.period_back(n)
         if ptd_ready(n) and self.view_of is not None and not self._inside:
             return self.period_to_date(n)
         if isinstance(n, (TimeShift, Rank, Total, CalendarCount)):
@@ -243,6 +269,8 @@ class Renderer:
         to the anchor, the latest date of the date table; the expression around the aggregates stays as written."""
         joins = dict(n.joins)
         anchor = ptd_anchor_text(n.date, self.view_of)
+        if self._months:                              # inside a shift: the latest date of the moved dates in view
+            anchor = lib().sql("period_back_anchor", anchor=anchor, months=self._months)
         date = _spark(column(n.date.column, n.date.table))
 
         def agg_fn(a: Agg):
@@ -260,12 +288,37 @@ class Renderer:
                     c.replace(start)
             return q
 
-        before = self.agg_fn
-        self.agg_fn = agg_fn
+        before, months = self.agg_fn, self._months
+        self.agg_fn, self._months = agg_fn, 0
         try:
             return self.r(n.expr)
         finally:
-            self.agg_fn = before
+            self.agg_fn, self._months = before, months
+
+    def period_back(self, n: TimeShift) -> exp.Expression:
+        """A translated shift (ago_ready), library sql period_back: each aggregate of the expression is a subquery over
+        its fact LEFT JOIN the date table (TimeShift.joins) reading the rows whose date is in the dates in view moved by
+        the shift; a shift inside adds its months, a period to date inside reads the moved anchor."""
+        joins = dict(n.joins)
+        months = self._months + shift_months(n)
+        dates = shifted_dates_text(n.date, self.view_of, months)
+        date = _spark(column(n.date.column, n.date.table))
+
+        def agg_fn(a: Agg):
+            if a.table not in joins:
+                return None
+            inner = _spark(Renderer(SPARK, col_fn=lambda c: column(c.column, c.table)).r(a))
+            on = "".join(f"\nLEFT JOIN {_spark(table_ref(self.view_of(p), p))} ON {_spark(column(cc, c))} = "
+                         f"{_spark(column(pc, p))}" for c, cc, p, pc in joins[a.table])
+            return sqlglot.parse_one(lib().sql("period_back", dates=dates, agg=inner, joins=on, date=date,
+                                               fact=_spark(table_ref(self.view_of(a.table), a.table))), read=SPARK)
+
+        before, outer = self.agg_fn, self._months
+        self.agg_fn, self._months = agg_fn, months
+        try:
+            return self.r(n.expr)
+        finally:
+            self.agg_fn, self._months = before, outer
 
     def window_total(self, n: Total) -> exp.Expression:
         """Total at a coarser grain: each aggregate of `n.expr` becomes SUM / MIN / MAX(<its value per group>) OVER

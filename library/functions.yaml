@@ -217,10 +217,10 @@ functions:
     sources: [incorta-date]
   DATEADD:
     groups: [time_shift]
-    incorta: "ago({date}, {n}, {datePart})"
+    incorta: "ago({date}, {rollBack}, {DATEPART})"
     spark_sql: "add_months({date}, {months}) (prior-period MV, sql/prior_period_block.sql)"
     layers: [insight, mv]
-    notes: "fiscal years and custom calendars: check (the docs do not cover them)"
+    notes: "rollBack = -n (positive = back, negative = forward); DATEPART MONTH / QUARTER / YEAR; a DAY shift is a review; fiscal years and custom calendars: check (the docs do not cover them)"
     sources: [incorta-analytic]
   DATEDIFF:
     groups: [scalar]
@@ -633,28 +633,28 @@ functions:
     incorta: null
     spark_sql: null
     layers: [insight, mv]
-    notes: "fiscal years and custom calendars: check (the docs do not cover them)"
+    notes: "no Incorta form: ago() has MONTH / QUARTER / YEAR only (a review); fiscal years and custom calendars: check (the docs do not cover them)"
     sources: [incorta-analytic]
   NEXTMONTH:
     groups: [time_shift]
-    incorta: null
+    incorta: "ago({date}, -1, \"MONTH\")"
     spark_sql: null
     layers: [insight, mv]
-    notes: "fiscal years and custom calendars: check (the docs do not cover them)"
+    notes: "the whole period: matches when the insight groups by month; fiscal years and custom calendars: check (the docs do not cover them)"
     sources: [incorta-analytic]
   NEXTQUARTER:
     groups: [time_shift]
-    incorta: null
+    incorta: "ago({date}, -1, \"QUARTER\")"
     spark_sql: null
     layers: [insight, mv]
-    notes: "fiscal years and custom calendars: check (the docs do not cover them)"
+    notes: "the whole period: matches when the insight groups by quarter; fiscal years and custom calendars: check (the docs do not cover them)"
     sources: [incorta-analytic]
   NEXTYEAR:
     groups: [time_shift]
-    incorta: null
+    incorta: "ago({date}, -1, \"YEAR\")"
     spark_sql: null
     layers: [insight, mv]
-    notes: "fiscal years and custom calendars: check (the docs do not cover them)"
+    notes: "the whole period: matches when the insight groups by year; fiscal years and custom calendars: check (the docs do not cover them)"
     sources: [incorta-analytic]
   NOT:
     groups: [scalar_logic]
@@ -689,10 +689,10 @@ functions:
     layers: [physical_formula, business_view, insight, result_set, mv]
   PARALLELPERIOD:
     groups: [time_shift]
-    incorta: "ago({date}, {n}, {datePart})"
+    incorta: "ago({date}, {rollBack}, {DATEPART})"
     spark_sql: null
     layers: [insight, mv]
-    notes: "fiscal years and custom calendars: check (the docs do not cover them)"
+    notes: "rollBack = -n; the whole period: matches when the insight groups by that part; fiscal years and custom calendars: check (the docs do not cover them)"
     sources: [incorta-analytic]
   PATH:
     groups: [path]
@@ -735,28 +735,28 @@ functions:
     incorta: null
     spark_sql: null
     layers: [insight, mv]
-    notes: "fiscal years and custom calendars: check (the docs do not cover them)"
+    notes: "no Incorta form: ago() has MONTH / QUARTER / YEAR only (a review); fiscal years and custom calendars: check (the docs do not cover them)"
     sources: [incorta-analytic]
   PREVIOUSMONTH:
     groups: [time_shift]
-    incorta: "ago({date}, 1, \"Month\")"
+    incorta: "ago({date}, 1, \"MONTH\")"
     spark_sql: null
     layers: [insight, mv]
-    notes: "fiscal years and custom calendars: check (the docs do not cover them)"
+    notes: "the whole period: matches when the insight groups by month; fiscal years and custom calendars: check (the docs do not cover them)"
     sources: [incorta-analytic]
   PREVIOUSQUARTER:
     groups: [time_shift]
-    incorta: "ago({date}, 1, \"Quarter\")"
+    incorta: "ago({date}, 1, \"QUARTER\")"
     spark_sql: null
     layers: [insight, mv]
-    notes: "fiscal years and custom calendars: check (the docs do not cover them)"
+    notes: "the whole period: matches when the insight groups by quarter; fiscal years and custom calendars: check (the docs do not cover them)"
     sources: [incorta-analytic]
   PREVIOUSYEAR:
     groups: [time_shift]
-    incorta: "ago({date}, 1, \"Year\")"
+    incorta: "ago({date}, 1, \"YEAR\")"
     spark_sql: null
     layers: [insight, mv]
-    notes: "fiscal years and custom calendars: check (the docs do not cover them)"
+    notes: "the whole period: matches when the insight groups by year; fiscal years and custom calendars: check (the docs do not cover them)"
     sources: [incorta-analytic]
   QUARTER:
     groups: [simple_scalar]
@@ -820,7 +820,7 @@ functions:
     sources: [incorta-date]
   SAMEPERIODLASTYEAR:
     groups: [time_shift]
-    incorta: "ago({date}, 1, \"Year\")"
+    incorta: "ago({date}, 1, \"YEAR\")"
     spark_sql: null
     layers: [insight, mv]
     notes: "fiscal years and custom calendars: check (the docs do not cover them)"

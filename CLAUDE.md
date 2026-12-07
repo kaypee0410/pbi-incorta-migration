@@ -173,9 +173,10 @@ This file is a starter: grow it as the project grows (decisions, conventions, go
 
 ## Roadmap / open items
 - Fine-grain the workbook layout with the team (it follows the Retail Analysis Sample Phase 1 plan).
-- Time intelligence: period to date is translated (see Conventions); SAMEPERIODLASTYEAR / DATEADD / PARALLELPERIOD
-  still need a date-table SQL pattern in the generic SQL (Incorta uses ago()), as does a DATESxTD used as the table
-  of an iterator (AVERAGEX(DATESYTD(...), ...)).
+- Time intelligence: period to date and period back / forward are translated (DATEADD / SAMEPERIODLASTYEAR /
+  PARALLELPERIOD / PREVIOUSxxx / NEXTxxx by month, quarter, year -> TimeShift(ago), `ir.ago_ready`; Incorta
+  ago(d, rollBack, "PART"), generic SQL by DATEADD's month-end rule, library time_shift.yaml + sql/period_back*.sql;
+  DAY shifts stay a review). Still open: a DATESxTD used as the table of an iterator (AVERAGEX(DATESYTD(...), ...)).
 - Incorta plan round trip: read an edited Incorta Workbook back (approved rows) and regenerate the package.
 - TOPN-style measures (Top N share) have no automatic Incorta home: Decision Log + manual design.
 - Thin reports (live connection) have no model inside: export a .pbit or use the model's own .pbix.

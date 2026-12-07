@@ -117,10 +117,11 @@ def test_the_mv_stores_additive_parts(plan):
                              "Avg_Ratio_sum_2", "Avg_Ratio_cnt_2"]
     assert "Sales Channel (dashboard filter)" in mv["grain"] and "CustomerID (distinct count key)" in mv["grain"]
     f = mv["formulas"]
-    assert f["Per Area"] == f"if(max({obj}.Per_Area_den) != 0, sum({obj}.Per_Area_num) / max({obj}.Per_Area_den), null)"
-    assert f["Customers per Store"] == (f"if(max({obj}.Customers_per_Store_den) != 0, distinct(if("
-                                        f"{obj}.Customers_per_Store_has > 0, {obj}.CustomerID, null)) / "
-                                        f"max({obj}.Customers_per_Store_den), null)")
+    den = f"max({obj}.Per_Area_den)"
+    assert f["Per Area"] == f"if(or(isNull({den}), {den} = 0), null, sum({obj}.Per_Area_num) / {den})"
+    den = f"max({obj}.Customers_per_Store_den)"
+    assert f["Customers per Store"] == (f"if(or(isNull({den}), {den} = 0), null, distinct(if("
+                                        f"{obj}.Customers_per_Store_has > 0, {obj}.CustomerID, null)) / {den})")
     assert "sum(" + obj + ".Avg_Ratio_sum)" in f["Avg Ratio"] and "max(" + obj + ".Avg_Ratio_cnt_2)" in f["Avg Ratio"]
     assert {x["measure"]: x["formula"] for x in ins["formulas"]} == f
     assert not any("adds up" in r for r in mv["reviews"]) and not [
@@ -162,8 +163,10 @@ def test_the_insight_over_the_parts_gives_power_bi_numbers(plan, selected):
         con.execute(f"CREATE TABLE PARTS_DEMO.{name} AS SELECT * FROM _{name}")
     sql = sqlglot.transpile(mv["sql"], read="spark", write="duckdb")[0]
 
-    def duck(formula):                     # Incorta formula -> DuckDB over the MV rows
-        return formula.replace(f"PARTS_DEMO.{mv['name']}.", "").replace("distinct(", "count(DISTINCT ")
+    from pbi_insights.reconcile.formula import Compiler, parse
+
+    def duck(formula):                     # Incorta formula -> DuckDB over the MV rows (the reconcile compiler)
+        return Compiler(lambda ref: ref[-1] if isinstance(ref, (list, tuple)) else ref.split(".")[-1], [])(parse(formula))
     cols = ", ".join(duck(mv["formulas"][m]) for m in ("Per Area", "Customers per Store", "Avg Ratio"))
     where = "" if selected is None else "WHERE Sales_Channel IN (" + ", ".join(f"'{v}'" for v in selected) + ")"
     got = {r[0]: r[1:] for r in con.execute(f"SELECT Region, {cols} FROM ({sql}) {where} GROUP BY 1").fetchall()}
@@ -229,7 +232,8 @@ def test_one_measure_over_two_facts_is_based_on_the_stacked_fact_mv(plan):
     obj = "PARTS_DEMO.Returns_Sales_STACK_MV"
     assert ins["base_table"] == obj and not ins["base_fields"] and ins["tab_class"] != "tab-mv"
     (f,) = [f["formula"] for f in ins["formulas"] if f["measure"] == "Net"]
-    assert f == f"(sum({obj}.Sales_Amount) - sum({obj}.Returns_Amount))"
+    s, r = f"sum({obj}.Sales_Amount)", f"sum({obj}.Returns_Amount)"
+    assert f == f"(if(isNull({s}), 0, {s}) - if(isNull({r}), 0, {r}))"          # + / - between measures: blank as 0
     mv = next(m for m in plan["mvs"] if m["name"] == "Returns_Sales_STACK_MV")
     assert mv["serves"] == [ins["id"]] and mv["measures"] == ["Net"] and mv["status"] == "Proposed"
 

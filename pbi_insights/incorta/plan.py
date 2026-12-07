@@ -328,7 +328,7 @@ def period_spec(n) -> tuple | None:
     None."""
     if n.kind == "todate" and not isinstance(n.expr, TimeShift) and n.part in PM_MONTHS and not n.year_end:
         return n.part, n.n, 0, n.expr          # a fiscal year (year_end) is not a calendar period copy
-    inner = n.expr if n.kind == "ago" and isinstance(n.expr, TimeShift) else None
+    inner = n.expr if n.kind == "ago" and n.n > 0 and isinstance(n.expr, TimeShift) else None
     if inner is not None and inner.kind == "todate" and n.part in PM_MONTHS and inner.part in PM_MONTHS \
             and not isinstance(inner.expr, TimeShift) and not inner.year_end:
         return n.expr.part, n.expr.n, n.n * PM_MONTHS[n.part], n.expr.expr
@@ -3200,8 +3200,8 @@ class IncortaPlanner:
             mnames = [x["name"] if isinstance(x, dict) else x for x in p.get("measures") or []]
             tops = [n for mn in mnames if mn in self.mindex and self.mindex[mn].get("translation") is not None
                     for n in top_shifts(self.mindex[mn]["translation"].ir)]
-            ago = [n for n in tops if n.kind == "ago" and n.part in PM_MONTHS and period_spec(n) is None
-                   and not any(isinstance(x, TimeShift) for x in walk(n.expr))]
+            ago = [n for n in tops if n.kind == "ago" and n.n > 0 and n.part in PM_MONTHS and period_spec(n) is None
+                   and not any(isinstance(x, TimeShift) for x in walk(n.expr))]       # the copies move back only
             periods = [period_spec(n) for n in tops if period_spec(n) is not None]
             if not (ago or periods) or any(d["table"] in {n.date.table for n in tops} for d in dims):
                 continue

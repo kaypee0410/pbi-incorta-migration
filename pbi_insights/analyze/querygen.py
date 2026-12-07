@@ -13,21 +13,48 @@ from __future__ import annotations
 
 import calendar
 import re
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field, fields, replace
 
 import sqlglot
 from sqlglot import exp
 
 from ..library import T, lib
 from .graph import RelGraph
-from .ir import (Agg, BlankArith, Bin, CalendarCount, Case, Col, CorrAgg, Fn, Lit, Lookup, Null, Rank, Review, SafeDiv,
-                 Scalar, TimeShift, Total, Un, aggs_in, and_, children, cols_in, context_values, ptd_ready, reviews_in,
+from .ir import (IR_TYPES, Agg, BlankArith, Bin, CalendarCount, Case, Col, CorrAgg, Fn, Lit, Lookup, Null, Rank, Review,
+                 SafeDiv, Scalar, TimeShift, Total, Un, ago_ready, aggs_in, and_, children, cols_in, context_values, ptd_ready, reviews_in,
                  row_cols, top_aggs, transform, walk, windowable_total)
-from .sqlrender import Renderer, column, fill_sql, literal, not_null, ptd_hooks, ptd_start_expr, snake, table_ref
+from .sqlrender import (Renderer, column, fill_sql, literal, not_null, ptd_hooks, ptd_start_expr, shift_months, snake,
+                        table_ref)
 
 DEFAULT_VIEW_PREFIX = "vw_"
 GRAIN_ORDER = ["Day", "Week", "Month", "Quarter", "Year"]          # finest first
 PTD_ANCHOR = "ptd_anchor"                                          # a date group's latest date (period to date)
+
+
+def _top_down(node, fn):
+    """Rebuild an IR tree top-down: fn(node) returns its replacement (its children are not entered) or None (the node
+    is rebuilt from its rebuilt children). For a context that flows down, as the months of the shifts around a node."""
+    if isinstance(node, tuple):
+        return tuple(_top_down(x, fn) for x in node)
+    if not isinstance(node, IR_TYPES):
+        return node
+    out = fn(node)
+    if out is not None:
+        return out
+    return type(node)(**{f.name: _top_down(getattr(node, f.name), fn) for f in fields(node)})
+
+
+def _top_shifts(ir) -> list:
+    """The outermost translated shifts (ago_ready) of an IR."""
+    out = []
+
+    def fn(x):
+        if ago_ready(x):
+            out.append(x)
+            return x
+        return None
+    _top_down(ir, fn)
+    return out
 
 
 def _ptd_window(ir, anchor_on: tuple):
@@ -284,17 +311,186 @@ class QueryBuilder:
             plan.reviews += [r for r in reviews_in(m.ir) if r not in plan.reviews]
         if not measures:
             return self._distinct(dims, filters, sorts, plan)
-        note = None
+        notes = []
+        if any(ago_ready(n) for m in measures for n in walk(m.ir)):
+            done, measures, note = self._period_back(dims, measures, filters, sorts, plan)
+            if done is not None:
+                return done
+            notes.append(note)
         if any(ptd_ready(n) for m in measures for n in walk(m.ir)):
             done, measures, note = self._period_to_date(dims, measures, filters, sorts, plan)
             if done is not None:
                 return done
+            notes.append(note)
         if any(_window_totals(m.ir) for m in measures):
             plan = self._windowed(dims, measures, filters, sorts, plan)
         else:
             plan = self._grouped(dims, measures, filters, sorts, plan)
-        if note:                     # after the visual's own notes (the Incorta insight keeps the first three)
-            plan.notes.append(note)
+        plan.notes += notes          # after the visual's own notes (the Incorta insight keeps the first three)
+        return plan
+
+    # ---- period back (DATEADD / SAMEPERIODLASTYEAR / PARALLELPERIOD / PREVIOUSxxx / NEXTxxx, library time_shift) ------
+    def _period_back(self, dims, measures, filters, sorts, plan: QueryPlan):
+        """(QueryPlan, measures, note). A visual grouped by the date table at the shift's period: the measure per period
+        joined to itself on the period moved by the shift (_back_join). Any other visual: None and the measures with
+        each shifted aggregate filtered to the moved dates in view (SHIFT_FROM / SHIFT_TO, exact when the dates in view
+        are one run of days); a filter on the date table, a grouping by date at another grain, or a period to date inside
+        the shift is a review."""
+        tops = [n for m in measures for n in _top_shifts(m.ir)]
+        d = tops[0].date
+        dtables = self.graph.expanded(d.table)
+        dflt = [f for f in filters if {c.table for c in cols_in(f.ir)} & dtables]
+        if dims and all(x.table == d.table for x in dims):
+            why = self._back_blocker(dims, measures, tops, d, dflt)
+            if why is None:
+                return self._back_join(dims, measures, filters, sorts, plan, d, tops[0].part, dflt), measures, None
+            self._review(plan, why)
+        elif any(x.table in dtables for x in dims):
+            x = next(x for x in dims if x.table in dtables)
+            self._review(plan, T("time_shift", "sql_grouping", column=f"{x.table}[{x.column}]", n=abs(tops[0].n),
+                                 part=tops[0].part.lower()))
+        for f in dflt:
+            self._review(plan, T("time_shift", "sql_filter", filter=f.text))
+        on = tuple(f.ir for f in dflt)
+
+        def rebuild(node, months: int, date):
+            def fn(x):
+                if ago_ready(x):                                          # ago of ago: one move by the sum
+                    if any(ptd_ready(y) for y in walk(x.expr)):
+                        self._review(plan, T("time_shift", "sql_ptd"))
+                        return Review(T("time_shift", "sql_ptd"))
+                    return rebuild(x.expr, months + shift_months(x), x.date)
+                if isinstance(x, Agg) and months:
+                    rng = and_(Bin(">=", date, Fn("SHIFT_FROM", (date, Lit(months)) + on)),
+                               Bin("<=", date, Fn("SHIFT_TO", (date, Lit(months)) + on)))
+                    return replace(x, pred=and_(x.pred, rng))
+                return None
+            return _top_down(node, fn)
+        return None, [replace(m, ir=rebuild(m.ir, 0, d)) for m in measures], \
+            T("time_shift", "sql_note", date=f"{d.table}[{d.column}]")
+
+    def _back_blocker(self, dims, measures, tops, d, dflt) -> str | None:
+        """Why the measure per period joined to itself cannot give this visual (a review text), None when it can: every
+        shift of the same date column and period, a grouping at that period (the finest grouping column), filters on the
+        date table at that period or coarser, and nothing else that needs its own query."""
+        part = tops[0].part
+        grains = [self._col_grain(x.table, x.column) for x in dims]
+        grain = min((g for g in grains if g), key=GRAIN_ORDER.index, default=None)
+        col = ", ".join(f"{x.table}[{x.column}]" for x in dims)
+        if grain != part or any(n.part != part or n.date != d for n in tops):
+            return T("time_shift", "sql_grouping", column=col, n=abs(tops[0].n), part=part.lower())
+        for f in dflt:
+            g = self._col_grain(f.table, f.column) if {c.table for c in cols_in(f.ir)} == {d.table} else None
+            if g is None or GRAIN_ORDER.index(g) < GRAIN_ORDER.index(part):
+                return T("time_shift", "sql_filter", filter=f.text)
+        for m in measures:
+            for x in walk(m.ir):
+                if isinstance(x, (Total, Scalar, Rank, Lookup, CorrAgg, CalendarCount, Review)) or \
+                        (isinstance(x, TimeShift) and not ago_ready(x)) or ptd_ready(x):
+                    return T("time_shift", "sql_grouping", column=f"[{m.name}] ({type(x).__name__})", n=abs(tops[0].n),
+                             part=part.lower())
+                if isinstance(x, Agg) and (x.table == d.table or d.table not in self._reach(x.table)):
+                    return T("time_shift", "sql_grouping", column=f"[{m.name}] ({x.table})", n=abs(tops[0].n),
+                             part=part.lower())
+        return None
+
+    def _back_join(self, dims, measures, filters, sorts, plan: QueryPlan, d: Col, part: str, dflt: list) -> QueryPlan:
+        """A visual grouped by the date table at the shift's period (library sql period_back_key): back_rows = one row per
+        group of the date table with its period (the first day of the period of its latest date), so groups without
+        fact rows still appear; one CTE per fact with each aggregate per period of the whole date table (the shift
+        replaces the visual's date filters); each group reads its own period and, for a shifted aggregate, the period
+        moved by the shift (a LEFT JOIN of the CTE to itself on the moved key, not LAG). Rows where every measure is
+        blank are left out."""
+        al, q, key = _Aliases(), "back_rows", "back_period"
+        al(d.table)
+        keys = [(x.column, x.out) for x in dims] + [(x.sort_by, x.sort_out) for x in dims if x.sort_by]
+        start = lambda e: ptd_start_expr(part, None, e, self.dialect)          # noqa: E731
+        dcol = column(d.column, al(d.table))
+        rows = exp.select(*[exp.alias_(column(c, al(d.table)), o) if o != c else column(c, al(d.table)) for c, o in keys],
+                          exp.alias_(start(exp.Max(this=dcol.copy())), key)) \
+            .from_(table_ref(self.naming.view(d.table), al(d.table)))
+        where = self._and([self._renderer(al).r(f.ir) for f in dflt])
+        if where is not None:
+            rows = rows.where(where)
+        rows = rows.group_by(*[column(c, al(d.table)) for c, _ in keys])
+        if d.table not in plan.tables:
+            plan.tables.append(d.table)
+        by_table: dict[str, list] = {}
+        reads: dict[str, tuple] = {}                     # repr((months, Agg)) -> (table, months, column)
+
+        def add(a: Agg, months: int) -> Fn:
+            k = repr((months, a))
+            if k not in reads:
+                cols = by_table.setdefault(a.table, [])
+                if repr(a) not in [repr(x) for _, x in cols]:
+                    cols.append((f"a{sum(len(v) for v in by_table.values())}", a))
+                reads[k] = (a.table, months, next(c for c, x in cols if repr(x) == repr(a)))
+            return Fn("BACK_READ", (Lit(k),))
+
+        def mark(node, months: int):
+            def fn(x):
+                if ago_ready(x):
+                    return mark(x.expr, months + shift_months(x))
+                return add(x, months) if isinstance(x, Agg) else None
+            return _top_down(node, fn)
+        marked = [mark(m.ir, 0) for m in measures]
+        ctes, cte_of = [], {}
+        for t, cols in by_table.items():
+            name = f"back_{snake(t)}"
+            while name in cte_of.values() or name == q:
+                name += "_2"
+            cte_of[t] = name
+            reach = self._reach(t)
+            flt = [f for f in filters if f not in dflt and {c.table for c in cols_in(f.ir)} <= reach]
+            for f in filters:
+                if f not in dflt and f not in flt:
+                    plan.notes.append(f"Filter {f.text} does not reach {t} (one-way relationship), so Power BI does "
+                                      f"not apply it to the {t} figures; neither does the SQL.")
+            needed = {d.table} | {c.table for _, a in cols for c in _row_columns(a)} | \
+                {c.table for f in flt for c in cols_in(f.ir)}
+            rnd = self._renderer(al)
+            period = start(column(d.column, al(d.table)))
+            sel = self._from(exp.select(exp.alias_(period, key), *[exp.alias_(rnd.agg(a), c) for c, a in cols]), t,
+                             needed & reach, al, plan)
+            w = self._and([rnd.r(f.ir) for f in flt])
+            if w is not None:
+                sel = sel.where(w)
+            ctes.append((name, sel.group_by(period.copy())))
+        plan.agg_tables = list(by_table)
+        joined = {}                                      # (table, months) -> alias of the CTE read at that move
+
+        def alias(t: str, months: int) -> str:
+            if (t, months) not in joined:
+                joined[(t, months)] = f"{cte_of[t]}_{'now' if not months else f'm{abs(months)}' + ('b' if months < 0 else 'f')}"
+            return joined[(t, months)]
+
+        def read(n: Fn, rnd) -> exp.Expression:
+            t, months, c = reads[n.args[0].value]
+            return column(c, alias(t, months))
+        rnd = Renderer(self.dialect, col_fn=lambda c: column(c.column, al(c.table)), fn_hooks={"BACK_READ": read})
+        values = [exp.alias_(rnd.r(ir), m.out) for m, ir in zip(measures, marked)]
+        inner = exp.select(*[column(o, q) for _, o in keys], *values, column(key, q)).from_(exp.to_table(q))
+        for (t, months), a in joined.items():
+            moved = sqlglot.parse_one(lib().sql("period_back_key", period=f"ptd_slot_{key}", months=months),
+                                      read="spark") if months else None
+            if moved is not None:
+                for c in list(moved.find_all(exp.Column)):
+                    if c.name == f"ptd_slot_{key}":
+                        c.replace(column(key, q))
+            on = exp.EQ(this=column(key, a), expression=moved if moved is not None else column(key, q))
+            inner = inner.join(exp.alias_(exp.to_table(cte_of[t]), a, table=True), on=on, join_type="left")
+        outs = [x for d_ in dims for x in ([d_.out, d_.sort_out] if d_.sort_by else [d_.out])] + [m.out for m in measures]
+        sel = exp.select(*[column(o, "q") for o in outs]).from_(inner.subquery("q"))
+        sel = sel.where(_or([not_null(column(m.out, "q")) for m in measures]))
+        order = self._order(sorts, lambda x, sort_key=False: column(x.sort_out if sort_key and x.sort_out else x.out, "q"),
+                            lambda m: column(m.out, "q")) or [self.ordered(column(key, "q"))]
+        sel = sel.order_by(*order).with_(q, as_=rows)
+        for name, cte in ctes:
+            sel = sel.with_(name, as_=cte)
+        plan.form = "period-back"
+        plan.notes.append(T("time_shift", "sql_join_note", part=part.lower(), n="the shift"))
+        plan.select = sel
+        plan.sql = sel.sql(dialect=self.dialect, pretty=True)
         return plan
 
     def _grouped(self, dims, measures, filters, sorts, plan: QueryPlan, hide_blank: bool = True) -> QueryPlan:
