@@ -242,7 +242,10 @@ def _reduction_text(binding) -> str | None:
 
 def _textbox_text(objects: dict) -> str:
     paras = (((objects or {}).get("general") or [{}])[0].get("properties") or {}).get("paragraphs", [])
-    return " / ".join("".join(r.get("value", "") for r in p.get("textRuns", [])) for p in paras).strip()
+    def run_text(r) -> str:                       # a dynamic value (bound to a field / measure) is a dict, not text
+        v = r.get("value", "") if isinstance(r, dict) else ""
+        return v if isinstance(v, str) else "{dynamic value}"
+    return " / ".join("".join(run_text(r) for r in p.get("textRuns", [])) for p in paras).strip()
 
 
 def _literal_prop(holder) -> str | None:

@@ -1,0 +1,12 @@
+{
+  "mcpServers": {
+    "microsoft-learn": {
+      "type": "http",
+      "url": "https://learn.microsoft.com/api/mcp"
+    },
+    "powerbi-authoring": {
+      "command": "cmd",
+      "args": ["/c", "npx", "-y", "@microsoft/powerbi-modeling-mcp@1.0.1", "--start", "--readonly"]
+    }
+  }
+}
