@@ -353,3 +353,20 @@ def test_a_forward_shift_without_a_date_grouping_is_a_manual_check(tmp_path, mon
     (check,) = [c for c in plan["manual_checks"] if c["rule"] == "time_shift"]
     assert fwd <= set(check["object"].removeprefix("Insights ").split(", "))
     assert not any("_PM" in f["formula"] for i in plan["insights"] if i["id"] in fwd for f in i["formulas"])
+
+
+def test_a_filter_on_a_table_the_date_table_joins_to_runs_and_stays_a_review(tr, duck):
+    """Date[Month] -> Period[Month] (a snowflaked parent of the date table): a visual grouped and filtered on Period
+    with a period-back measure. The moved dates are read from the date table alone, so only its own filters select
+    them; the Period filter and grouping stay reviews (the SQL runs, the rows still get the filter)."""
+    duck.execute("CREATE OR REPLACE TABLE vw_period AS SELECT DISTINCT Month, CAST(Month AS VARCHAR) AS Label FROM vw_date")
+    rels = dict_model()["relationships"] + [{"from_table": "Date", "from_column": "Month", "to_table": "Period",
+                                             "to_column": "Month"}]
+    qb = QueryBuilder(RelGraph(rels), "duckdb", date_columns={("Date", "Date")})
+    flt = FilterSpec("Period", "Label", Bin("<>", Col("Period", "Label"), Lit("202403")), "Period[Label] <> '202403'")
+    plan = qb.build([Dim("Period", "Label", "Label")], [MeasureSpec("PM", "pm", tr.measure("PM").ir)], [flt], [])
+    assert T("time_shift", "sql_filter", filter="Period[Label] <> '202403'") in plan.reviews
+    assert any(r.startswith("period back in a visual grouped by Period[Label]") for r in plan.reviews)
+    assert "Period" not in plan.sql.split("shift_from", 1)[1].split(") AS shifted", 1)[0]     # not in the moved dates
+    rows = duck.execute(plan.sql).fetchall()
+    assert rows and "202403" not in {r[0] for r in rows}

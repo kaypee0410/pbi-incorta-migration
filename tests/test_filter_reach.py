@@ -96,8 +96,8 @@ def test_the_mv_carries_the_fact_column_and_shares_it_with_the_filter(plan):
     assert "Channel" in mv["sql"].split("GROUP BY", 1)[1]
     assert not any("adds up" in r for r in mv["reviews"])                    # additive parts: no review left
     obj = f"REACH_DEMO.{mv['name']}"
-    assert mv["formulas"]["Per Area"] == (f"if(max({obj}.Per_Area_den) != 0, sum({obj}.Per_Area_num) / "
-                                          f"max({obj}.Per_Area_den), null)")
+    den = f"max({obj}.Per_Area_den)"                                         # DIVIDE: blank or 0 -> blank
+    assert mv["formulas"]["Per Area"] == f"if(or(isNull({den}), {den} = 0), null, sum({obj}.Per_Area_num) / {den})"
     fmv = next(m for m in plan["mvs"] if m["kind"] == "Filter values MV")
     assert fmv["name"] == "Sales_Channel_Filter_MV" and fmv["key"] == "Channel"
     assert "SELECT DISTINCT Channel" in fmv["sql"] and "Channel IS NOT NULL" in fmv["sql"]
@@ -134,7 +134,9 @@ def test_the_mv_filtered_on_the_carried_column_gives_power_bi_numbers(plan):
         con.register(f"_{name}", df)
         con.execute(f"CREATE TABLE REACH_DEMO.{name} AS SELECT * FROM _{name}")
     sql = sqlglot.transpile(mv["sql"], read="spark", write="duckdb")[0]
-    f = mv["formulas"]["Per Area"].replace(f"REACH_DEMO.{mv['name']}.", "")
+    from pbi_insights.reconcile.formula import Compiler, parse            # Incorta formula -> DuckDB over the MV rows
+    f = Compiler(lambda ref: ref[-1] if isinstance(ref, (list, tuple)) else ref.split(".")[-1], [])(
+        parse(mv["formulas"]["Per Area"]))
     got = dict(con.execute(f"SELECT Region, {f} FROM ({sql}) WHERE Channel = 'Web' GROUP BY 1").fetchall())
     area = store.groupby("Region")["Area"].sum()
     web = sales[sales["Channel"] == "Web"].merge(store, on="StoreID").groupby("Region")["Amount"].sum()

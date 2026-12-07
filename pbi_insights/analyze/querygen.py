@@ -351,7 +351,9 @@ class QueryBuilder:
                                  part=tops[0].part.lower()))
         for f in dflt:
             self._review(plan, T("time_shift", "sql_filter", filter=f.text))
-        on = tuple(f.ir for f in dflt)
+        # the moved dates are read from the date table alone: only its own filters select them (a filter on a table
+        # the date table joins to stays the review above; the rows still get it)
+        on = tuple(f.ir for f in dflt if {c.table for c in cols_in(f.ir)} == {d.table})
 
         def rebuild(node, months: int, date):
             def fn(x):

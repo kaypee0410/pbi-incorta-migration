@@ -13,6 +13,7 @@ from __future__ import annotations
 import io
 import json
 import os
+import re
 import subprocess
 import sys
 import tarfile
@@ -75,7 +76,8 @@ LATER_HEADERS = {"Incorta formula": "Incorta (draft)"}    # the Measures sheet's
 
 def snap(ws, skip=()) -> dict:
     """Everything a sheet shows: each cell's value and look, the column widths, row heights, panes, merges, links.
-    A column added after BASE (LATER_COLUMNS) is left out and the columns after it move back one."""
+    A column added after BASE (LATER_COLUMNS) is left out and the columns after it move back one; formula text is
+    compared in the base tag's DIVIDE form (_formula_text)."""
     from openpyxl.utils import get_column_letter
     later = sorted(c.column for c in ws[1] if c.value in LATER_COLUMNS) if ws.max_row else []
 
@@ -87,6 +89,7 @@ def snap(ws, skip=()) -> dict:
             if c.coordinate in skip or (c.value is None and not c.has_style) or col(c.column) is None:
                 continue
             value = LATER_HEADERS.get(c.value, c.value) if c.row == 1 and ws.title == "Measures" else c.value
+            value = _formula_text(value)                 # DIVIDE's blank test in the base tag's form
             cells[f"{get_column_letter(col(c.column))}{c.row}"] = (
                 value, c.number_format, c.font.b, c.font.i, c.font.sz, _color(c.font.color),
                 c.fill.fill_type, _color(c.fill.fgColor), c.alignment.wrap_text,
@@ -108,9 +111,56 @@ def _row_of(ws, label) -> int:
     return next(c.row for c in ws["A"] + ws["B"] if c.value == label)
 
 
+_DIVIDE = re.compile(r"if\(or\(isNull\(")
+
+
+def _formula_text(v):
+    """Formula text with DIVIDE's blank test (if(or(isNull(y), y = 0), alt, x / y), later than the base tag) written
+    in the base tag's form (if(y != 0, x / y, alt)): the comparison is about the layout, not the formulas."""
+    if isinstance(v, dict):
+        return {k: _formula_text(x) for k, x in v.items()}
+    if isinstance(v, list):
+        return [_formula_text(x) for x in v]
+    if not isinstance(v, str) or "isNull(" not in v:
+        return v
+    out, i = [], 0
+    for m in _DIVIDE.finditer(v):
+        if m.start() < i:
+            continue
+        args, end = _args(v, m.start() + 2)
+        test = _args(args[0], 2)[0] if args and len(args) == 3 and args[0].startswith("or(") else None
+        if not (test and len(test) == 2 and test[0] == f"isNull({test[1][:-4]})" and test[1].endswith(" = 0")):
+            continue
+        y = test[1][:-4]
+        out += [v[i:m.start()], f"if({_formula_text(y)} != 0, {_formula_text(args[2])}, {args[1]})"]
+        i = end
+    return "".join(out) + v[i:] if out else v
+
+
+def _args(s: str, i: int):
+    """s[i] == '(': the top-level arguments and the index after the closing parenthesis."""
+    depth, start, out, q = 0, i + 1, [], None
+    for j in range(i, len(s)):
+        c = s[j]
+        if q:
+            q = None if c == q else q
+        elif c == '"':
+            q = c
+        elif c == "(":
+            depth += 1
+        elif c == ")":
+            depth -= 1
+            if depth == 0:
+                return out + [s[start:j].strip()], j + 1
+        elif c == "," and depth == 1:
+            out.append(s[start:j].strip())
+            start = j + 1
+    return None, len(s)
+
+
 def _plan_core(plan: dict) -> dict:
-    out = {k: v for k, v in plan.items() if k not in ("generated_at",)}
-    out["measures"] = [{k: v for k, v in m.items() if k != "joins_used"} for m in plan.get("measures") or []]
+    out = {k: _formula_text(v) for k, v in plan.items() if k not in ("generated_at",)}
+    out["measures"] = [{k: v for k, v in m.items() if k != "joins_used"} for m in out.get("measures") or []]
     return out
 
 
