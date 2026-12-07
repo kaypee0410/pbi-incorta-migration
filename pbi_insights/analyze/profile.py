@@ -226,6 +226,8 @@ def add_date_functions(con):
     con.create_function("DATE_FROM_PARTS", 3, date, deterministic=True)
     con.create_function("EDATE", 2, edate, deterministic=True)
     con.create_function("EOMONTH", 2, eomonth, deterministic=True)
+    con.create_function("ADD_MONTHS", 2, edate, deterministic=True)            # Spark's names (library sql period_back)
+    con.create_function("LAST_DAY", 1, lambda v: eomonth(v, 0), deterministic=True)
 
 
 def _index_join_keys(con, model: dict, frames: dict, view) -> None:

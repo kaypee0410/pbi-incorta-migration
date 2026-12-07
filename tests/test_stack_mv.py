@@ -141,7 +141,8 @@ def test_measures_read_the_parts(plan):
     assert f'sum(if(({o}.Source_Fact = "Inv"), 1, 0))' in f["Items"]
     assert f'distinct(if({o}.Source_Fact = "Git", {o}.PO, null))' in f["Items"]
     d = next(x["formula"] for x in _ins(plan, "Days")["formulas"] if x["measure"] == "DOI")
-    assert d.startswith("if(sum(STACK_DEMO.Cogs_Git_Inv_STACK_MV.Cogs_Cogs) != 0, ")
+    assert d.startswith("if(or(isNull(sum(STACK_DEMO.Cogs_Git_Inv_STACK_MV.Cogs_Cogs)), "
+                        "sum(STACK_DEMO.Cogs_Git_Inv_STACK_MV.Cogs_Cogs) = 0), null, ")
     assert _ins(plan, "Inventory")["measures"].endswith("(insight formulas over Git_Inv_STACK_MV)")
 
 

@@ -209,7 +209,7 @@ def test_month_grain_reads_todate_and_ago(plan):
     assert r["YTD"]["formula_expanded"] == f'sum({s}, toDate(PERIODS.Calendar.Date, "YEAR"))'   # library date_parts
     assert r["YTD Prev"]["formula_expanded"] == \
         f'(sum({s}, toDate(PERIODS.Calendar.Date, "YEAR")) - sum({s}))'          # through the previous month-end
-    assert r["PM Whole"]["formula_expanded"] == f'sum({s}, ago(PERIODS.Calendar.Date, 1, "Month"))'
+    assert r["PM Whole"]["formula_expanded"] == f'sum({s}, ago(PERIODS.Calendar.Date, 1, "MONTH"))'
     assert not checks(plan, i["id"]) and any("blank shown as 0" in n for n in i["notes"])
 
 

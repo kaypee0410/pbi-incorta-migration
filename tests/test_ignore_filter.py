@@ -121,9 +121,9 @@ def test_plan_rows_insights_and_manual_check(plan):
     assert "[Share Gap] computed in the same insight" in rs
     assert "Check: the total must not change when the Product[Category] filter changes" in rs
     forms = {f["measure"]: f["formula"] for f in ins["formulas"]}
-    assert forms["Share"] == ("if(max(SL_01_RS.Total_Sales_All) != 0, sum(SL_01_RS.Total_Sales) / "
-                              "max(SL_01_RS.Total_Sales_All), null)")
-    assert forms["Share Gap"].startswith("(if(max(SL_01_RS.Total_Sales_All)") and forms["Share Gap"].endswith("- 0.5)")
+    assert forms["Share"] == ("if(or(isNull(max(SL_01_RS.Total_Sales_All)), max(SL_01_RS.Total_Sales_All) = 0), null, "
+                              "sum(SL_01_RS.Total_Sales) / max(SL_01_RS.Total_Sales_All))")   # DIVIDE: blank or 0 -> blank
+    assert forms["Share Gap"] == f"(if(isNull({forms['Share']}), 0, {forms['Share']}) - 0.5)"   # blank - 0.5 = -0.5
     mc = next(c for c in plan["manual_checks"] if "ignore dashboard filter" in c["issue"])
     assert mc["object"].startswith("Measures Share, Share Gap")
     assert mc["action"].startswith("1. per insight, build the result set in the Result set column of Incorta "

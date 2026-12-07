@@ -68,7 +68,7 @@ def test_lookupvalue_to_subquery_and_incorta_lookup(tr):
 def test_time_intelligence_rank_and_totals_have_incorta_formulas(tr):
     pm, ytd = tr.measure("PM"), tr.measure("YTD")
     assert isinstance(pm.ir, TimeShift) and pm.ir.n == 1 and pm.ir.part == "Month"
-    assert incorta(pm.ir) == 'sum(Sales.Amount, ago(Date.Date, 1, "Month"))'
+    assert incorta(pm.ir) == 'sum(Sales.Amount, ago(Date.Date, 1, "MONTH"))'     # datePart: uppercase
     assert incorta(ytd.ir) == 'sum(Sales.Amount, toDate(Date.Date, "YEAR"))'     # datePart: period_to_date date_parts
     assert any(r.startswith("time intelligence") for r in pm.reviews)          # the generic SQL still needs design
     rank = tr.measure("Rank")

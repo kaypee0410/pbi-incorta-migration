@@ -174,6 +174,18 @@ def ptd_ready(n) -> bool:
     return isinstance(n, TimeShift) and n.kind == "todate" and not n.n and not n.whole and bool(n.joins)
 
 
+SHIFT_MONTHS = {"Month": 1, "Quarter": 3, "Year": 12}       # the parts ago() and the shifted-dates SQL move by
+
+
+def ago_ready(n) -> bool:
+    """A period back / forward of DATEADD / SAMEPERIODLASTYEAR / PARALLELPERIOD / PREVIOUSxxx / NEXTxxx (library
+    time_shift) whose aggregates reach the date table, by month, quarter or year (translated): Incorta ago(), the
+    shifted-dates SQL. Inside it only translated shifts (another ago_ready of the same part, a ptd_ready)."""
+    if not (isinstance(n, TimeShift) and n.kind == "ago" and not n.whole and n.part in SHIFT_MONTHS and n.joins):
+        return False
+    return all(x is n or ago_ready(x) or ptd_ready(x) for x in walk(n) if isinstance(x, TimeShift))
+
+
 @dataclass(frozen=True)
 class Hidden:
     """A value carried by an IR node that the tree walks do not enter (a calendar count's own row expressions)."""
@@ -376,7 +388,7 @@ def sql_gaps(node) -> list[str]:
     out = []
     for n in walk(node):
         why = None
-        if ptd_ready(n):                 # period to date with a date relationship: the period_to_date SQL template
+        if ptd_ready(n) or ago_ready(n):  # with a date relationship: the period_to_date / period_back SQL templates
             continue
         if isinstance(n, TimeShift):
             what =(f"{n.part}-to-date" + (" through the previous month-end" if n.n else "") if n.kind == "todate"

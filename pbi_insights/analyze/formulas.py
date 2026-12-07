@@ -12,7 +12,7 @@ from __future__ import annotations
 
 from ..library import lib
 from .ir import (Agg, BlankArith, Bin, CalendarCount, Case, Col, CorrAgg, Fn, InList, IsNull, Lit, Lookup, Null, OuterCol, Rank,
-                 Review, SafeDiv, Scalar, Star, TimeShift, Total, Un, context_values, walk)
+                 Review, SafeDiv, Scalar, Star, TimeShift, Total, Un, context_values, ptd_ready, walk)
 
 IR_AGG_DAX = {"SUM": "SUM", "AVG": "AVERAGE", "MIN": "MIN", "MAX": "MAX", "COUNT": "COUNT", "MEDIAN": "MEDIAN"}
 AGG_NAMES = {
@@ -24,8 +24,8 @@ MAX_LEN = 700
 
 
 def incorta_date_part(n: TimeShift) -> str:
-    """toDate()'s datePart: the library's Incorta string for the period (period_to_date date_parts: MONTH, QUARTER,
-    YEAR), FISCAL YEAR when the DAX gives a fiscal year-end."""
+    """ago() / toDate()'s datePart: the library's Incorta string for the period (period_to_date date_parts: MONTH,
+    QUARTER, YEAR), FISCAL YEAR when the DAX gives a fiscal year-end. The engine keeps "Month" / "Quarter" / "Year"."""
     parts = lib().date_parts()["incorta"]
     return parts["Fiscal"] if n.year_end else parts.get(n.part, n.part)
 
@@ -80,6 +80,7 @@ class ToolFormula:
         self.level_dims = level_dims
         self.rank_dims = rank_dims
         self.mods: list[str] = []          # extra aggregation arguments (ago / toDate / groupBy)
+        self._ago = None                   # the enclosing ago(): (date, rollBack, datePart, its index in mods)
         self.used: set[str] = set()        # Incorta features used: ago, toDate, groupBy, rank, lookup
 
     # ---- leaves -------------------------------------------------------------------------------------------
@@ -143,10 +144,15 @@ class ToolFormula:
             alt = self.r(n.alt) if n.alt is not None else self.lit(None)
             if t == "quicksight":
                 return f"ifelse({b} <> 0, {a} / {b}, {alt})"
-            if t == "incorta":
-                return f"if({_unparen(b)} != 0, {a} / {b}, {alt})"
+            if t == "incorta":                       # DAX: blank or 0 below the line -> the alternate (blank)
+                zero = _unparen(self.r(Bin("=", Fn("COALESCE", (n.den, Lit(0))), Lit(0))))
+                return f"if({zero}, {alt}, {a} / {b})"
             return f"{a} / {b}"
         if isinstance(n, BlankArith):
+            if t == "incorta":                       # DAX: a blank side of + / - counts as 0
+                a, b = (self.r(x) if isinstance(x, Lit) else self.r(Fn("COALESCE", (x, Lit(0))))   # a constant is
+                        for x in (n.left, n.right))                                         # never blank
+                return f"({a} {n.op} {b})"
             a, b = self.r(n.left), self.r(n.right)
             if t == "tableau":
                 return f"(ZN({a}) {n.op} ZN({b}))"
@@ -339,21 +345,47 @@ class ToolFormula:
         return f"lookup({', '.join(args)})"
 
     def time_shift(self, n: TimeShift) -> str:
+        """The shift as an extra argument of every aggregate of its expression (library time_shift / period_to_date):
+        ago(<date>, <rollBack>, "<DATEPART>"), toDate(<date>, "<DATEPART>"). A shift inside a shift by the same period
+        adds up (one ago()); a translated period to date inside a shift is ago(toDate(<date>, ...), <rollBack>, ...)."""
         if self.tool != "incorta":
             raise _Unsupported()
         d = self.col(n.date)
+        outer = self._ago
         if n.kind == "ago":
             self.used.add("ago")
-            mod = f'ago({d}, {n.n}, "{n.part}")'
-        else:
-            self.used.add("toDate")
-            mod = f'toDate({d}, "{incorta_date_part(n)}")'
-        self.mods.append(mod)
+            part = incorta_date_part(n)
+            if outer is not None and outer[0] == d and outer[2] == part:     # ago of ago: one move by the sum
+                at, rollback = outer[3], outer[1] + n.n
+                self.mods[at] = f'ago({d}, {rollback}, "{part}")'
+            else:
+                at, rollback = len(self.mods), n.n
+                self.mods.append(f'ago({d}, {rollback}, "{part}")')
+            self._ago = (d, rollback, part, at)
+            try:
+                return self.r(n.expr)
+            finally:
+                self._ago = outer
+                if outer is not None and at == outer[3]:
+                    self.mods[at] = f'ago({d}, {outer[1]}, "{outer[2]}")'
+                else:
+                    self.mods.pop()
+        self.used.add("toDate")
+        to_date = f'toDate({d}, "{incorta_date_part(n)}")'
+        if outer is not None and outer[0] == d and ptd_ready(n) and outer[3] == len(self.mods) - 1:
+            self.mods[outer[3]] = f'ago({to_date}, {outer[1]}, "{outer[2]}")'      # the period to date, moved
+            self._ago = None
+            try:
+                return self.r(n.expr)
+            finally:
+                self._ago = outer
+                self.mods[outer[3]] = f'ago({d}, {outer[1]}, "{outer[2]}")'
+        self.mods.append(to_date)
         try:
             out = self.r(n.expr)
         finally:
             self.mods.pop()
-        if n.kind == "todate" and n.n:              # through the previous month-end: at month grain, the period to
+        if n.n:                                      # through the previous month-end: at month grain, the period to
             self.used.add("toDate_lag")              # date less the month itself (0, not blank, in its first month)
             return f"({out} - {self.r(n.expr)})"
         return out

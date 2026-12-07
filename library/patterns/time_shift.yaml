@@ -14,10 +14,17 @@ patterns:
     needs_check: false
     implementations:
       - layer: insight
-        incorta: "ago(date, n, datePart)"
-        sql_template: null
+        incorta: "<outer DAX logic>(<agg>(<inner expr>, ago(<SCHEMA>.<DateTable>.<DateCol>, <rollBack>, \"<DATEPART>\"))): rollBack n periods back, -n forward; DATEPART MONTH | QUARTER | YEAR (date_parts); every aggregate of the expanded expression gets the ago(); shifts by the same DATEPART add up; inside a period to date ago(toDate(<date>, \"<DATEPART>\"), <rollBack>, \"<DATEPART>\")"
+        sql_template: period_back
         result_set: null
     checks:
+      review_date: "time intelligence ({function}): needs a date-offset join to a date table"
+      review_day: "time intelligence ({function} by day): Incorta ago() moves by MONTH, QUARTER or YEAR only"
+      review_number: "time intelligence ({function} with a number of periods that is not a literal): ago() needs a fixed number"
+      review_mixed: "time intelligence (a shift of {a} inside a shift of {b}): Incorta ago() moves one date column by one datePart"
+      sql_grouping: "period back in a visual grouped by {column}: the measure per period joined to the period {n} back needs a grouping at the shift's period ({part}); the SQL moves the dates in view instead"
+      sql_filter: "period back with the filter {filter}: Power BI moves the dates the filter selects and reads the moved rows; the SQL also applies the filter to the rows"
+      sql_ptd: "period back of a period to date in the Insight SQL: not built (the Generic SQL and the Incorta formula have it)"
       fiscal: "{function} has a year-end argument (fiscal year)"
       calendar: "{function} uses calendar table {table}: check its join to the fact and any fiscal periods"
       no_date_grouping: "{manual} {measures} use ago(): Incorta compares with the previous period of the date grouping. With no date column in the insight, add Date.Date (Date Part = Month) as a grouping or filter the tab to one month"
@@ -29,8 +36,18 @@ patterns:
       kpi_risk: "Medium"
     texts:
       note: "time series: add it to the Measure tray of an insight grouped by Date.Date (Date Part = Month)"
+      note_parallel: "PARALLELPERIOD shifts whole periods; ago() shifts by the insight's date part (the same when the insight is grouped by that period)."
+      note_whole: "{function} returns the whole {which} period; ago() matches it when the insight is grouped by {part}."
+      explain: "{expr} for the same dates {n} {part}{plural} {direction}"
+      explain_whole: "{expr} for the whole {which} {part}"
+      explain_back: "back"
+      explain_forward: "forward"
+      sql_note: "Period back: each shifted aggregate reads the rows whose {date} is in the dates in view moved by the shift (DATEADD's month-end rule: a last day of a month reaches to the last day of the moved month)."
+      sql_join_note: "Period back by {part}: the measure per {part} joined to itself on the {part} moved by {n} (a period without fact rows stays blank)."
     known_differences:
       - "Fiscal years and custom calendars are not in the Incorta docs for ago() / toDate(): check."
+      - "Day shifts (DATEADD(..., DAY), PREVIOUSDAY, NEXTDAY) stay a review: Incorta ago() moves by MONTH, QUARTER or YEAR."
+      - "PARALLELPERIOD / PREVIOUSxxx / NEXTxxx return the whole period: ago() matches them where the insight groups by that period."
     sources: [incorta-analytic]
     verified: {tests: [tests/test_prior_period.py, tests/test_incorta_homes.py], reports_hit: 3, measures_hit: 26, reconciled_match: 4, reconciled_accepted: 0, reconciled_unexplained: 1, reconciled_not_run: 354}
 

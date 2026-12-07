@@ -16,7 +16,7 @@ from dataclasses import dataclass, field, replace
 from ..library import T, lib
 from .dax_parser import DaxSyntaxError, functions_used, parse_dax
 from .ir import (Agg, BlankArith, Bin, CalendarCount, Case, Col, CorrAgg, Fn, InList, IsNull, Lit, Lookup, Null, OuterCol, Rank,
-                 Hidden, Review, SafeDiv, Scalar, Star, TimeShift, Total, Un, aggs_in, and_, cols_in, conjuncts, has_agg, has_outer,
+                 Hidden, Review, SafeDiv, Scalar, Star, TimeShift, Total, Un, ago_ready, aggs_in, and_, cols_in, conjuncts, has_agg, has_outer,
                  is_boolean, is_constant, override, ptd_ready, removal_text, reviews_in, row_cols, top_aggs, transform,
                  walk, window_total_issue, windowable_total)
 from .graph import RelGraph
@@ -44,6 +44,9 @@ TIME_PART = {"DAY": "Day", "MONTH": "Month", "QUARTER": "Quarter", "YEAR": "Year
 TO_DATE = dict(lib().date_parts()["functions"])      # TOTALxTD / DATESxTD -> Year | Quarter | Month (period_to_date)
 PTD_PATTERN = "Time intelligence (period to date)"   # a translated TOTALxTD / DATESxTD (classify_measure)
 PREVIOUS = {"PREVIOUSDAY": "Day", "PREVIOUSMONTH": "Month", "PREVIOUSQUARTER": "Quarter", "PREVIOUSYEAR": "Year"}
+NEXT = {"NEXTDAY": "Day", "NEXTMONTH": "Month", "NEXTQUARTER": "Quarter", "NEXTYEAR": "Year"}
+SHIFT_FNS = {"DATEADD", "PARALLELPERIOD", "SAMEPERIODLASTYEAR"} | set(PREVIOUS) | set(NEXT)   # library time_shift
+AGO_PATTERN = "Time intelligence (period back)"      # a translated shift (classify_measure)
 SQL_GAP_PREFIXES = ("time intelligence (", "RANKX:", "REMOVEFILTERS / ALL:", "ISINSCOPE:",
                     "calendar period count (")
 # automatic date / time levels SELECTEDVALUE reads (T[Date].[Level]): Power BI's hidden date table columns
@@ -244,7 +247,7 @@ class Translator:
         res.measure_refs, res.column_refs = acc.measure_refs, acc.column_refs
         res.functions = sorted(functions_used(ast))
         res.explanation = explain(ast)
-        if not res.reviews and any(ptd_ready(x) for x in walk(res.ir)):
+        if not res.reviews and any(ptd_ready(x) or ago_ready(x) for x in walk(res.ir)):
             try:
                 res.explanation = self._ptd_explain(ast)
             except Exception:  # noqa: BLE001 - the plain template stays
@@ -746,7 +749,10 @@ class Translator:
         return Rank(inner, over, desc, dense)
 
     def total_to_date(self, name: str, a, ctx: _Ctx):
-        date = self.column_arg(a[1], ctx) if len(a) > 1 else None
+        shifted = self.shift_call(a[1], ctx) if len(a) > 1 else None      # TOTALxTD(x, <shift>(d)): moved dates
+        if isinstance(shifted, str):
+            return self.review(shifted)
+        date = (shifted[0].table, shifted[0].column) if shifted else (self.column_arg(a[1], ctx) if len(a) > 1 else None)
         if not date:
             return self.review(f"{name} without a date column")
         extra = list(a[2:])
@@ -769,25 +775,49 @@ class Translator:
                 keep = and_(keep, payload[1] if kind == "tkeep" else payload)
         pred = and_(override(ctx.pred, new), keep)
         self.pattern("Time intelligence")
-        return self._ptd(TimeShift(self.tr(a[0], replace(ctx, pred=pred)), Col(*date), "todate", 0, TO_DATE[name],
+        node = self._ptd(TimeShift(self.tr(a[0], replace(ctx, pred=pred)), Col(*date), "todate", 0, TO_DATE[name],
                                    year_end=year_end))
+        return self._shift(TimeShift(node, node.date, "ago", shifted[1], shifted[2])) if shifted else node
 
     def _ptd(self, node: TimeShift) -> TimeShift:
         """A TOTALxTD / DATESxTD TimeShift with the active relationships from each table it aggregates to the date
         table (TimeShift.joins, child -> parent, with the tables its filters read). Unchanged, a SQL gap, when one has
         none: the date column on the fact itself, no relationship or only an inactive one."""
+        if any(isinstance(n, TimeShift) for n in walk(node.expr)):
+            return node
+        joins = self._date_joins(node)
+        return replace(node, joins=joins) if joins else node
+
+    def _date_joins(self, node: TimeShift) -> tuple:
+        """((fact, ((child, child column, parent, parent column), ...)), ...): the active relationships from each table
+        the shift's expression aggregates to its date table, with the tables its filters read. () when one has none
+        (the date column on the fact itself, no relationship or only an inactive one)."""
         g, d = self.graph, node.date.table
         aggs = aggs_in(node.expr)
-        if g is None or not aggs or any(isinstance(n, TimeShift) for n in walk(node.expr)):
-            return node
+        if g is None or not aggs:
+            return ()
         joins = []
         for t in dict.fromkeys(x.table for x in aggs):
             if t == d or d not in g.reachable(t):
-                return node
+                return ()
             reach = g.expanded(t)
             needed = {d} | {c.table for x in aggs if x.table == t for c in cols_in(x) if c.table in reach}
             joins.append((t, tuple(g.join_edges(t, needed - {t}))))
-        return replace(node, joins=tuple(joins))
+        return tuple(joins)
+
+    def _shift(self, node: TimeShift):
+        """A shift of the dates in view (kind ago) with its date joins (_date_joins; none: a SQL gap, as before). A shift
+        inside it by another period or of another date column is a review (Incorta ago() moves by one datePart); one by
+        the same period adds up (ago of ago)."""
+        for x in walk(node.expr):
+            if isinstance(x, TimeShift) and x.kind == "ago" and (x.part != node.part or x.date != node.date):
+                return self.review(T("time_shift", "review_mixed", a=f"{abs(x.n)} {x.part.lower()}",
+                                     b=f"{abs(node.n)} {node.part.lower()}"))
+            if isinstance(x, TimeShift) and x.kind == "todate" and x.date != node.date:
+                return self.review(T("time_shift", "review_mixed", a=f"{x.date.table}[{x.date.column}]",
+                                     b=f"{node.date.table}[{node.date.column}]"))
+        joins = self._date_joins(node)
+        return replace(node, joins=joins) if joins else node
 
     _PERIOD_KEY = {"Month": "period_month", "Quarter": "period_quarter", "Year": "period_year"}
 
@@ -803,7 +833,8 @@ class Translator:
                 return None
             if n[0] == "ref":
                 m = self.idx.measure(n[1])
-                if not m or m in seen or m in self._stack or not any(ptd_ready(x) for x in walk(self.measure(m).ir)):
+                if not m or m in seen or m in self._stack or \
+                        not any(ptd_ready(x) or ago_ready(x) for x in walk(self.measure(m).ir)):
                     return None
                 seen.add(m)
                 try:
@@ -825,17 +856,53 @@ class Translator:
                     ye = year_end_arg(td[1], td[2][1])[0] if len(td[2]) > 1 else None
                     return self._ptd_sentence(td[1], a[0], td[2][0], [x for x in a[1:] if x is not td], ye, depth,
                                               hook)
+                shifts = [x for x in a[1:] if x[0] == "func" and x[1] in SHIFT_FNS and x[2]]
+                if len(shifts) == 1:
+                    verb, what, conds = self._ptd_inner(a[0], hook)
+                    conds = conds + [explain(f, depth + 1, hook) for f in a[1:] if f is not shifts[0] and f[0] != "empty"]
+                    where = T("period_to_date", "explain_where", conditions=" and ".join(conds)) if conds else ""
+                    text = self._shift_phrase(shifts[0], " ".join(x for x in (verb, what) if x) + where)
+                    return f"({text})" if depth else text
             return None
 
         return explain(ast, 0, hook)
+
+    @staticmethod
+    def _shift_phrase(s, expr: str) -> str:
+        """expr, moved by the shift call s (library time_shift explain texts): "<expr> for the same dates <n> <part>(s)
+        back | forward", "<expr> for the whole previous | next <part>" (PARALLELPERIOD / PREVIOUSxxx / NEXTxxx)."""
+        name, a = s[1], s[2]
+
+        def num(v):
+            if v[0] == "num":
+                return int(v[1])
+            return -int(v[1][1]) if v[0] == "neg" and v[1][0] == "num" else None
+        if name == "SAMEPERIODLASTYEAR":
+            n, part = 1, "Year"
+        elif name in PREVIOUS or name in NEXT:
+            n, part = (1, PREVIOUS[name]) if name in PREVIOUS else (-1, NEXT[name])
+        else:
+            n = -num(a[1]) if len(a) > 2 and num(a[1]) is not None else None
+            part = TIME_PART.get(str(a[2][1]).upper()) if len(a) > 2 and a[2][0] in ("name", "str") else None
+            if n is None or part is None:
+                return f"{expr} ({explain(s)})"
+        direction = T("time_shift", "explain_back" if n > 0 else "explain_forward")
+        if (name in PREVIOUS or name in NEXT or name == "PARALLELPERIOD") and abs(n) == 1:
+            return T("time_shift", "explain_whole", expr=expr, which="previous" if n > 0 else "next", part=part.lower())
+        return T("time_shift", "explain", expr=expr, n=abs(n), part=part.lower(), plural="s" if abs(n) != 1 else "",
+                 direction=direction)
 
     def _ptd_sentence(self, fn: str, expr, date_ast, filters: list, year_end, depth: int, hook) -> str:
         verb, what, conds = self._ptd_inner(expr, hook)
         conds = conds + [explain(f, depth + 1, hook) for f in filters if isinstance(f, tuple) and f and f[0] != "empty"]
         period = (T("period_to_date", "period_fiscal", year_end=year_end) if year_end
                   else T("period_to_date", self._PERIOD_KEY[TO_DATE[fn]]))
-        text = T("period_to_date", "explain", verb=verb, expr=what, period=period, date=explain(date_ast),
-                 where=T("period_to_date", "explain_where", conditions=" and ".join(conds)) if conds else "")
+        shift = date_ast if date_ast[0] == "func" and date_ast[1] in SHIFT_FNS and date_ast[2] else None
+        text = T("period_to_date", "explain", verb=verb, expr=what, period=period,
+                 date=explain(shift[2][0] if shift else date_ast),
+                 where=T("period_to_date", "explain_where", conditions=" and ".join(conds)) if conds else "").strip()
+        if shift:                                     # DATESxTD(<shift>(d)): the period to date of the moved dates
+            text = self._shift_phrase(shift, text)
         return f"({text})" if depth else text
 
     def _ptd_inner(self, x, hook, depth: int = 0) -> tuple[str, str, list]:
@@ -853,45 +920,75 @@ class Translator:
                 name, a = x[1], x[2]
                 if name == "CALCULATE":
                     verb, what, conds = self._ptd_inner(a[0], hook, depth + 1)
-                    return verb, what, conds + [explain(f, 1, hook) for f in a[1:] if f[0] != "empty"]
+                    shifts = [f for f in a[1:] if f[0] == "func" and f[1] in SHIFT_FNS and f[2]]
+                    conds = conds + [explain(f, 1, hook) for f in a[1:] if f[0] != "empty" and f not in shifts]
+                    if len(shifts) == 1:                    # a measure it reads moves the dates: the phrase, as one
+                        where = T("period_to_date", "explain_where", conditions=" and ".join(conds)) if conds else ""
+                        return "", self._shift_phrase(shifts[0], " ".join(x for x in (verb, what) if x) + where), []
+                    return verb, what, conds
                 if name in ITER and len(a) == 2 and name in verbs:
                     return verbs[name], f"{explain(a[1], 1, hook)} for each row of {explain(a[0], 1, hook)}", []
                 if name in verbs:
                     return verbs[name], explain(a[0], 1, hook), []
         return T("period_to_date", "explain_compute"), explain(x, 1, hook), []
 
-    def time_spec(self, name: str, a, ctx: _Ctx):
-        """(date column, kind, n, part) for the time-intelligence filters Incorta's ago() / toDate() cover."""
+    def shift_call(self, x, ctx: _Ctx):
+        """A shift of the dates in view (library time_shift: DATEADD, SAMEPERIODLASTYEAR, PARALLELPERIOD,
+        PREVIOUSxxx, NEXTxxx) -> (date Col, n, part): n periods back (negative: forward, as Incorta ago()'s rollBack).
+        A review text when Incorta ago() cannot express it (a day shift, a number that is not a literal, another
+        argument); None when x is not a shift call."""
+        if not (isinstance(x, tuple) and x and x[0] == "func" and x[1] in SHIFT_FNS):
+            return None
+        name, a = x[1], x[2]
         date = self.column_arg(a[0], ctx) if a else None
         if not date:
-            return None
+            return T("time_shift", "review_date", function=name)
         d = Col(*date)
 
-        def num(x):
-            if x[0] == "num":
-                return int(x[1])
-            if x[0] == "neg" and x[1][0] == "num":
-                return -int(x[1][1])
+        def num(v):
+            if v[0] == "num" and float(v[1]).is_integer():
+                return int(v[1])
+            if v[0] == "neg" and v[1][0] == "num" and float(v[1][1]).is_integer():
+                return -int(v[1][1])
             return None
 
-        def part(x):
-            return TIME_PART.get(str(x[1]).upper()) if x[0] in ("name", "str") else None
-
-        if name in ("DATEADD", "PARALLELPERIOD") and len(a) >= 3:
-            n, p = num(a[1]), part(a[2])
-            if n is None or not p or n >= 0:
-                return None
+        if name in ("DATEADD", "PARALLELPERIOD"):
+            if len(a) < 3:
+                return T("time_shift", "review_date", function=name)
+            n = num(a[1])
+            p = TIME_PART.get(str(a[2][1]).upper()) if a[2][0] in ("name", "str") else None
+            if n is None:
+                return T("time_shift", "review_number", function=name)
+            if not p:
+                return T("time_shift", "review_date", function=name)
+            if p == "Day":
+                return T("time_shift", "review_day", function=name)
             if name == "PARALLELPERIOD":
-                self.note("PARALLELPERIOD shifts whole periods; ago() shifts by the insight's date part (the same "
-                          "when the insight is grouped by that period).")
-            return d, "ago", -n, p
+                self.note(T("time_shift", "note_parallel"))
+            return d, -n, p
         if name == "SAMEPERIODLASTYEAR":
-            return d, "ago", 1, "Year"
-        if name in PREVIOUS:
-            self.note(f"{name} returns the whole previous period; ago() matches it when the insight is grouped by "
-                      f"{PREVIOUS[name].lower()}.")
-            return d, "ago", 1, PREVIOUS[name]
+            return d, 1, "Year"
+        part, back = (PREVIOUS[name], 1) if name in PREVIOUS else (NEXT[name], -1)
+        if part == "Day":
+            return T("time_shift", "review_day", function=name)
+        self.note(T("time_shift", "note_whole", function=name, which="previous" if back > 0 else "next",
+                    part=part.lower()))
+        return d, back, part
+
+    def time_spec(self, name: str, a, ctx: _Ctx):
+        """(date column, kind, n, part) for the time-intelligence filters Incorta's ago() / toDate() cover; a period to
+        date over shifted dates (DATESxTD(<shift>(d))) adds (n, part) of the shift as a 7th item. A review text when a
+        shift cannot be translated (shift_call); None for anything else."""
+        if name in SHIFT_FNS:
+            s = self.shift_call(("func", name, a), ctx)
+            return s if s is None or isinstance(s, str) else (s[0], "ago", s[1], s[2])
         if name in ("DATESYTD", "DATESQTD", "DATESMTD"):
+            shifted = self.shift_call(a[0], ctx) if a else None
+            if isinstance(shifted, str):
+                return shifted
+            date = (shifted[0].table, shifted[0].column) if shifted else (self.column_arg(a[0], ctx) if a else None)
+            if not date:
+                return None
             year_end = None
             if len(a) > 1:
                 if name != "DATESYTD" or len(a) > 2:
@@ -900,7 +997,8 @@ class Translator:
                 if bad:
                     self.review(bad)
                     return None
-            return d, "todate", 0, TO_DATE[name], False, year_end
+            spec = (Col(*date), "todate", 0, TO_DATE[name], False, year_end)
+            return spec + ((shifted[1], shifted[2]),) if shifted else spec
         return None
 
     def switch(self, a, ctx: _Ctx):
@@ -1165,9 +1263,15 @@ class Translator:
                     return inner
             if shift:
                 self.pattern("Time intelligence")
-                inner = TimeShift(inner, *shift)
+                inner = TimeShift(inner, *shift[:6])
                 if inner.kind == "todate":
                     inner = self._ptd(inner)
+                    if len(shift) > 6:                 # DATESxTD(<shift>(d)): the period to date of the moved dates
+                        inner = self._shift(TimeShift(inner, inner.date, "ago", *shift[6]))
+                else:
+                    inner = self._shift(inner)
+                if isinstance(inner, Review):
+                    return inner
             if pred is not ctx.pred:
                 self.pattern("Filtered aggregate (CALCULATE)")
             return inner
@@ -1320,6 +1424,8 @@ class Translator:
             if name in TIME_INTEL:
                 self.pattern("Time intelligence")
                 spec = self.time_spec(name, a, pctx)
+                if isinstance(spec, str):
+                    return "review", spec
                 if spec:
                     return "time", spec
                 return "review", f"time intelligence ({name}): needs a date-offset join to a date table"
@@ -1434,8 +1540,9 @@ def explain(n, depth: int = 0, hook=None) -> str:
             if inner[0] == "func" and inner[1] in ("ALL", "REMOVEFILTERS"):
                 return f"all {explain(inner[2][0], depth + 1, hook) if inner[2] else ''} rows with {ex[1]} (ignoring report filters)"
             return f"{ex[0]} rows with {ex[1]}"
-        if name == "DIVIDE" and len(a) >= 2:
-            return f"{ex[0]} ÷ {ex[1]}" + (" (blank when divided by zero)" if len(a) == 2 else f" ({ex[2]} when divided by zero)")
+        if name == "DIVIDE" and len(a) >= 2:              # an operand that is itself an expression: in parentheses
+            num, den = (f"({e})" if x[0] in ("bin", "neg") else e for x, e in zip(a[:2], ex[:2]))
+            return f"{num} ÷ {den}" + (" (blank when divided by zero)" if len(a) == 2 else f" ({ex[2]} when divided by zero)")
         if name == "IF" and len(a) >= 2:
             return f"if {ex[0]} then {ex[1]}" + (f", otherwise {ex[2]}" if len(a) > 2 else ", otherwise blank")
         if name == "BLANK":
@@ -1471,10 +1578,14 @@ def classify_measure(tr: Translation, ast_is_alias: bool, graph=None) -> tuple[s
         return "Total at a coarser grain (ALL)", "Medium"
     aggs = aggs_in(ir)
     tables = {a.table for a in aggs}
-    if graph and len(tables) > 1 and any(t2 in graph.reachable(t1) for t1 in tables for t2 in tables if t1 != t2):
+    sel = _selector_aggs(ir) if lib().group("selector") & set(tr.functions) else set()
+    grain = {a.table for a in aggs if a not in sel}          # a selection test is a condition, not a grain
+    if graph and len(grain) > 1 and any(t2 in graph.reachable(t1) for t1 in grain for t2 in grain if t1 != t2):
         return "Mixed grain (fact + dimension)", "High"
     if graph and tables and all(graph.is_dimension(t) for t in tables):
         return "Dimension-grain aggregate", "Medium"
+    if any(ago_ready(x) for x in _walk_top(ir)):
+        return AGO_PATTERN, "Medium"
     if any(ptd_ready(x) for x in _walk_top(ir)):
         return PTD_PATTERN, "Medium"
     if "Iterator (row by row)" in tr.patterns:
@@ -1490,6 +1601,30 @@ def classify_measure(tr: Translation, ast_is_alias: bool, graph=None) -> tuple[s
     if isinstance(ir, (BlankArith, Bin)):
         return "Composite (arithmetic)", "Low"
     return "Expression", "Medium"
+
+
+def _is_one_value_test(x) -> bool:
+    """COUNT(DISTINCT c) = 1: HASONEVALUE(c), and the test of SELECTEDVALUE(c)."""
+    return isinstance(x, Bin) and x.op == "=" and isinstance(x.left, Agg) and x.left.func == "COUNT" and         x.left.distinct and isinstance(x.left.arg, Col) and isinstance(x.right, Lit) and x.right.value == 1
+
+
+def _selector_aggs(ir) -> set:
+    """The aggregates that only read the visual's selection on a column (library function group `selector`, as the
+    translator writes them): COUNT(DISTINCT c) = 1 (HASONEVALUE) and MAX(c) under that test (SELECTEDVALUE). An
+    aggregate that also appears anywhere else in the measure is not one of them."""
+    sel, other = [], []
+    for x in walk(ir):
+        if _is_one_value_test(x):
+            sel.append(x.left)
+        elif isinstance(x, Case):
+            for c, v in x.whens:
+                if _is_one_value_test(c) and isinstance(v, Agg) and v.func == "MAX" and v.arg == c.left.arg and                         v.table == c.left.table and v.pred == c.left.pred:
+                    sel.append(v)
+        if isinstance(x, Agg):
+            other.append(x)
+    for a in sel:
+        other.remove(a)
+    return {a for a in sel if a not in other}
 
 
 def _walk_top(ir):

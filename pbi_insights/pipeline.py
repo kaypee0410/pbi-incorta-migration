@@ -17,7 +17,7 @@ from .analyze.planner import Planner
 from .analyze.profile import data_checks, error_text
 from .analyze.sources import analyze_sources, build_view, column_source, source_dialect
 from .analyze.sqlrender import Renderer, column, lookup_subquery
-from .analyze.dax_translate import PTD_PATTERN, SQL_GAP_PREFIXES, fiscal_start
+from .analyze.dax_translate import AGO_PATTERN, PTD_PATTERN, SQL_GAP_PREFIXES, fiscal_start
 from .analyze.ir import ptd_ready, walk
 from .library import T
 from .extract.layout import parse_report
@@ -109,7 +109,7 @@ def _measure_extras(m: dict) -> None:
     tr = m["translation"]
     notes = list(tr.notes)
     note = next((v for k, v in PATTERN_NOTES.items() if m["pattern"].startswith(k)), None)
-    if note and m["pattern"] != PTD_PATTERN:          # a translated period to date needs no generic note
+    if note and m["pattern"] not in (PTD_PATTERN, AGO_PATTERN):   # a translated one needs no generic note
         notes.append(note)
     if m["pattern"] == PTD_PATTERN:
         for ye in dict.fromkeys(n.year_end for n in walk(tr.ir) if ptd_ready(n) and n.year_end):
