@@ -10,6 +10,8 @@
   const reduceMotion = matchMedia("(prefers-reduced-motion: reduce)").matches;
   const ERROR_HINT = "Check that the file opens in Power BI Desktop, then try again. A report on a live connection " +
                      "has no model inside: export it as a .pbit, or upload the model's own .pbix.";
+  // the hint fits a file that cannot be opened or decoded; any other step shows its own error only
+  const HINT_STEPS = [STEPS.indexOf("Open file"), STEPS.indexOf("Decode semantic model")];
 
   const form = $("#upload-form"), input = $("#file"), drop = $("#drop"), runBtn = $("#run-btn");
   const formError = $("#form-error"), run = $("#run"), stepsEl = $("#steps"), results = $("#results");
@@ -109,7 +111,10 @@
       let cls = "", note = "";
       if (skipped(i, job.options) && (i < at || job.status === "done")) { cls = "skipped"; note = "Skipped"; }
       else if (i < at) cls = "done";
-      else if (i === at && job.status === "error") { cls = "error"; note = `${job.error || "The step failed."} ${ERROR_HINT}`; }
+      else if (i === at && job.status === "error") {
+        cls = "error";
+        note = `${job.error || "The step failed."}${HINT_STEPS.includes(i) ? ` ${ERROR_HINT}` : ""}`;
+      }
       else if (i === at && job.status !== "done") { cls = "active"; note = job.message || ""; }
       return `<li class="${cls}"><span class="dot" aria-hidden="true"></span><span>${esc(s)}` +
              `${note ? `<span class="step-note">${esc(note)}</span>` : ""}</span></li>`;

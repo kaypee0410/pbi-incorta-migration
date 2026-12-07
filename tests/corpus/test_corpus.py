@@ -5,15 +5,16 @@ folder is empty. No hash seed is fixed: the output must not depend on it (tests/
 Rebuild the golden files after a deliberate change: `python tools/corpus.py golden`, once the differences are read."""
 from __future__ import annotations
 
-import importlib.util
+import sys
 from pathlib import Path
 
 import pytest
 
 REPO = Path(__file__).resolve().parents[2]
-_spec = importlib.util.spec_from_file_location("corpus_tool", REPO / "tools" / "corpus.py")
-corpus = importlib.util.module_from_spec(_spec)
-_spec.loader.exec_module(corpus)
+# a plain import from tools/: the worker processes (spawned on Windows) rebuild corpus.run_one by its module name, and
+# they inherit sys.path; a module loaded under another name (importlib) cannot be pickled to them
+sys.path.insert(0, str(REPO / "tools"))
+import corpus  # noqa: E402
 
 pytestmark = pytest.mark.corpus
 FILES = [f for f in corpus.sample_files() if corpus.golden_path(f.name).is_file()]

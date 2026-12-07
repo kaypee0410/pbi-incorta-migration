@@ -77,3 +77,25 @@ def test_package_history_and_done_state(client, pbit):
         assert again["view"]["groups"][0]["measures"][0]["done"] is True
     assert client.post(f"/api/jobs/{second['id']}/done", json={}).status_code == 400
     assert client.post("/api/jobs/000000000000/done", json={"measure": "x", "done": True}).status_code == 404
+
+
+def test_a_failed_step_shows_its_own_error(client, pbit, monkeypatch):
+    """A step that fails after the file is open: the page gets the exception class and the first line of the
+    message; the "opens in Power BI Desktop / live connection" hint is only for Open file and Decode semantic model."""
+    import re
+    from pathlib import Path
+
+    import app as webapp
+    at = webapp.STEPS.index("Plan the Incorta build")
+
+    def fails(path, out, options, progress):
+        progress(at, "planning")
+        raise ValueError("cannot place [Total]\nsecond line of the message")
+    monkeypatch.setattr(webapp, "run", fails)
+    job = _run(client, pbit)
+    assert job["status"] == "error" and job["step"] == at
+    assert job["error"] == "ValueError: cannot place [Total]"
+    script = (Path(webapp.__file__).parent / "static" / "js" / "app.js").read_text(encoding="utf-8")
+    assert 'const HINT_STEPS = [STEPS.indexOf("Open file"), STEPS.indexOf("Decode semantic model")];' in script
+    hinted = [line for line in script.splitlines() if "ERROR_HINT}" in line]
+    assert hinted and all(re.search(r"HINT_STEPS\.includes\(i\) \? ` \$\{ERROR_HINT\}` : \"\"", x) for x in hinted)
