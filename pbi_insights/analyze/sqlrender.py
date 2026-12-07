@@ -3,12 +3,69 @@ from __future__ import annotations
 
 import re
 
+import sqlglot
 from sqlglot import exp
 
+from ..library import lib
 from .ir import (NESTED_TOTAL, WINDOW_AGG, Agg, BlankArith, Bin, Case, Col, CorrAgg, Fn, InList, IsNull, Lit, Lookup,
-                 Null, OuterCol, Rank, Review, SafeDiv, Scalar, Star, TimeShift, Total, Un, removal_text, sql_gaps,
-                 CalendarCount,
+                 Null, OuterCol, Rank, Review, SafeDiv, Scalar, Star, TimeShift, Total, Un, ptd_ready, removal_text,
+                 sql_gaps, CalendarCount,
                  windowable_total)
+
+SPARK = "spark"                  # the library's SQL templates are Spark SQL; sqlglot writes them in any dialect
+PTD_START_SLOT = "ptd_period_start"   # where the period start goes in period_to_date.sql (replaced per dialect)
+
+
+def _spark(e: exp.Expression) -> str:
+    return e.sql(dialect=SPARK)
+
+
+def ptd_anchor_text(date: Col, view_of, where: str = "") -> str:
+    """The anchor of a period to date (library sql period_to_date_anchor): the latest date of the date table, with
+    `where` (Spark SQL on the date table's own name) for the filters of a visual on it."""
+    return lib().sql("period_to_date_anchor", date=_spark(column(date.column, date.table)),
+                     date_table=_spark(table_ref(view_of(date.table), date.table)),
+                     where=f" WHERE {where}" if where else "")
+
+
+def fill_sql(name: str, exprs: dict, **text) -> exp.Expression:
+    """A library SQL template (Spark SQL) as an expression: `text` fields go in as written, `exprs` fields are slots
+    replaced by the given expressions (so they keep any dialect's spelling)."""
+    q = sqlglot.parse_one(lib().sql(name, **text, **{k: f"ptd_slot_{k}" for k in exprs}), read=SPARK)
+    for c in list(q.find_all(exp.Column)):
+        if c.name.startswith("ptd_slot_") and c.name[9:] in exprs:
+            c.replace(exprs[c.name[9:]].copy())
+    return q
+
+
+def ptd_start_text(part: str, year_end: str | None, anchor: str) -> str:
+    """The first day of the anchor's period (Spark SQL): DATE_TRUNC by the date part (library sql period_start), for a
+    fiscal year the day after the DAX year-end (period_start_fiscal)."""
+    if year_end:
+        m, d = (int(x) for x in year_end.split("/"))
+        return lib().sql("period_start_fiscal", anchor=anchor, month=m, day=d, month_day=m * 100 + d)
+    return lib().sql("period_start", unit=part.upper(), anchor=anchor)
+
+
+def ptd_start_expr(part: str, year_end: str | None, anchor: exp.Expression, dialect: str) -> exp.Expression:
+    """ptd_start_text as an expression; in SQLite (the local test run, no DATE_TRUNC / MAKE_DATE) the PTD_START
+    function analyze/profile.py registers."""
+    if dialect == "sqlite":
+        return exp.Anonymous(this="PTD_START", expressions=[anchor, literal(part.upper()), literal(year_end or "")])
+    return sqlglot.parse_one(ptd_start_text(part, year_end, _spark(anchor)), read=SPARK)
+
+
+def ptd_hooks(view_of, dialect: str) -> dict:
+    """Renderer fn_hooks for the window of a period to date inside an aggregate's filter (the Insight SQL of a visual
+    that is not grouped by date): Fn PTD_ANCHOR(date, filters on the date table ...) is the anchor subquery,
+    Fn PTD_START(anchor, part, year_end) the first day of its period."""
+    def anchor(n: Fn, rnd) -> exp.Expression:
+        where = " AND ".join(_spark(Renderer(SPARK, col_fn=lambda c: column(c.column, c.table)).r(p)) for p in n.args[1:])
+        return sqlglot.parse_one(ptd_anchor_text(n.args[0], view_of, where), read=SPARK)
+
+    def start(n: Fn, rnd) -> exp.Expression:
+        return ptd_start_expr(n.args[1].value, n.args[2].value or None, anchor(n.args[0], rnd), dialect)
+    return {"PTD_ANCHOR": anchor, "PTD_START": start}
 
 RESERVED = {
     "ADD", "ALL", "ALTER", "AND", "ANY", "AS", "ASC", "BETWEEN", "BY", "CASE", "CAST", "CHECK", "COLUMN",
@@ -89,7 +146,9 @@ class Renderer:
     pre-computed column (multi-grain queries); `scalar_fn(Scalar)` builds filter-independent subqueries."""
 
     def __init__(self, dialect: str, col_fn, agg_fn=None, scalar_fn=None, lookup_fn=None, corr_fn=None, ctx_fn=None,
-                 total_fn=None):
+                 total_fn=None, view_of=None, fn_hooks=None):
+        self.view_of = view_of          # table -> its view: a period to date (ptd_ready) is a subquery per aggregate
+        self.fn_hooks = fn_hooks or {}  # Fn name -> fn(node, renderer): the query builder's own constructs
         self.dialect = dialect
         self.col_fn = col_fn
         self.agg_fn = agg_fn
@@ -171,10 +230,42 @@ class Renderer:
             return self.col_fn(Col(n.table, n.column))
         if windowable_total(n) and self._window is None and not self._inside:
             return self.window_total(n)
+        if ptd_ready(n) and self.view_of is not None and not self._inside:
+            return self.period_to_date(n)
         if isinstance(n, (TimeShift, Rank, Total, CalendarCount)):
             gaps = sql_gaps(n)
             return self.review_null(gaps[0] if gaps else NESTED_TOTAL)
         raise TypeError(f"Cannot render {n!r}")
+
+    def period_to_date(self, n: TimeShift) -> exp.Expression:
+        """A period to date (TOTALxTD / DATESxTD with a date relationship), library sql period_to_date: each aggregate
+        of the expression is a subquery over its fact LEFT JOIN the date table (TimeShift.joins) from the period start
+        to the anchor, the latest date of the date table; the expression around the aggregates stays as written."""
+        joins = dict(n.joins)
+        anchor = ptd_anchor_text(n.date, self.view_of)
+        date = _spark(column(n.date.column, n.date.table))
+
+        def agg_fn(a: Agg):
+            if a.table not in joins:
+                return None
+            inner = _spark(Renderer(SPARK, col_fn=lambda c: column(c.column, c.table)).r(a))
+            on = "".join(f"\nLEFT JOIN {_spark(table_ref(self.view_of(p), p))} ON {_spark(column(cc, c))} = "
+                         f"{_spark(column(pc, p))}" for c, cc, p, pc in joins[a.table])
+            text = lib().sql("period_to_date", agg=inner, fact=_spark(table_ref(self.view_of(a.table), a.table)),
+                             joins=on, date=date, start=PTD_START_SLOT, anchor=anchor)
+            q = sqlglot.parse_one(text, read=SPARK)
+            start = ptd_start_expr(n.part, n.year_end, sqlglot.parse_one(anchor, read=SPARK), self.dialect)
+            for c in list(q.find_all(exp.Column)):
+                if c.name == PTD_START_SLOT:
+                    c.replace(start)
+            return q
+
+        before = self.agg_fn
+        self.agg_fn = agg_fn
+        try:
+            return self.r(n.expr)
+        finally:
+            self.agg_fn = before
 
     def window_total(self, n: Total) -> exp.Expression:
         """Total at a coarser grain: each aggregate of `n.expr` becomes SUM / MIN / MAX(<its value per group>) OVER
@@ -293,6 +384,8 @@ class Renderer:
         return exp.Concat(expressions=[e, literal("%")], coalesce=False) if percent else e
 
     def fn(self, n: Fn) -> exp.Expression:
+        if n.name in self.fn_hooks:
+            return self.fn_hooks[n.name](n, self)
         if n.name == "ISINSCOPE":
             return self.review_null(sql_gaps(n)[0])
         a = [self.r(x) for x in n.args]

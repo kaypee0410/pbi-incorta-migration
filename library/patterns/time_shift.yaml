@@ -131,20 +131,51 @@ patterns:
     order: 110
     title: "Period to date"
     dax_shape:
-      description: "TOTALYTD / TOTALQTD / TOTALMTD / DATESYTD / DATESQTD / DATESMTD"
+      description: "TOTALYTD / TOTALQTD / TOTALMTD(<expr>, <date column>[, <filter>][, <year-end>]) and CALCULATE(<expr>, DATESYTD / DATESQTD / DATESMTD(<date column>[, <year-end>]), <filters>)"
       detector: {kind: functions, groups: [to_date]}
       applies_to: [measure]
-    context: []
+    context:
+      - "everything comes from the DAX: the datePart from the function (and the year-end), the aggregate inside the call, the date argument (the date table's column), the outer logic as written"
+      - "translated when the date argument is a column of a date table the aggregated fact reaches through active relationships; otherwise (date column on the fact, no or an inactive relationship, a year-end that is not a literal, a filter that does not translate) it stays a review"
+      - "per insight: toDate() where the insight groups by date at month or finer; otherwise the period MV (manual_period_to_date)"
     home: time_series
     reason: "a period-to-date value"
     needs_check: false
+    date_parts:
+      functions: {TOTALMTD: Month, DATESMTD: Month, TOTALQTD: Quarter, DATESQTD: Quarter, TOTALYTD: Year, DATESYTD: Year}
+      incorta: {Month: MONTH, Quarter: QUARTER, Year: YEAR, Fiscal: FISCAL YEAR}
+      calendar_year_end: ["12/31"]
+      verbs: {SUM: "Add up", AVERAGE: "Average", COUNT: "Count", COUNTA: "Count", COUNTROWS: "Count the rows of",
+              DISTINCTCOUNT: "Count the distinct values of", MIN: "Take the smallest", MAX: "Take the largest",
+              MEDIAN: "Take the median of", SUMX: "Add up", AVERAGEX: "Average", COUNTX: "Count", COUNTAX: "Count",
+              MINX: "Take the smallest", MAXX: "Take the largest", MEDIANX: "Take the median of"}
     implementations:
       - layer: insight
-        incorta: "toDate(date, datePart)"
-        sql_template: null
+        incorta: "<outer DAX logic>(<agg>(<inner expr>, toDate(<SCHEMA>.<DateTable>.<DateCol>, \"<DATEPART>\"))), DATEPART: MONTH | QUARTER | YEAR | FISCAL YEAR"
+        sql_template: period_to_date
         result_set: null
+    checks:
+      fiscal: "{measures}: the DAX year ends on {year_end}; toDate() reads Incorta's Fiscal Year (FISCAL YEAR): check that the Fiscal Year start in the CMC is {start} (the day after the DAX year-end)"
+      fiscal_impact: "with another Fiscal Year start the year-to-date values start on another day"
+      fiscal_action: "set the Fiscal Year start in the CMC to {start}, or compare a month against Power BI"
+      fiscal_cause: "year-to-date over a fiscal year: Incorta's Fiscal Year start must be the day after the DAX year-end"
+      sql_filter: "period to date with the filter {filter}: Power BI starts the window at the period start whatever this filter selects (the filter only sets the latest date); the SQL also applies it to the rows"
+      sql_grouping: "period to date in a visual grouped by {column}: Power BI takes each row's latest date; the SQL takes the latest date in view for every row"
+      sql_running: "period to date in a visual grouped by date: the running total is not built for {what}"
+    texts:
+      explain: "{verb} {expr}{where} from the start of the {period} to the latest {date} in view"
+      explain_where: " where {conditions}"
+      explain_compute: "Compute"
+      period_month: "month"
+      period_quarter: "quarter"
+      period_year: "year (1 January)"
+      period_fiscal: "fiscal year (from the day after {year_end})"
+      fiscal_note: "FISCAL YEAR: Incorta's Fiscal Year start (CMC) must be {start}, the day after the DAX year-end {year_end}."
+      sql_note: "Period to date: each of its aggregates reads the rows from the start of the period to the anchor, the latest {date} in view (the visual's filters on the date table set the anchor)."
+      sql_running_note: "Period to date by date: the rows come from the date table (a group without fact rows still shows the running total); each period to date is the running total of the groups from the period start (latest {date} of the group)."
     known_differences:
-      - "A fiscal year end (TOTALYTD(..., \"6/30\")) has no toDate() argument: check."
+      - "A fiscal year-end (TOTALYTD(..., \"6/30\")) is toDate(..., \"FISCAL YEAR\"): Incorta's Fiscal Year start (CMC) must be the day after the DAX year-end (Manual Check)."
+      - "As in Power BI, the anchor is the latest date of the date table in view, not the latest date with fact rows: a date table that runs past the data gives an empty period to date on a card."
     sources: [incorta-analytic]
     verified: {tests: [tests/test_incorta_homes.py], reports_hit: 2, measures_hit: 50, reconciled_match: 0, reconciled_accepted: 0, reconciled_unexplained: 0, reconciled_not_run: 359}
 

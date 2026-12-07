@@ -7,7 +7,8 @@ import logging
 from .dax_parser import DaxSyntaxError, parse_dax, walk as ast_walk
 from .dax_translate import ModelIndex, Translator, classify_measure
 from .graph import RelGraph
-from .ir import Agg, Bin, Col, Fn, InList, Lit, Null, Scalar, Total, Un, aggs_in, cols_in, walk, windowable_total
+from .ir import (Agg, Bin, CalendarCount, Col, Fn, InList, Lit, Null, Scalar, Total, Un, aggs_in, cols_in, walk,
+                 windowable_total)
 from .querygen import Dim, FilterSpec, MeasureSpec, Naming, QueryBuilder, QueryPlan, SortSpec
 from .sqlrender import Renderer, column, snake
 
@@ -149,8 +150,10 @@ def cond_tree_ir(node: dict, idx: ModelIndex):
     return None
 
 
-def generic_measure_sql(ir, dialect: str) -> str:
-    """A measure's logic as one SQL expression, columns qualified by their table name."""
+def generic_measure_sql(ir, dialect: str, view_of=None) -> str:
+    """A measure's logic as one SQL expression, columns qualified by their table name. `view_of(table)`: the target
+    view a subquery reads (a period to date, library sql period_to_date); default vw_<table>."""
+    view_of = view_of or Naming().view
     def ctx(v):                                            # computed first, at the grain of the visual
         if isinstance(v, Scalar) or (isinstance(v, Total) and v.independent):
             return scalar(v if isinstance(v, Scalar) else Scalar(v.expr, v.independent))   # no filter reaches it:
@@ -160,7 +163,7 @@ def generic_measure_sql(ir, dialect: str) -> str:
         e.add_comments([" value of the visual, computed first: see the insight SQL "])
         return e
 
-    rnd = Renderer(dialect, col_fn=lambda c: column(c.column, c.table), ctx_fn=ctx)
+    rnd = Renderer(dialect, col_fn=lambda c: column(c.column, c.table), ctx_fn=ctx, view_of=view_of)
 
     def scalar(s):
         from sqlglot import exp
@@ -221,8 +224,11 @@ class Planner:
             base_cols = sorted({f"{c.table}[{c.column}]" for c in cols_in(tr.ir)}) if tr.ir is not None else []
             direct = usage.get(m["name"], [])
             all_deps = closure(m["name"], self.deps)
+            lines = self.graph.join_lines(self._tables_read([tr.ir] + [self.translator.measure(d).ir for d in all_deps]),
+                                          [t["name"] for t in self.model.get("tables", [])])
             rows.append({**m, "translation": tr, "pattern": pattern, "complexity": complexity,
-                         "sql": generic_measure_sql(tr.ir, self.dialect) if tr.ir is not None else "",
+                         "joins_used": "\n".join(lines) or "-",
+                         "sql": generic_measure_sql(tr.ir, self.dialect, self.naming.view) if tr.ir is not None else "",
                          "base_columns": base_cols, "depends_on": all_deps, "used_directly_in": direct})
         used = {r["name"] for r in rows if r["used_directly_in"]}
         needed = set(used)
@@ -232,6 +238,18 @@ class Planner:
             r["scope"] = "Used on report" if r["name"] in used else ("Building block" if r["name"] in needed else "Not used")
             r["used_via"] = sorted(x["name"] for x in rows if x["name"] in used and r["name"] in closure(x["name"], self.deps))
         return rows
+
+    @staticmethod
+    def _tables_read(irs) -> list[str]:
+        """The tables a measure reads (its columns, the tables it aggregates or counts, a calendar count's date table),
+        over its IR and those of the measures it depends on, in order of appearance."""
+        out = []
+        for ir in irs:
+            for n in walk(ir):
+                t = n.table if isinstance(n, (Col, Agg, CalendarCount)) else None
+                if t and t not in out:
+                    out.append(t)
+        return out
 
     # ---- one visual ----------------------------------------------------------------------------------
     def plan_visual(self, v: dict, page_filters: list, report_filters: list, slicer_filters: list) -> dict:

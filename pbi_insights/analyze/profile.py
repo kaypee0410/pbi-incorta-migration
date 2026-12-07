@@ -207,8 +207,22 @@ def add_date_functions(con):
         d = parse(e)
         return text(dt.datetime(d.year, d.month, calendar.monthrange(d.year, d.month)[1]))
 
+    def ptd_start(v, unit, year_end):
+        """The first day of v's period (period to date, sqlrender.ptd_start_expr): YEAR / QUARTER / MONTH, or with a
+        year-end "m/d" the day after the last year-end on or before v."""
+        if v is None:
+            return None
+        d = parse(v)
+        if year_end:
+            m, day = (int(x) for x in str(year_end).split("/"))
+            y = d.year if (d.month, d.day) > (m, day) else d.year - 1
+            return text(dt.datetime(y, m, day) + dt.timedelta(days=1))
+        month = {"YEAR": 1, "QUARTER": 3 * ((d.month - 1) // 3) + 1}.get(str(unit).upper(), d.month)
+        return text(dt.datetime(d.year, month, 1))
+
     for name in ("YEAR", "MONTH", "DAY"):
         con.create_function(name, 1, part(name.lower()), deterministic=True)
+    con.create_function("PTD_START", 3, ptd_start, deterministic=True)
     con.create_function("DATE_FROM_PARTS", 3, date, deterministic=True)
     con.create_function("EDATE", 2, edate, deterministic=True)
     con.create_function("EOMONTH", 2, eomonth, deterministic=True)

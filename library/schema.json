@@ -299,6 +299,52 @@
         "needs_check": {
           "type": "boolean"
         },
+        "date_parts": {
+          "type": "object",
+          "required": [
+            "functions",
+            "incorta",
+            "calendar_year_end",
+            "verbs"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "functions": {
+              "type": "object",
+              "additionalProperties": {
+                "enum": [
+                  "Month",
+                  "Quarter",
+                  "Year"
+                ]
+              }
+            },
+            "incorta": {
+              "type": "object",
+              "required": [
+                "Month",
+                "Quarter",
+                "Year",
+                "Fiscal"
+              ],
+              "additionalProperties": {
+                "type": "string"
+              }
+            },
+            "calendar_year_end": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "verbs": {
+              "type": "object",
+              "additionalProperties": {
+                "type": "string"
+              }
+            }
+          }
+        },
         "implementations": {
           "type": "array",
           "minItems": 1,

@@ -11,18 +11,36 @@ Grain rule (this is what keeps the SQL faithful to Power BI):
 """
 from __future__ import annotations
 
+import calendar
 import re
 from dataclasses import dataclass, field, replace
 
 import sqlglot
 from sqlglot import exp
 
+from ..library import T, lib
 from .graph import RelGraph
-from .ir import (Agg, BlankArith, Bin, Case, Col, Fn, Lit, Null, Review, SafeDiv, Scalar, Total, Un, children, cols_in,
-                 context_values, reviews_in, row_cols, top_aggs, windowable_total)
-from .sqlrender import Renderer, column, literal, not_null, snake, table_ref
+from .ir import (Agg, BlankArith, Bin, CalendarCount, Case, Col, CorrAgg, Fn, Lit, Lookup, Null, Rank, Review, SafeDiv,
+                 Scalar, TimeShift, Total, Un, aggs_in, and_, children, cols_in, context_values, ptd_ready, reviews_in,
+                 row_cols, top_aggs, transform, walk, windowable_total)
+from .sqlrender import Renderer, column, fill_sql, literal, not_null, ptd_hooks, ptd_start_expr, snake, table_ref
 
 DEFAULT_VIEW_PREFIX = "vw_"
+GRAIN_ORDER = ["Day", "Week", "Month", "Quarter", "Year"]          # finest first
+PTD_ANCHOR = "ptd_anchor"                                          # a date group's latest date (period to date)
+
+
+def _ptd_window(ir, anchor_on: tuple):
+    """Each period to date of the IR as a window filter on its aggregates: date >= PTD_START(anchor) and date <=
+    anchor, the anchor PTD_ANCHOR(date, the visual's filters on the date table) (sqlrender.ptd_hooks)."""
+    def fn(n):
+        if not ptd_ready(n):
+            return n
+        anchor = Fn("PTD_ANCHOR", (n.date,) + anchor_on)
+        win = and_(Bin(">=", n.date, Fn("PTD_START", (anchor, Lit(n.part), Lit(n.year_end or "")))),
+                   Bin("<=", n.date, anchor))
+        return transform(n.expr, lambda x: replace(x, pred=and_(x.pred, win)) if isinstance(x, Agg) else x)
+    return transform(ir, fn)
 
 
 @dataclass
@@ -105,6 +123,7 @@ class QueryBuilder:
         self.date_columns = date_columns            # {(table, column)} of date columns; None: not known
         self.dialect = dialect
         self.naming = naming or Naming()
+        self.hooks = ptd_hooks(self.naming.view, dialect)      # the period-to-date window (_ptd_window)
 
     # ------------------------------------------------------------------------------------- helpers
     def _reach(self, table: str) -> set:
@@ -125,7 +144,7 @@ class QueryBuilder:
 
     def _renderer(self, al: _Aliases, agg_fn=None, ctx_fn=None) -> Renderer:
         return Renderer(self.dialect, col_fn=lambda c: column(c.column, al(c.table)), agg_fn=agg_fn,
-                        scalar_fn=lambda s: self._scalar(s, al), ctx_fn=ctx_fn)
+                        scalar_fn=lambda s: self._scalar(s, al), ctx_fn=ctx_fn, fn_hooks=self.hooks)
 
     def _scalar(self, s: Scalar, al: _Aliases) -> exp.Expression:
         """Filter-independent value: its own subquery over the table, with no dashboard filters."""
@@ -265,9 +284,18 @@ class QueryBuilder:
             plan.reviews += [r for r in reviews_in(m.ir) if r not in plan.reviews]
         if not measures:
             return self._distinct(dims, filters, sorts, plan)
+        note = None
+        if any(ptd_ready(n) for m in measures for n in walk(m.ir)):
+            done, measures, note = self._period_to_date(dims, measures, filters, sorts, plan)
+            if done is not None:
+                return done
         if any(_window_totals(m.ir) for m in measures):
-            return self._windowed(dims, measures, filters, sorts, plan)
-        return self._grouped(dims, measures, filters, sorts, plan)
+            plan = self._windowed(dims, measures, filters, sorts, plan)
+        else:
+            plan = self._grouped(dims, measures, filters, sorts, plan)
+        if note:                     # after the visual's own notes (the Incorta insight keeps the first three)
+            plan.notes.append(note)
+        return plan
 
     def _grouped(self, dims, measures, filters, sorts, plan: QueryPlan, hide_blank: bool = True) -> QueryPlan:
         groups: dict[str, list[Agg]] = {}
@@ -331,6 +359,176 @@ class QueryBuilder:
                 return self._single(t, info[t], dims, measures, sorts, plan, hide_blank)
         return self._multi(info, dims, measures, sorts, plan, hide_blank)
 
+    # ---- period to date (TOTALxTD / DATESxTD with a date relationship, library period_to_date) --------------------
+    def _col_grain(self, table: str, col: str) -> str | None:
+        """The date grain of a column: a date column (Day), else a period word of its name (library prior_period_mv
+        grain_words, as the Incorta plan reads it); None for any other column."""
+        if self.date_columns is not None and (table, col) in self.date_columns:
+            return "Day"
+        words = set(re.findall(r"[a-z]+", re.sub(r"([a-z])([A-Z])", r"\1 \2", str(col)).lower()))
+        return next((g for g in GRAIN_ORDER if words & set(lib().param("prior_period_mv", "grain_words")[g])), None)
+
+    def _period_to_date(self, dims, measures, filters, sorts, plan: QueryPlan):
+        """(QueryPlan, measures, note). A visual grouped by the date table at the period's grain or finer: the running total
+        per period, driven by the date table (_ptd_running). Any other visual: None and the measures with each period
+        to date as a window filter on its aggregates (from the period start to the anchor, the latest date of the date
+        table in view; the visual's filters on the date table set the anchor). A filter on the date table that does
+        not select whole periods, or a grouping by date the running total cannot follow, is a review. note: the
+        window's note, which build() adds after the visual's own notes."""
+        nodes = [n for m in measures for n in walk(m.ir) if ptd_ready(n)]
+        d = nodes[0].date
+        dtables = self.graph.expanded(d.table)
+        dflt = [f for f in filters if {c.table for c in cols_in(f.ir)} & dtables]
+        on_date = {id(f) for f in dflt if {c.table for c in cols_in(f.ir)} == {d.table}}
+        for f in dflt:
+            g = self._col_grain(f.table, f.column) if id(f) in on_date else None
+            if g is None or any(n.year_end or GRAIN_ORDER.index(g) < GRAIN_ORDER.index(n.part) for n in nodes):
+                self._review(plan, T("period_to_date", "sql_filter", filter=f.text))
+        if any(x.table in dtables for x in dims):
+            why = self._running_blocker(dims, measures, nodes, d)
+            if why is None:
+                return self._ptd_running(dims, measures, filters, sorts, plan, d, [f for f in dflt if id(f) in on_date]), \
+                    measures, None
+            self._review(plan, why)
+        anchor_on = tuple(f.ir for f in dflt if id(f) in on_date)
+        return None, [replace(m, ir=_ptd_window(m.ir, anchor_on)) for m in measures], \
+            T("period_to_date", "sql_note", date=f"{d.table}[{d.column}]")
+
+    def _running_blocker(self, dims, measures, nodes, d) -> str | None:
+        """Why the running total per period cannot give this visual (a review text), None when it can: every grouping
+        column on the date table, one date column, a grouping at each period's grain or finer (a fiscal year: month,
+        when its year-end is a month-end, else day), aggregates it can run (sum, count, average, min, max) and nothing
+        else that needs its own query."""
+        off = next((x for x in dims if x.table != d.table), None)
+        grains = [self._col_grain(x.table, x.column) for x in dims]
+        grain = min((g for g in grains if g), key=GRAIN_ORDER.index, default=None)
+        if off is not None or grain is None:
+            x = off or dims[0]
+            return T("period_to_date", "sql_grouping", column=f"{x.table}[{x.column}]")
+        for n in nodes:
+            fine = n.part
+            if n.year_end:
+                m, day = (int(v) for v in n.year_end.split("/"))
+                fine = "Month" if day == calendar.monthrange(2023, m)[1] else "Day"
+            if n.date != d:
+                return T("period_to_date", "sql_running", what=f"two date columns ({d.table}[{d.column}], "
+                                                               f"{n.date.table}[{n.date.column}])")
+            if GRAIN_ORDER.index(grain) > GRAIN_ORDER.index(fine):
+                return T("period_to_date", "sql_grouping", column=", ".join(f"{x.table}[{x.column}]" for x in dims))
+            bad = next((a for a in aggs_in(n.expr) if a.distinct or a.func not in ("SUM", "COUNT", "AVG", "MIN", "MAX")),
+                       None)
+            if bad is not None:
+                return T("period_to_date", "sql_running", what=f"{'a distinct count' if bad.distinct else bad.func}")
+        for m in measures:
+            for x in walk(m.ir):
+                if isinstance(x, (Total, Scalar, Rank, Lookup, CorrAgg, CalendarCount, Review)) or \
+                        (isinstance(x, TimeShift) and not ptd_ready(x)):
+                    return T("period_to_date", "sql_running", what=f"[{m.name}] ({type(x).__name__})")
+                if isinstance(x, Agg) and d.table not in self._reach(x.table):
+                    return T("period_to_date", "sql_running", what=f"[{m.name}] ({x.table} does not reach {d.table})")
+        return None
+
+    def _ptd_running(self, dims, measures, filters, sorts, plan: QueryPlan, d: Col, dflt: list) -> QueryPlan:
+        """A visual grouped by the date table at the period's grain or finer (library sql period_to_date_running):
+        ptd_dates = one row per group of the date table (its latest date: the anchor), so groups without fact rows
+        still appear; one CTE per fact with each aggregate per group (an average as its sum and count); the period to
+        date is the running total of the groups from the period start (PARTITION BY the anchor's period start, ORDER BY
+        the anchor), the other aggregates the group's own value; rows where every measure is blank are left out."""
+        al, q = _Aliases(), "ptd_dates"
+        al(d.table)
+        keys = [(x.column, x.out) for x in dims] + [(x.sort_by, x.sort_out) for x in dims if x.sort_by]
+
+        def key_cols():
+            return [exp.alias_(column(c, al(d.table)), o) if o != c else column(c, al(d.table)) for c, o in keys]
+        dsel = exp.select(*key_cols(), exp.alias_(exp.Max(this=column(d.column, al(d.table))), PTD_ANCHOR)) \
+            .from_(table_ref(self.naming.view(d.table), al(d.table)))
+        where = self._and([self._renderer(al).r(f.ir) for f in dflt])
+        if where is not None:
+            dsel = dsel.where(where)
+        dsel = dsel.group_by(*[column(c, al(d.table)) for c, _ in keys])
+        if d.table not in plan.tables:
+            plan.tables.append(d.table)
+        by_table: dict[str, list] = {}
+        parts, plain, marked = {}, {}, []
+
+        def add(a: Agg) -> str:
+            cols = by_table.setdefault(a.table, [])
+            cols.append((f"a{sum(len(v) for v in by_table.values())}", a))
+            return cols[-1][0]
+
+        def mark(n):
+            if not ptd_ready(n):
+                return n
+
+            def run(x):
+                if not isinstance(x, Agg):
+                    return x
+                key = f"r{len(parts) + 1}"
+                if x.func == "AVG":
+                    parts[key] = (x.table, n, [("SUM", add(replace(x, func="SUM"))), ("SUM", add(replace(x, func="COUNT")))])
+                else:
+                    parts[key] = (x.table, n, [("SUM" if x.func == "COUNT" else x.func, add(x))])
+                return Fn("PTD_RUN", (Lit(key),))
+            return transform(n.expr, run)
+        for m in measures:
+            ir = transform(m.ir, mark)
+            for a in aggs_in(ir):
+                if repr(a) not in plain:
+                    plain[repr(a)] = (a.table, add(a))
+            marked.append(ir)
+        ctes, cte_of = [], {}
+        for t, cols in by_table.items():
+            name = f"ptd_{snake(t)}"
+            while name in cte_of.values() or name == q:
+                name += "_2"
+            cte_of[t] = name
+            al(t)
+            reach = self._reach(t)
+            flt = [f for f in filters if f not in dflt and {c.table for c in cols_in(f.ir)} <= reach]
+            for f in filters:
+                if f not in dflt and f not in flt:
+                    plan.notes.append(f"Filter {f.text} does not reach {t} (one-way relationship), so Power BI does "
+                                      f"not apply it to the {t} figures; neither does the SQL.")
+            needed = {d.table} | {c.table for _, a in cols for c in _row_columns(a)} | \
+                {c.table for f in flt for c in cols_in(f.ir)}
+            rnd = self._renderer(al)
+            sel = self._from(exp.select(*key_cols(), *[exp.alias_(rnd.agg(a), c) for c, a in cols]), t,
+                             needed & reach, al, plan)
+            where = self._and([rnd.r(f.ir) for f in flt])
+            if where is not None:
+                sel = sel.where(where)
+            ctes.append((name, sel.group_by(*[column(c, al(d.table)) for c, _ in keys])))
+        plan.agg_tables = list(by_table)
+        anchor = column(PTD_ANCHOR, q)
+
+        def run_hook(n: Fn, rnd) -> exp.Expression:
+            t, node, ps = parts[n.args[0].value]
+            start = ptd_start_expr(node.part, node.year_end, anchor, self.dialect)
+            w = [fill_sql("period_to_date_running", {"value": column(c, cte_of[t]), "start": start, "anchor": anchor},
+                          func=func) for func, c in ps]
+            return w[0] if len(w) == 1 else exp.Div(this=w[0], expression=exp.Nullif(this=w[1], expression=literal(0)))
+        rnd = Renderer(self.dialect, col_fn=lambda c: column(c.column, al(c.table)),
+                       agg_fn=lambda a: column(plain[repr(a)][1], cte_of[plain[repr(a)][0]]) if repr(a) in plain else None,
+                       fn_hooks={**self.hooks, "PTD_RUN": run_hook})
+        inner = exp.select(*[column(o, q) for _, o in keys], *[exp.alias_(rnd.r(ir), m.out) for m, ir in zip(measures, marked)],
+                           anchor.copy()).from_(exp.to_table(q))
+        for name, _ in ctes:
+            on = self._and([_same(column(o, q), column(o, name), self.dialect) for _, o in keys])
+            inner = inner.join(exp.to_table(name), on=on, join_type="left")
+        outs = [x for d_ in dims for x in ([d_.out, d_.sort_out] if d_.sort_by else [d_.out])] + [m.out for m in measures]
+        sel = exp.select(*[column(o, "q") for o in outs]).from_(inner.subquery("q"))
+        sel = sel.where(_or([not_null(column(m.out, "q")) for m in measures]))
+        order = self._order(sorts, lambda x, sort_key=False: column(x.sort_out if sort_key and x.sort_out else x.out, "q"),
+                            lambda m: column(m.out, "q")) or [self.ordered(column(PTD_ANCHOR, "q"))]
+        sel = sel.order_by(*order).with_(q, as_=dsel)
+        for name, cte in ctes:
+            sel = sel.with_(name, as_=cte)
+        plan.form = "period-to-date"
+        plan.notes.append(T("period_to_date", "sql_running_note", date=f"{d.table}[{d.column}]"))
+        plan.select = sel
+        plan.sql = sel.sql(dialect=self.dialect, pretty=True)
+        return plan
+
     # ---- totals at a coarser grain (ALL / REMOVEFILTERS / ALLSELECTED): group first, then a window ----------------
     def _removes(self, t: Total):
         """(table, column) -> does the total remove the filters / grouping on this column? (expanded tables)"""
@@ -383,7 +581,7 @@ class QueryBuilder:
         rnd = Renderer(self.dialect, col_fn=lambda c: column(c.column, al(c.table)),
                        agg_fn=lambda a: column(cols[repr(a)].out, "q") if repr(a) in cols
                        else Renderer.review_null("an aggregate missing from the grouped query"),
-                       scalar_fn=lambda s: self._scalar(s, al), total_fn=part)
+                       scalar_fn=lambda s: self._scalar(s, al), total_fn=part, fn_hooks=self.hooks)
         out_cols = []
         for d in dims:
             out_cols.append(column(d.out, "q"))
@@ -524,7 +722,7 @@ class QueryBuilder:
                                 + " are not related to the measure tables: add a dimension scaffold")
         rnd = Renderer(self.dialect, col_fn=lambda c: column(c.column, al(c.table)),
                        agg_fn=lambda a: column(agg_cols[repr(a)][1], agg_cols[repr(a)][0]) if repr(a) in agg_cols else None,
-                       scalar_fn=lambda s: self._scalar(s, al))
+                       scalar_fn=lambda s: self._scalar(s, al), fn_hooks=self.hooks)
         cols, src_of = [], {}
         sorts = [s for s in sorts if s.kind != "dim" or any(s.target in c[2]["keys"] for c in ctes)]
         for d in dims:

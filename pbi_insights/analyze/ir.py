@@ -7,7 +7,7 @@ grain each aggregate must be computed at (fact vs dimension), which is how fan-o
 """
 from __future__ import annotations
 
-from dataclasses import dataclass, fields
+from dataclasses import dataclass, field, fields
 
 
 @dataclass(frozen=True)
@@ -144,18 +144,34 @@ class Lookup:
     default: object = None
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, repr=False)
 class TimeShift:
     """Time intelligence: `expr` evaluated over a shifted ('ago') or period-to-date ('todate') date range.
     todate: n = months left out at the end (0, or 1: through the previous month-end). `whole`: a hand-written date
     filter (analyze/periods.py) that selects whole periods: ago - the whole period n back, exact where the insight's
-    date grain is `part`; todate - through the end of the anchor's month, exact at month grain or coarser."""
+    date grain is `part`; todate - through the end of the anchor's month, exact at month grain or coarser.
+    `year_end`: a fiscal year-end ("6/30", month/day) of TOTALYTD / DATESYTD; None for a calendar year.
+    `joins`: ((fact, ((child, child column, parent, parent column), ...)), ...) for each table the expression
+    aggregates, the active relationships from it to the date table (set by the translator for TOTALxTD / DATESxTD;
+    empty: no date relationship, the period to date stays a SQL gap)."""
     expr: object
     date: Col
     kind: str                    # ago | todate
     n: int = 1
     part: str = "Month"          # Day Week Month Quarter Year
     whole: bool = False
+    year_end: str | None = None
+    joins: tuple = field(default=(), compare=False)
+
+    def __repr__(self) -> str:   # the dataclass repr, year_end only when set and never the joins (repr is a cache key)
+        ye = f", year_end={self.year_end!r}" if self.year_end else ""
+        return (f"TimeShift(expr={self.expr!r}, date={self.date!r}, kind={self.kind!r}, n={self.n!r}, "
+                f"part={self.part!r}, whole={self.whole!r}{ye})")
+
+
+def ptd_ready(n) -> bool:
+    """A period-to-date TimeShift of TOTALxTD / DATESxTD whose aggregates reach the date table (translated)."""
+    return isinstance(n, TimeShift) and n.kind == "todate" and not n.n and not n.whole and bool(n.joins)
 
 
 @dataclass(frozen=True)
@@ -360,8 +376,10 @@ def sql_gaps(node) -> list[str]:
     out = []
     for n in walk(node):
         why = None
+        if ptd_ready(n):                 # period to date with a date relationship: the period_to_date SQL template
+            continue
         if isinstance(n, TimeShift):
-            what = (f"{n.part}-to-date" + (" through the previous month-end" if n.n else "") if n.kind == "todate"
+            what =(f"{n.part}-to-date" + (" through the previous month-end" if n.n else "") if n.kind == "todate"
                     else f"{n.n} {n.part.lower()}{'s' if abs(n.n) != 1 else ''} back")
             why = f"time intelligence ({what}): needs a date-offset join to the date table"
         elif isinstance(n, Rank):
