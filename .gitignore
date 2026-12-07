@@ -42,3 +42,4 @@ tests/private/
 
 # corpus golden outputs (planner output of the client samples: client material)
 tests/corpus/_golden/
+tools/daxsql_oracle/node_modules/

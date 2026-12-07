@@ -114,8 +114,14 @@ def dax_query(vp: dict, model_measures: set, slicer: dict | None = None) -> str:
                 f"{'DESC' if topn.get('desc', True) else 'ASC'})\n")
         flt = flt + [f'TREATAS(SELECTCOLUMNS(__topn, "__k", {col}), {col})']
     args = [dax_col(d.table, d.column) for d in vp["dims"]] + flt
+    taken = {d.column.lower() for d in vp["dims"]}   # SUMMARIZECOLUMNS: a name label may not repeat a column's name
     for s in vp["measures"]:
-        args.append('"' + s.name.replace('"', '""') + '", ' + dax_measure(s, model_measures))
+        label, n = s.name, 1
+        while label.lower() in taken:                # results are read by position: only the label changes
+            n += 1
+            label = f"{s.name} ({n})"
+        taken.add(label.lower())
+        args.append('"' + label.replace('"', '""') + '", ' + dax_measure(s, model_measures))
     return head + "EVALUATE\nSUMMARIZECOLUMNS(\n    " + ",\n    ".join(args) + "\n)"
 
 

@@ -7,7 +7,7 @@ import zipfile
 
 import pytest
 
-from pbi_insights.analyze.ir import Bin, Col, InList, Lit, Un
+from pbi_insights.analyze.ir import Agg, Bin, Col, InList, Lit, Un
 from pbi_insights.analyze.querygen import FilterSpec
 from pbi_insights.incorta.plan import IncortaPlanner, classify_tabs
 from pbi_insights.pipeline import Options, analyze
@@ -242,6 +242,17 @@ def test_dax_query_and_filters():
     assert "TREATAS({\"P1\"}, 'Promo'[Code])" in q and '"Total", [Total]' in q
     f = FilterSpec("Store", "Region", Un("NOT", Bin("=", Col("Store", "Region"), Lit("East"))), "Page: x")
     assert dax_filter(f) == "FILTER(ALL('Store'[Region]), NOT(('Store'[Region] = \"East\")))"
+
+
+def test_dax_query_labels_do_not_repeat_a_column_name():
+    from pbi_insights.analyze.querygen import Dim, MeasureSpec
+    vp = {"dims": [Dim("Store", "Name", "Name")], "filters": [],
+          "measures": [MeasureSpec("Name", "name", Agg("MIN", Col("Store", "First Name"), "Store")),
+                       MeasureSpec("Total", "total", None)]}
+    q = dax_query(vp, {"Total"})
+    assert q.count('"Name"') == 0 and q.count("'Store'[Name]") == 1      # the column appears once, unlabelled
+    assert '"Name (2)", MIN(\'Store\'[First Name])' in q                 # the measure label is made unique
+    assert '"Total", [Total]' in q                                       # a name that does not clash is kept
 
 
 def test_formula_compiler():

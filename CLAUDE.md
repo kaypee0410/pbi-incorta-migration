@@ -57,6 +57,11 @@ This file is a starter: grow it as the project grows (decisions, conventions, go
    insight's "Reconciled" cell is its worst variant; "Reconciliation" sheet; Overview counts. Rows stay in the CSV
    files and the workbook: summary, warnings and logs carry counts only (the AI layer reads the summary).
    Details: docs/RECONCILE.md.
+   Offline oracle (`tools/daxsql_oracle`): a stdio MCP server that answers connection_operations (ListLocalInstances /
+   Connect: one instance per .pbix in `--folder`, titled with the file name) and dax_query_operations Execute by
+   compiling the DAX with dax-sql to DuckDB SQL over the .pbix rows (exported once to `--cache` as model.bim + parquet;
+   bare [Column] refs in measures are qualified to 'Table'[Column]). A fast pre-check on any machine; Power BI Desktop
+   stays the sign-off. A dax-sql error becomes "Not run" with that reason.
 11. Decisions: `incorta/neverblank.py` (end of `build()`) finds measures that keep a value for a dimension member
    without fact rows (rank, ALL() benchmark, HASONEVALUE, blank-as-0 arithmetic; a Total counts only when it clears
    that dimension's filter, by `RelGraph.removal`) and writes one Decision Log entry per (fact, dimension) with

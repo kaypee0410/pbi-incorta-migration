@@ -17,7 +17,7 @@ import pytest
 from openpyxl import load_workbook
 
 from conftest import layout, tmsl
-from pbi_insights.extract.layout import _num, normalize_report
+from pbi_insights.extract.layout import _num, _textbox_text, normalize_report
 from pbi_insights.extract.model import normalize_model
 from pbi_insights.incorta.m2sql import PowerQueryGraph
 from pbi_insights.incorta.plan import ident, is_placeholder
@@ -67,6 +67,12 @@ def test_normalize_report_and_positions():
     v = rep["visuals"][0]
     assert (v["page"], v["seq"], v["page_ordinal"], v["fields"][0]["table"]) == ("Page 1", 1, 0, "5")
     assert [_num(x) for x in ("12.6", None, "x", float("nan"))] == [13, 0, 0, 0]
+
+
+def test_textbox_with_a_dynamic_text_run():
+    objects = {"general": [{"properties": {"paragraphs": [{"textRuns": [
+        {"value": "Sales for "}, {"value": {"expr": {"Measure": {"Property": "Region"}}}}]}]}}]}
+    assert _textbox_text(objects) == "Sales for {dynamic value}"
 
 
 @pytest.mark.parametrize("value, cell", [
