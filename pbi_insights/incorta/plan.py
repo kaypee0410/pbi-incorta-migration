@@ -19,11 +19,11 @@ import re
 from collections import Counter
 
 from ..analyze.dax_parser import walk as dax_walk
-from ..analyze.dax_translate import SQL_GAP_PREFIXES, ModelIndex, Translator
+from ..analyze.dax_translate import SQL_GAP_PREFIXES, ModelIndex, Translator, fiscal_start
 from ..analyze.formulas import ToolFormula, _Unsupported
 from ..analyze.graph import RelGraph
 from ..analyze.ir import (Agg, Bin, CalendarCount, Case, Col, CorrAgg, Fn, Lit, Lookup, Rank, Review, SafeDiv, Scalar, Star, TimeShift,
-                          Total, aggs_in, children, conjuncts, context_values, top_aggs, transform, walk)
+                          Total, aggs_in, children, conjuncts, context_values, ptd_ready, top_aggs, transform, walk)
 from ..extract.mquery import split_top_level
 from ..library import T, lib
 from . import sparksql
@@ -326,11 +326,11 @@ class PriorPeriodFormula(ToolFormula):
 def period_spec(n) -> tuple | None:
     """A period-to-date TimeShift (toDate, or the ago() of one: the previous year's) -> (part, lag, move, expr), else
     None."""
-    if n.kind == "todate" and not isinstance(n.expr, TimeShift) and n.part in PM_MONTHS:
-        return n.part, n.n, 0, n.expr
+    if n.kind == "todate" and not isinstance(n.expr, TimeShift) and n.part in PM_MONTHS and not n.year_end:
+        return n.part, n.n, 0, n.expr          # a fiscal year (year_end) is not a calendar period copy
     inner = n.expr if n.kind == "ago" and isinstance(n.expr, TimeShift) else None
     if inner is not None and inner.kind == "todate" and n.part in PM_MONTHS and inner.part in PM_MONTHS \
-            and not isinstance(inner.expr, TimeShift):
+            and not isinstance(inner.expr, TimeShift) and not inner.year_end:
         return n.expr.part, n.expr.n, n.n * PM_MONTHS[n.part], n.expr.expr
     return None
 
@@ -1767,7 +1767,7 @@ class IncortaPlanner:
             row = {"measure": m["name"], "pbi_table": m["table"], "view": view, "incorta_name": mname,
                    "dax": m.get("dax") or "", "pattern": m.get("pattern"), "used_by": direct, "used_via": via,
                    "format": m.get("format_string") or "", "notes": [], "status": PROPOSED, "formula": "",
-                   "formula_expanded": "", "features": [], "decision": ""}
+                   "formula_expanded": "", "features": [], "decision": "", "joins_used": m.get("joins_used") or "-"}
             h = self.home_engine.measure_home(m["name"])
             row.update(home=h.home, incorta_function=h.incorta_function, rule=h.rule, checks=list(h.checks),
                        needs_check=h.needs_check, placement="",
@@ -1820,6 +1820,7 @@ class IncortaPlanner:
                 rows.append(row)
                 continue
             row["formula_expanded"], row["features"] = text, sorted(used)
+            self._fiscal_checks(m["name"], ir, row)
             per_insight = bool({"groupBy", "rank", "inscope", "pv"} & used)   # a variable is read per insight
             conv = sorted(u.split(":", 1)[1] for u in used if u.startswith("pv_convert:"))
             pattern = "" if "pv" in used else m.get("pattern") or ""      # a variable: per insight, never an MV
@@ -1890,6 +1891,18 @@ class IncortaPlanner:
         for r in rows:
             r["formula"] = self.compose(r["formula_expanded"], r)
         return rows
+
+    def _fiscal_checks(self, name: str, ir, row: dict) -> None:
+        """A period to date over a fiscal year (toDate(..., "FISCAL YEAR")): one Manual Check per year-end that
+        Incorta's Fiscal Year start (CMC) is the day after the DAX year-end (library period_to_date fiscal)."""
+        for ye in dict.fromkeys(n.year_end for n in walk(ir) if ptd_ready(n) and n.year_end):
+            start = fiscal_start(ye)
+            issue = T("period_to_date", "fiscal", measures=f"[{name}]", year_end=ye, start=start)
+            self.check(f"[{name}]", issue, T("period_to_date", "fiscal_impact"),
+                       T("period_to_date", "fiscal_action", start=start), rule="period_to_date",
+                       cause=T("period_to_date", "fiscal_cause"), measures=[name])
+            row["checks"] = list(dict.fromkeys(row["checks"] + [issue]))
+            row["needs_check"] = True
 
     def _insight_mvs(self):
         """Insights that show a mixed-grain measure get an MV at their grain (one per grain). The MV stores additive

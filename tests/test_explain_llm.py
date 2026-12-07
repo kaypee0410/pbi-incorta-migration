@@ -15,11 +15,11 @@ from pbi_insights.pipeline import Options, run
 
 OLD_MEASURE_HEADERS = ["Measure", "Table", "Scope", "Used by insights", "DAX", "Plain-English logic",
                        "Generic SQL (on target views)", "Pattern", "Complexity", "Translation status",
-                       "Depends on measures", "Base columns", "Format string", "Incorta (draft)", "Notes"]
+                       "Depends on measures", "Base columns", "Format string", "Incorta formula", "Joins used", "Notes"]
 NEW_MEASURE_HEADERS = ["Measure", "Table", "Scope", "Used by insights", "DAX", "Business meaning",
                        "How it's calculated", "Assumptions", "Confidence", "Logic steps",
                        "Generic SQL (on target views)", "Pattern", "Complexity", "Translation status",
-                       "Depends on measures", "Base columns", "Format string", "Incorta (draft)", "Notes"]
+                       "Depends on measures", "Base columns", "Format string", "Incorta formula", "Joins used", "Notes"]
 SHEETS = ["Plan", "Tabs", "Insights", "Insight Lineage", "Sources", "Columns", "Relationships", "Measures",
           "Build Plan", "Target Views", "Insight SQL"]
 

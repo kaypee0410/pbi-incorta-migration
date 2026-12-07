@@ -69,20 +69,38 @@ def _color(c) -> str:
     return "" if c is None else str(c.rgb if isinstance(c.rgb, str) else (c.theme, c.tint, c.indexed))
 
 
+LATER_COLUMNS = ("Joins used",)                  # columns added after BASE (one measure's joins): not compared
+LATER_HEADERS = {"Incorta formula": "Incorta (draft)"}    # the Measures sheet's header renamed after BASE
+
+
 def snap(ws, skip=()) -> dict:
-    """Everything a sheet shows: each cell's value and look, the column widths, row heights, panes, merges, links."""
+    """Everything a sheet shows: each cell's value and look, the column widths, row heights, panes, merges, links.
+    A column added after BASE (LATER_COLUMNS) is left out and the columns after it move back one."""
+    from openpyxl.utils import get_column_letter
+    later = sorted(c.column for c in ws[1] if c.value in LATER_COLUMNS) if ws.max_row else []
+
+    def col(i: int) -> int | None:
+        return None if i in later else i - sum(1 for j in later if j < i)
     cells = {}
     for row in ws.iter_rows():
         for c in row:
-            if c.coordinate in skip or (c.value is None and not c.has_style):
+            if c.coordinate in skip or (c.value is None and not c.has_style) or col(c.column) is None:
                 continue
-            cells[c.coordinate] = (c.value, c.number_format, c.font.b, c.font.i, c.font.sz, _color(c.font.color),
-                                   c.fill.fill_type, _color(c.fill.fgColor), c.alignment.wrap_text,
-                                   c.alignment.vertical, c.alignment.horizontal,
-                                   c.hyperlink.target if c.hyperlink else None)
-    return {"cells": cells, "widths": {k: v.width for k, v in ws.column_dimensions.items()},
+            value = LATER_HEADERS.get(c.value, c.value) if c.row == 1 and ws.title == "Measures" else c.value
+            cells[f"{get_column_letter(col(c.column))}{c.row}"] = (
+                value, c.number_format, c.font.b, c.font.i, c.font.sz, _color(c.font.color),
+                c.fill.fill_type, _color(c.fill.fgColor), c.alignment.wrap_text,
+                c.alignment.vertical, c.alignment.horizontal, c.hyperlink.target if c.hyperlink else None)
+    from openpyxl.utils import column_index_from_string, range_boundaries
+    widths = {get_column_letter(col(column_index_from_string(k))): v.width
+              for k, v in ws.column_dimensions.items() if col(column_index_from_string(k)) is not None}
+    flt = ws.auto_filter.ref
+    if flt and later:
+        c1, r1, c2, r2 = range_boundaries(flt)
+        flt = f"{get_column_letter(c1)}{r1}:{get_column_letter(c2 - len(later))}{r2}"
+    return {"cells": cells, "widths": widths,
             "heights": {k: v.height for k, v in ws.row_dimensions.items() if v.height},
-            "freeze": ws.freeze_panes, "filter": ws.auto_filter.ref, "merged": sorted(map(str, ws.merged_cells.ranges)),
+            "freeze": ws.freeze_panes, "filter": flt, "merged": sorted(map(str, ws.merged_cells.ranges)),
             "grid": ws.sheet_view.showGridLines}
 
 
@@ -91,7 +109,9 @@ def _row_of(ws, label) -> int:
 
 
 def _plan_core(plan: dict) -> dict:
-    return {k: v for k, v in plan.items() if k not in ("generated_at",)}
+    out = {k: v for k, v in plan.items() if k not in ("generated_at",)}
+    out["measures"] = [{k: v for k, v in m.items() if k != "joins_used"} for m in plan.get("measures") or []]
+    return out
 
 
 def check_split(before: dict, after: dict) -> list[str]:

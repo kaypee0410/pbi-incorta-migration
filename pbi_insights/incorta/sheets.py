@@ -157,17 +157,17 @@ def _insights(wb, plan: dict, files: dict) -> None:
 def _measures(wb, plan: dict, files: dict) -> None:
     _sheet(wb, "Incorta Measures",
            ["Measure", "Power BI table", "Business view", "Incorta name", "Home", "Incorta function", "Rule",
-            "Placement", "Incorta formula", "Expanded formula", "Power BI DAX", "Pattern", "Used by", "Used via",
-            "Format", "Status", "Decision", "Checks", "Schema prereqs", "Notes"],
+            "Placement", "Incorta formula", "Joins used", "Expanded formula", "Power BI DAX", "Pattern", "Used by",
+            "Used via", "Format", "Status", "Decision", "Checks", "Schema prereqs", "Notes"],
            [[m["measure"], m["pbi_table"], m["view"], m["incorta_name"], m.get("home"), m.get("incorta_function", ""),
-             m.get("rule", ""), m.get("placement", ""), m["formula"],
+             m.get("rule", ""), m.get("placement", ""), m["formula"], m.get("joins_used") or "-",
              m["formula_expanded"] if m["formula_expanded"] != m["formula"] else "", m["dax"], m["pattern"],
              ", ".join(m["used_by"]), ", ".join(m["used_via"]), m["format"], m["status"], m.get("decision", ""),
              _notes(m.get("checks")), _notes([f"{p['type']}: {p.get('column') or ', '.join(p['tables'])}"
                                               for p in m.get("prereqs") or []]), _notes(m["notes"])]
             for m in plan["measures"]],
-           [170, 130, 120, 160, 110, 200, 120, 220, 420, 360, 380, 170, 160, 160, 110, 90, 70, 360, 240, 360],
-           wrap=(6, 8, 13, 14, 18, 19, 20), code=(9, 10, 11))
+           [170, 130, 120, 160, 110, 200, 120, 220, 420, 320, 360, 380, 170, 160, 160, 110, 90, 70, 360, 240, 360],
+           wrap=(6, 8, 10, 14, 15, 19, 20, 21), code=(9, 11, 12))
 
 
 def _manual_checks(wb, plan: dict, files: dict) -> None:

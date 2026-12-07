@@ -14,12 +14,20 @@ from ..library import lib
 from .ir import (Agg, BlankArith, Bin, CalendarCount, Case, Col, CorrAgg, Fn, InList, IsNull, Lit, Lookup, Null, OuterCol, Rank,
                  Review, SafeDiv, Scalar, Star, TimeShift, Total, Un, context_values, walk)
 
+IR_AGG_DAX = {"SUM": "SUM", "AVG": "AVERAGE", "MIN": "MIN", "MAX": "MAX", "COUNT": "COUNT", "MEDIAN": "MEDIAN"}
 AGG_NAMES = {
     "tableau": {"SUM": "SUM", "AVG": "AVG", "MIN": "MIN", "MAX": "MAX", "COUNT": "COUNT", "MEDIAN": "MEDIAN"},
     "quicksight": {"SUM": "sum", "AVG": "avg", "MIN": "min", "MAX": "max", "COUNT": "count", "MEDIAN": "median"},
-    "incorta": {"SUM": "sum", "AVG": "average", "MIN": "min", "MAX": "max", "COUNT": "count", "MEDIAN": "median"},
+    "incorta": {f: lib().incorta_function(d) for f, d in IR_AGG_DAX.items()},     # library/functions.yaml
 }
 MAX_LEN = 700
+
+
+def incorta_date_part(n: TimeShift) -> str:
+    """toDate()'s datePart: the library's Incorta string for the period (period_to_date date_parts: MONTH, QUARTER,
+    YEAR), FISCAL YEAR when the DAX gives a fiscal year-end."""
+    parts = lib().date_parts()["incorta"]
+    return parts["Fiscal"] if n.year_end else parts.get(n.part, n.part)
 
 
 class _Unsupported(Exception):
@@ -339,7 +347,7 @@ class ToolFormula:
             mod = f'ago({d}, {n.n}, "{n.part}")'
         else:
             self.used.add("toDate")
-            mod = f'toDate({d}, "{n.part}")'
+            mod = f'toDate({d}, "{incorta_date_part(n)}")'
         self.mods.append(mod)
         try:
             out = self.r(n.expr)

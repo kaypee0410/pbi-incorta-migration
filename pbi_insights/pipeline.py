@@ -17,7 +17,9 @@ from .analyze.planner import Planner
 from .analyze.profile import data_checks
 from .analyze.sources import analyze_sources, build_view, column_source, source_dialect
 from .analyze.sqlrender import Renderer, column, lookup_subquery
-from .analyze.dax_translate import SQL_GAP_PREFIXES
+from .analyze.dax_translate import PTD_PATTERN, SQL_GAP_PREFIXES, fiscal_start
+from .analyze.ir import ptd_ready, walk
+from .library import T
 from .extract.layout import parse_report
 from .extract.model import extract_model
 from .extract.package import open_package
@@ -107,8 +109,11 @@ def _measure_extras(m: dict) -> None:
     tr = m["translation"]
     notes = list(tr.notes)
     note = next((v for k, v in PATTERN_NOTES.items() if m["pattern"].startswith(k)), None)
-    if note:
+    if note and m["pattern"] != PTD_PATTERN:          # a translated period to date needs no generic note
         notes.append(note)
+    if m["pattern"] == PTD_PATTERN:
+        for ye in dict.fromkeys(n.year_end for n in walk(tr.ir) if ptd_ready(n) and n.year_end):
+            notes.append(T("period_to_date", "fiscal_note", year_end=ye, start=fiscal_start(ye)))
     if tr.is_alias and m["depends_on"]:
         notes.append(f"Same value as [{m['depends_on'][0]}]: reuse that measure under a new name.")
     notes += [f"REVIEW: {r}" for r in tr.reviews]

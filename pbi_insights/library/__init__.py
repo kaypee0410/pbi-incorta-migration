@@ -196,6 +196,16 @@ class Library:
         return {f["implicit"]["name"]: (n, f["implicit"]["incorta_function"])
                 for n, f in self.functions.items() if f.get("implicit")}
 
+    def incorta_function(self, dax_fn: str) -> str | None:
+        """The Incorta function name of a DAX function (functions.yaml `incorta`: "average({x})" -> "average")."""
+        t = (self.functions.get(dax_fn) or {}).get("incorta") or ""
+        return t.split("(", 1)[0].strip() or None if "(" in t else None
+
+    def date_parts(self) -> dict:
+        """period_to_date's date_parts: DAX function -> datePart key (Month / Quarter / Year), datePart key (and
+        Fiscal) -> Incorta datePart string, the calendar year-ends, the plain-English verb per DAX aggregate."""
+        return self.pattern("period_to_date")["date_parts"]
+
     @property
     def prereqs(self) -> dict:
         """Relationship function -> (schema prerequisite type, text template)."""

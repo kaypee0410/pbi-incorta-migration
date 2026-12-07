@@ -114,6 +114,18 @@ This file is a starter: grow it as the project grows (decisions, conventions, go
 - A measure keeps its own home (`HomeEngine._decide`): an mv measure it uses is read from `<Y>_MV` (additive parts,
   `IncortaPlanner._mv_read_mv`), a todo one makes its status "Blocked by [Y]" (`is_open()` treats it as Needs design);
   only insight-level homes (lookup ... result_set) pass up. A many-to-many crossing is a prerequisite, never a home.
+- Period to date (TOTALYTD / TOTALQTD / TOTALMTD, CALCULATE with DATESYTD / DATESQTD / DATESMTD; library time_shift.yaml
+  `period_to_date`, `library/sql/period_*.sql`): TimeShift(todate) with `year_end` (a DAX year-end other than 12/31) and
+  `joins` (fact -> date table, `_ptd`); `ir.ptd_ready` = translated (pattern "Time intelligence (period to date)",
+  Medium, not an SQL gap). Engine keys stay "Year"/"Quarter"/"Month"; Incorta datePart only on output (`date_parts`:
+  MONTH / QUARTER / YEAR / FISCAL YEAR + a Manual Check that the CMC Fiscal Year start = the day after the year-end;
+  every toDate() incl. hand-written ones). Generic SQL: one subquery per aggregate, anchor = MAX(date) of the date
+  table in view; Insight SQL (`QueryBuilder._period_to_date`): grouped by the date table at the period's grain or
+  finer = running total per period driven by the date table (`_ptd_running`), else a window filter on each aggregate
+  (`_ptd_window`, `sqlrender.ptd_hooks`); SQLite test run: `PTD_START` in profile.py. Stays a review: a year-end that
+  is not a literal "m/d", a date argument that is not a column, no / inactive date relationship, date on the fact.
+- "Joins used" (Measures, Incorta Measures): `RelGraph.join_lines(tables)` over the tables the measure and its
+  dependent measures read (`Planner._tables_read`), model order; no active relationship = a line that says so.
 - Hand-written date filters (`analyze/periods.py`: period to date, a whole period back) are TimeShift, never a running
   total or ignore_filter; per insight toDate() / ago() at month grain or finer, else the period MV (`<fact>_PM_MV` with
   period copies, PERIOD_MV_MAX_ROWS, `check_pm`). Slicers on tables with no active relationship are prompts only.
@@ -157,8 +169,9 @@ This file is a starter: grow it as the project grows (decisions, conventions, go
 
 ## Roadmap / open items
 - Fine-grain the workbook layout with the team (it follows the Retail Analysis Sample Phase 1 plan).
-- Time intelligence (TOTALYTD, SAMEPERIODLASTYEAR, DATEADD) needs a date-table SQL pattern in the generic SQL;
-  Incorta uses ago()/toDate().
+- Time intelligence: period to date is translated (see Conventions); SAMEPERIODLASTYEAR / DATEADD / PARALLELPERIOD
+  still need a date-table SQL pattern in the generic SQL (Incorta uses ago()), as does a DATESxTD used as the table
+  of an iterator (AVERAGEX(DATESYTD(...), ...)).
 - Incorta plan round trip: read an edited Incorta Workbook back (approved rows) and regenerate the package.
 - TOPN-style measures (Top N share) have no automatic Incorta home: Decision Log + manual design.
 - Thin reports (live connection) have no model inside: export a .pbit or use the model's own .pbix.

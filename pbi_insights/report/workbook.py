@@ -574,21 +574,23 @@ def _measures_sheet(wb, x: _Ctx):
             texts = [logic]
         rows.append([m["name"], m["table"], m["scope"], used, m["dax"], *texts, sql, m["pattern"], m["complexity"],
                      tr.status, ", ".join(m["depends_on"]) or "-", ", ".join(m["base_columns"]) or "-",
-                     m.get("format_string") or "", m["formulas"]["incorta"],
+                     m.get("format_string") or "", m["formulas"]["incorta"], m.get("joins_used") or "-",
                      "\n".join(m.get("notes") or [])])
     if llm:
         _sheet(wb, "Measures", ["Measure", "Table", "Scope", "Used by insights", "DAX", "Business meaning",
                                 "How it's calculated", "Assumptions", "Confidence", "Logic steps",
                                 "Generic SQL (on target views)", "Pattern", "Complexity", "Translation status",
-                                "Depends on measures", "Base columns", "Format string", "Incorta (draft)", "Notes"],
-               rows, [200, 90, 120, 230, 340, 340, 300, 300, 90, 340, 400, 210, 90, 130, 240, 280, 160, 320, 360],
-               wrap={4, 6, 7, 8, 10, 12, 15, 16, 18, 19}, code={5, 11})
+                                "Depends on measures", "Base columns", "Format string", "Incorta formula", "Joins used",
+                                "Notes"],
+               rows, [200, 90, 120, 230, 340, 340, 300, 300, 90, 340, 400, 210, 90, 130, 240, 280, 160, 320, 320, 360],
+               wrap={4, 6, 7, 8, 10, 12, 15, 16, 18, 19, 20}, code={5, 11})
         return
     _sheet(wb, "Measures", ["Measure", "Table", "Scope", "Used by insights", "DAX", "Plain-English logic",
                             "Generic SQL (on target views)", "Pattern", "Complexity", "Translation status",
-                            "Depends on measures", "Base columns", "Format string", "Incorta (draft)", "Notes"],
-           rows, [200, 90, 120, 230, 340, 340, 400, 210, 90, 130, 240, 280, 160, 320, 360],
-           wrap={4, 6, 8, 11, 12, 14, 15}, code={5, 7})
+                            "Depends on measures", "Base columns", "Format string", "Incorta formula", "Joins used",
+                            "Notes"],
+           rows, [200, 90, 120, 230, 340, 340, 400, 210, 90, 130, 240, 280, 160, 320, 320, 360],
+           wrap={4, 6, 8, 11, 12, 14, 15, 16}, code={5, 7})
 
 
 def _glossary_sheet(wb, x: _Ctx):

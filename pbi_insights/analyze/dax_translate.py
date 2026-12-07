@@ -8,15 +8,17 @@ can flag it instead of guessing.
 """
 from __future__ import annotations
 
+import calendar
 import logging
 import re
 from dataclasses import dataclass, field, replace
 
+from ..library import T, lib
 from .dax_parser import DaxSyntaxError, functions_used, parse_dax
 from .ir import (Agg, BlankArith, Bin, CalendarCount, Case, Col, CorrAgg, Fn, InList, IsNull, Lit, Lookup, Null, OuterCol, Rank,
                  Hidden, Review, SafeDiv, Scalar, Star, TimeShift, Total, Un, aggs_in, and_, cols_in, conjuncts, has_agg, has_outer,
-                 is_boolean, is_constant, override, removal_text, reviews_in, row_cols, top_aggs, transform, walk,
-                 window_total_issue, windowable_total)
+                 is_boolean, is_constant, override, ptd_ready, removal_text, reviews_in, row_cols, top_aggs, transform,
+                 walk, window_total_issue, windowable_total)
 from .graph import RelGraph
 
 AGG = {"SUM": "SUM", "AVERAGE": "AVG", "MIN": "MIN", "MAX": "MAX", "COUNT": "COUNT", "COUNTA": "COUNT",
@@ -39,8 +41,8 @@ SIMPLE_SCALAR = {"ABS": "ABS", "SQRT": "SQRT", "EXP": "EXP", "LN": "LN", "LOG10"
 CMP_OPS = {"=", "==", "<>", "<", ">", "<=", ">="}
 FLIP = {"=": "=", "<>": "<>", "<": ">", ">": "<", "<=": ">=", ">=": "<="}
 TIME_PART = {"DAY": "Day", "MONTH": "Month", "QUARTER": "Quarter", "YEAR": "Year"}
-TO_DATE = {"DATESYTD": "Year", "DATESQTD": "Quarter", "DATESMTD": "Month",
-           "TOTALYTD": "Year", "TOTALQTD": "Quarter", "TOTALMTD": "Month"}
+TO_DATE = dict(lib().date_parts()["functions"])      # TOTALxTD / DATESxTD -> Year | Quarter | Month (period_to_date)
+PTD_PATTERN = "Time intelligence (period to date)"   # a translated TOTALxTD / DATESxTD (classify_measure)
 PREVIOUS = {"PREVIOUSDAY": "Day", "PREVIOUSMONTH": "Month", "PREVIOUSQUARTER": "Quarter", "PREVIOUSYEAR": "Year"}
 SQL_GAP_PREFIXES = ("time intelligence (", "RANKX:", "REMOVEFILTERS / ALL:", "ISINSCOPE:",
                     "calendar period count (")
@@ -58,6 +60,32 @@ DATE_TOKENS = [("yyyy", "%Y"), ("YYYY", "%Y"), ("yy", "%y"), ("YY", "%y"), ("mmm
 
 
 log = logging.getLogger(__name__)
+
+
+def year_end_arg(name: str, x) -> tuple[str | None, str | None]:
+    """The year-end argument of TOTALYTD / DATESYTD -> (year_end, review): year_end "m/d" of a fiscal year, None for a
+    calendar year (no argument, or a calendar year-end of the library: "12/31"); review: why it is not translated (not a
+    literal string, not a month/day). A first number over 12 reads as day/month."""
+    if x is None or x[0] == "empty":
+        return None, None
+    if x[0] != "str":
+        return None, f"{name} with a year-end that is not a literal string"
+    m = re.fullmatch(r"\s*(\d{1,2})\s*[/-]\s*(\d{1,2})\s*", str(x[1]))
+    if m:
+        a, b = int(m.group(1)), int(m.group(2))
+        month, day = (a, b) if a <= 12 else (b, a)
+        if 1 <= month <= 12 and 1 <= day <= calendar.monthrange(2023, month)[1]:
+            ye = f"{month}/{day}"
+            return (None if ye in lib().date_parts()["calendar_year_end"] else ye), None
+    return None, f'{name} with a year-end "{x[1]}" that is not a month/day'
+
+
+def fiscal_start(year_end: str) -> str:
+    """The first day of a fiscal year, "m/d", from its year-end "m/d" (the day after; 12/31 -> 1/1)."""
+    m, d = (int(x) for x in year_end.split("/"))
+    if d < calendar.monthrange(2023, m)[1]:
+        return f"{m}/{d + 1}"
+    return f"{m % 12 + 1}/1"
 
 
 # ----------------------------------------------------------------------------------------- model index
@@ -216,6 +244,11 @@ class Translator:
         res.measure_refs, res.column_refs = acc.measure_refs, acc.column_refs
         res.functions = sorted(functions_used(ast))
         res.explanation = explain(ast)
+        if not res.reviews and any(ptd_ready(x) for x in walk(res.ir)):
+            try:
+                res.explanation = self._ptd_explain(ast)
+            except Exception:  # noqa: BLE001 - the plain template stays
+                log.exception("period-to-date explanation failed")
         if ast[0] == "ref" and self.idx.measure(ast[1]):
             res.is_alias = True
             res.patterns.insert(0, "Alias")
@@ -717,8 +750,11 @@ class Translator:
         if not date:
             return self.review(f"{name} without a date column")
         extra = list(a[2:])
-        if extra and extra[-1][0] == "str":
-            return self.review(f"{name} with a fiscal year end: map it to the Incorta fiscal calendar")
+        year_end = None
+        if name == "TOTALYTD" and (len(extra) > 1 or (extra and extra[-1][0] == "str")):
+            year_end, bad = year_end_arg(name, extra.pop())
+            if bad:
+                return self.review(bad)
         new = keep = None
         pctx = replace(ctx, mode="row", any_table=True)
         for f in extra:
@@ -733,7 +769,96 @@ class Translator:
                 keep = and_(keep, payload[1] if kind == "tkeep" else payload)
         pred = and_(override(ctx.pred, new), keep)
         self.pattern("Time intelligence")
-        return TimeShift(self.tr(a[0], replace(ctx, pred=pred)), Col(*date), "todate", 0, TO_DATE[name])
+        return self._ptd(TimeShift(self.tr(a[0], replace(ctx, pred=pred)), Col(*date), "todate", 0, TO_DATE[name],
+                                   year_end=year_end))
+
+    def _ptd(self, node: TimeShift) -> TimeShift:
+        """A TOTALxTD / DATESxTD TimeShift with the active relationships from each table it aggregates to the date
+        table (TimeShift.joins, child -> parent, with the tables its filters read). Unchanged, a SQL gap, when one has
+        none: the date column on the fact itself, no relationship or only an inactive one."""
+        g, d = self.graph, node.date.table
+        aggs = aggs_in(node.expr)
+        if g is None or not aggs or any(isinstance(n, TimeShift) for n in walk(node.expr)):
+            return node
+        joins = []
+        for t in dict.fromkeys(x.table for x in aggs):
+            if t == d or d not in g.reachable(t):
+                return node
+            reach = g.expanded(t)
+            needed = {d} | {c.table for x in aggs if x.table == t for c in cols_in(x) if c.table in reach}
+            joins.append((t, tuple(g.join_edges(t, needed - {t}))))
+        return replace(node, joins=tuple(joins))
+
+    _PERIOD_KEY = {"Month": "period_month", "Quarter": "period_quarter", "Year": "period_year"}
+
+    def _ptd_explain(self, ast) -> str:
+        """Plain English of a measure with a translated period to date: where the DAX has TOTALxTD, or CALCULATE with
+        DATESxTD, "<Add up | Average | Count> <expr> from the start of the <period> to the latest <date> in view"
+        (period_to_date texts); the rest as written (explain). The measures it reads that hold a period to date are
+        expanded, and so are the measures inside the call, down to their aggregate and filters."""
+        seen: set = set()
+
+        def hook(n, depth):
+            if not isinstance(n, tuple) or not n:
+                return None
+            if n[0] == "ref":
+                m = self.idx.measure(n[1])
+                if not m or m in seen or m in self._stack or not any(ptd_ready(x) for x in walk(self.measure(m).ir)):
+                    return None
+                seen.add(m)
+                try:
+                    return explain(self._parse(self.idx.measures[m]["dax"]), depth, hook)
+                finally:
+                    seen.discard(m)
+            if n[0] != "func":
+                return None
+            name, a = n[1], n[2]
+            if name in ("TOTALYTD", "TOTALQTD", "TOTALMTD") and len(a) > 1:
+                extra, ye = list(a[2:]), None
+                if name == "TOTALYTD" and (len(extra) > 1 or (extra and extra[-1][0] == "str")):
+                    ye = year_end_arg(name, extra.pop())[0]
+                return self._ptd_sentence(name, a[0], a[1], extra, ye, depth, hook)
+            if name == "CALCULATE" and len(a) > 1:
+                tds = [x for x in a[1:] if x[0] == "func" and x[1] in ("DATESYTD", "DATESQTD", "DATESMTD") and x[2]]
+                if len(tds) == 1:
+                    td = tds[0]
+                    ye = year_end_arg(td[1], td[2][1])[0] if len(td[2]) > 1 else None
+                    return self._ptd_sentence(td[1], a[0], td[2][0], [x for x in a[1:] if x is not td], ye, depth,
+                                              hook)
+            return None
+
+        return explain(ast, 0, hook)
+
+    def _ptd_sentence(self, fn: str, expr, date_ast, filters: list, year_end, depth: int, hook) -> str:
+        verb, what, conds = self._ptd_inner(expr, hook)
+        conds = conds + [explain(f, depth + 1, hook) for f in filters if isinstance(f, tuple) and f and f[0] != "empty"]
+        period = (T("period_to_date", "period_fiscal", year_end=year_end) if year_end
+                  else T("period_to_date", self._PERIOD_KEY[TO_DATE[fn]]))
+        text = T("period_to_date", "explain", verb=verb, expr=what, period=period, date=explain(date_ast),
+                 where=T("period_to_date", "explain_where", conditions=" and ".join(conds)) if conds else "")
+        return f"({text})" if depth else text
+
+    def _ptd_inner(self, x, hook, depth: int = 0) -> tuple[str, str, list]:
+        """(verb, what, conditions) of the expression a period to date aggregates: a measure read is expanded down to
+        its aggregate and its CALCULATE filters; anything else is "Compute <the expression as written>"."""
+        verbs = lib().date_parts()["verbs"]
+        if isinstance(x, tuple) and x and depth < 8:
+            if x[0] == "ref" and self.idx.measure(x[1]):
+                try:
+                    return self._ptd_inner(self._parse(self.idx.measures[self.idx.measure(x[1])]["dax"]), hook,
+                                           depth + 1)
+                except DaxSyntaxError:
+                    pass
+            elif x[0] == "func" and x[2]:
+                name, a = x[1], x[2]
+                if name == "CALCULATE":
+                    verb, what, conds = self._ptd_inner(a[0], hook, depth + 1)
+                    return verb, what, conds + [explain(f, 1, hook) for f in a[1:] if f[0] != "empty"]
+                if name in ITER and len(a) == 2 and name in verbs:
+                    return verbs[name], f"{explain(a[1], 1, hook)} for each row of {explain(a[0], 1, hook)}", []
+                if name in verbs:
+                    return verbs[name], explain(a[0], 1, hook), []
+        return T("period_to_date", "explain_compute"), explain(x, 1, hook), []
 
     def time_spec(self, name: str, a, ctx: _Ctx):
         """(date column, kind, n, part) for the time-intelligence filters Incorta's ago() / toDate() cover."""
@@ -767,9 +892,15 @@ class Translator:
                       f"{PREVIOUS[name].lower()}.")
             return d, "ago", 1, PREVIOUS[name]
         if name in ("DATESYTD", "DATESQTD", "DATESMTD"):
+            year_end = None
             if len(a) > 1:
-                return None
-            return d, "todate", 0, TO_DATE[name]
+                if name != "DATESYTD" or len(a) > 2:
+                    return None
+                year_end, bad = year_end_arg(name, a[1])
+                if bad:
+                    self.review(bad)
+                    return None
+            return d, "todate", 0, TO_DATE[name], False, year_end
         return None
 
     def switch(self, a, ctx: _Ctx):
@@ -1035,6 +1166,8 @@ class Translator:
             if shift:
                 self.pattern("Time intelligence")
                 inner = TimeShift(inner, *shift)
+                if inner.kind == "todate":
+                    inner = self._ptd(inner)
             if pred is not ctx.pred:
                 self.pattern("Filtered aggregate (CALCULATE)")
             return inner
@@ -1250,10 +1383,15 @@ def _one_value_read(cond, then) -> bool:
             and len(then[2]) == 1 and then[2][0] == cond[2][0] and then[2][0][0] == "col")
 
 
-def explain(n, depth: int = 0) -> str:
-    """Plain-English template of a DAX expression (measure names kept, not expanded)."""
+def explain(n, depth: int = 0, hook=None) -> str:
+    """Plain-English template of a DAX expression (measure names kept, not expanded). `hook(node, depth)` may give the
+    text of a node itself (None: the default), as the period-to-date sentence does (Translator._ptd_explain)."""
     if depth > 6:
         return "..."
+    if hook is not None:
+        own = hook(n, depth)
+        if own is not None:
+            return own
     k = n[0]
     if k == "num":
         return str(n[1])
@@ -1270,21 +1408,21 @@ def explain(n, depth: int = 0) -> str:
     if k in ("table", "name"):
         return str(n[1])
     if k == "neg":
-        return f"-{explain(n[1], depth + 1)}"
+        return f"-{explain(n[1], depth + 1, hook)}"
     if k == "not":
-        return f"not ({explain(n[1], depth + 1)})"
+        return f"not ({explain(n[1], depth + 1, hook)})"
     if k == "var":
-        return explain(n[2], depth + 1) + " (using variables " + ", ".join(v for v, _ in n[1]) + ")"
+        return explain(n[2], depth + 1, hook) + " (using variables " + ", ".join(v for v, _ in n[1]) + ")"
     if k == "in":
-        return f"{explain(n[1], depth + 1)} in {explain(n[2], depth + 1)}"
+        return f"{explain(n[1], depth + 1, hook)} in {explain(n[2], depth + 1, hook)}"
     if k == "tablector":
-        return "{" + ", ".join(explain(x, depth + 1) for x in n[1]) + "}"
+        return "{" + ", ".join(explain(x, depth + 1, hook) for x in n[1]) + "}"
     if k == "bin":
         words = {"+": "+", "-": "-", "*": "x", "/": "÷", "&": "&", "&&": "and", "||": "or"}
-        return f"{explain(n[2], depth + 1)} {words.get(n[1], n[1])} {explain(n[3], depth + 1)}"
+        return f"{explain(n[2], depth + 1, hook)} {words.get(n[1], n[1])} {explain(n[3], depth + 1, hook)}"
     if k == "func":
         name, a = n[1], n[2]
-        ex = [explain(x, depth + 1) for x in a]
+        ex = [explain(x, depth + 1, hook) for x in a]
         if name in _WORD and a:
             return f"{_WORD[name]} {ex[0]}"
         if name == "COUNTROWS" and a:
@@ -1294,7 +1432,7 @@ def explain(n, depth: int = 0) -> str:
         if name == "FILTER" and len(a) == 2:
             inner = a[0]
             if inner[0] == "func" and inner[1] in ("ALL", "REMOVEFILTERS"):
-                return f"all {explain(inner[2][0], depth + 1) if inner[2] else ''} rows with {ex[1]} (ignoring report filters)"
+                return f"all {explain(inner[2][0], depth + 1, hook) if inner[2] else ''} rows with {ex[1]} (ignoring report filters)"
             return f"{ex[0]} rows with {ex[1]}"
         if name == "DIVIDE" and len(a) >= 2:
             return f"{ex[0]} ÷ {ex[1]}" + (" (blank when divided by zero)" if len(a) == 2 else f" ({ex[2]} when divided by zero)")
@@ -1337,6 +1475,8 @@ def classify_measure(tr: Translation, ast_is_alias: bool, graph=None) -> tuple[s
         return "Mixed grain (fact + dimension)", "High"
     if graph and tables and all(graph.is_dimension(t) for t in tables):
         return "Dimension-grain aggregate", "Medium"
+    if any(ptd_ready(x) for x in _walk_top(ir)):
+        return PTD_PATTERN, "Medium"
     if "Iterator (row by row)" in tr.patterns:
         return "Iterator (row by row)", "Medium"
     if isinstance(ir, Agg):
