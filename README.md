@@ -1,11 +1,16 @@
-# Power BI Extraction Insights
+# Power BI to Incorta Migration Tool — PBIX → DAX → Spark SQL
 
-A local web page (and CLI) that takes a Power BI file and produces the migration workbook: every report tab
-and insight, the semantic model, Power Query sources, relationships, and each DAX measure decoded into
-Spark SQL, with a build plan per insight and an optional build package for Incorta.
+**Power BI Extraction Insights** reads a Power BI `.pbix` / `.pbit` file and produces everything needed to rebuild the report in **Incorta**:
 
-It runs on your own computer. Files never leave it. Every generated query is Spark SQL, the language Incorta
-MVs run.
+- **DAX to Spark SQL and Incorta formulas**: CALCULATE filters, time intelligence (`ago()`, `toDate()`), RANKX, DIVIDE, measures on measures
+- **Power Query (M) to Spark SQL MVs**: follows merged and appended query chains back to the base source
+- **Relationships to joins**, calculated columns to formula columns, visuals to insights, slicers to dashboard filters
+- **Excel migration workbook**: every report tab, visual, measure, source and relationship, with plain-English logic
+- **Incorta build package**: SQL files, MVs, design document, lineage diagrams, decision log
+
+Runs entirely on your machine (Python, web page + CLI). Report files never leave it.
+
+> In practice, analysing a report for migration went from 3–5 days to 1–2 hours.
 
 ## Quick start (Windows, PowerShell, Python 3.11+)
 
