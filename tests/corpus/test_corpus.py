@@ -21,7 +21,7 @@ FILES = [f for f in corpus.sample_files() if corpus.golden_path(f.name).is_file(
 
 
 @pytest.mark.skipif(not FILES, reason="no samples/*.pbix with a golden file in tests/corpus/_golden/")
-@pytest.mark.parametrize("sample", FILES, ids=[f.name for f in FILES])
+@pytest.mark.parametrize("sample", FILES, ids=[f"file{i}" for i in range(1, len(FILES) + 1)])
 def test_planner_output_matches_golden(sample):
     result = corpus._run_all([sample], workers=1, check_data=True)[0]
     differences = corpus.compare(result)
