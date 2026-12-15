@@ -170,18 +170,20 @@ In Claude Code only exit 2 blocks a tool call. Any other non-zero exit, or a cra
 
 ## Task A3: Developer workbook drops the duplicate Incorta columns
 
-**Files:** Modify `pbi_insights/report/workbook.py` only. Tests: `tests/test_incorta_workbook_layout.py`, `tests/test_plan_sheet_incorta.py`.
+**Files:** Modify `pbi_insights/report/workbook.py` only. Tests: `tests/test_incorta_workbook_layout.py`, `tests/test_plan_sheet_incorta.py`; create `tests/test_workbook_neutral.py`.
 
 **What to change:**
-- Remove the duplicate columns "Incorta class" and "Why MV" (Tabs sheet) and "Incorta formula" (both Measures sheet variants) from `report/workbook.py`. They already exist in the Incorta Workbook ("Incorta Tabs", "Incorta Measures"), so nothing is added there and no `report/xlsx.py` is created.
+- Remove the duplicate columns "Incorta class" and "Why MV" (Tabs sheet), "Incorta formula" (both Measures sheet variants) and "Incorta" (Insights sheet) from `report/workbook.py`. They already exist in the Incorta Workbook ("Incorta Tabs", "Incorta Measures", "Incorta Insights"), so nothing is added there and no `report/xlsx.py` is created.
 - Replace the Plan sheet's `incorta_package_line` text with a neutral pointer: "Each selected target's build is in its own package, next to this workbook (one folder and one zip per target)."
+- Rewrite the approach text "(an MV in Incorta)" (`workbook.py` ~line 42) to "(a pre-built table in the target)".
 
 - [ ] 1. Change the tests:
-  - `test_incorta_workbook_layout.py`: the developer workbook may differ from v0.2.0 by exactly these three removed columns and nothing else; the Incorta Workbook stays identical to v0.2.0.
+  - `test_incorta_workbook_layout.py`: the developer workbook may differ from v0.2.0 by exactly these four removed columns and nothing else; the Incorta Workbook stays identical to v0.2.0.
   - `test_plan_sheet_incorta.py`: the Plan sheet shows the neutral pointer.
-- [ ] 2. Run them. Expected: FAIL.
-- [ ] 3. Remove the columns and replace the Plan sheet text.
-- [ ] 4. Run `timeout 300 python -m pytest -q tests/test_pipeline.py tests/test_incorta_workbook_layout.py tests/test_plan_sheet_incorta.py`, then both checks. Expected: PASS; both layers "same" (the workbook isn't in either snapshot).
+  - New `tests/test_workbook_neutral.py`: `test_developer_workbook_has_no_target_words` builds the developer workbook from the synthetic `conftest` model and checks that no header or cell matches `(?i)incorta|quicksight|tableau|qlik`. Mark it `pytest.mark.xfail(strict=True, reason="tool hints and findings move in A4, pattern texts in A5")`.
+- [ ] 2. Run them. Expected: FAIL (the new test XFAILs).
+- [ ] 3. Remove the columns, replace the Plan sheet text and rewrite the approach text.
+- [ ] 4. Run `timeout 300 python -m pytest -q tests/test_pipeline.py tests/test_incorta_workbook_layout.py tests/test_plan_sheet_incorta.py tests/test_workbook_neutral.py`, then both checks. Expected: PASS (the new test still XFAILs); both layers "same" (the workbook isn't in either snapshot).
 - [ ] 5. Commit `A3: developer workbook drops the duplicate Incorta columns`.
 
 ---
@@ -198,6 +200,7 @@ In Claude Code only exit 2 blocks a tool call. Any other non-zero exit, or a cra
 - The QuickSight and Tableau files start with `# [DRAFT – NOT VERIFIED]` and stay unregistered; a test only checks they import.
 - **Order trap:** `formulas.py` reads Incorta library data today (`lib().incorta_function` at line 21, `date_parts()["incorta"]` at line 29). Move those reads into `targets/incorta/formula.py` here, or A5 breaks the core.
 - The Incorta findings advice moves behind an adapter hook, and the Incorta output keeps the same text.
+- If `test_developer_workbook_has_no_target_words` now passes, remove its xfail marker in this task.
 
 - [ ] 1. `test_visual_plans_have_no_tool_keys` (no plan from `Planner.plan_report()` has `incorta`, `quicksight` or `tableau` keys) and `test_core_formulas_read_no_target_library_data`.
 - [ ] 2. Run them. Expected: FAIL.
@@ -217,6 +220,8 @@ In Claude Code only exit 2 blocks a tool call. Any other non-zero exit, or a cra
 **Interface:** `library.load(target: str | None = None)` returns meaning only for `None`, and meaning plus implementations for `"incorta"`. Add `Library.implementation(pattern_id, target)`.
 
 **Order trap:** `analyze/tabs.py` and `analyze/incorta_homes.py` stay in `analyze/` until A6. Keep `lib().tab_classes`, `lib().home_order`, `lib().todo_home`, the `LAYERS` constant and the presentation-variable accessors working, served from the merged Incorta files. Keep `PBI_LIBRARY_DIR` working.
+
+If `test_developer_workbook_has_no_target_words` now passes, remove its xfail marker in this task. It must pass, without the marker, by the end of A5.
 
 - [ ] 1. `test_neutral_library_validates_without_target_keys`, plus `test_incorta_merge_equals_today`. The second compares `load("incorta")` with a JSON snapshot of today's loaded library, made on `main` and kept git-ignored.
 - [ ] 2. Run them. Expected: FAIL.
