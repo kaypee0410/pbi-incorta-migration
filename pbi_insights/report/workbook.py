@@ -39,7 +39,7 @@ APPROACH_KEY = [
     ("Dimension dataset", "Measures that aggregate a dimension table (for example store counts): build them on "
                           "that table alone, never on the fact join."),
     ("Custom SQL dataset (mixed grain)", "Measures that mix fact and dimension grains: use the two-step SQL in the "
-                                         "Insight SQL tab (an MV in Incorta)."),
+                                         "Insight SQL tab (a pre-built table in the target)."),
     ("Fixed KPI (ignores filters)", "Measures built with FILTER(ALL(...)): a fixed number that dashboard filters "
                                     "must not change."),
     ("Filter control", "Slicers: a dashboard filter or prompt over the distinct values of one field."),
@@ -367,9 +367,9 @@ def _plan_sheet(wb, x: _Ctx):
                 _set(ws, r, c, v, WRAP if c - c0 + 1 >= wrap_from else TOP)
 
     inc = d.get("incorta")
-    if inc:                              # the build is in the Incorta Workbook, inside the Incorta package
+    if inc:                              # the build is in the target's own package
         r += 2
-        _set(ws, r, c0, incorta_package_line(s), font=Font(bold=True))
+        _set(ws, r, c0, PACKAGE_LINE, font=Font(bold=True))
         if s.get("warnings"):
             block("Warnings", ["#", "Warning"], [(str(i), w) for i, w in enumerate(s["warnings"], start=1)])
         for col, w in zip("ABCDEFG", (24, 190, 120, 170, 300, 420, 360)):
@@ -392,18 +392,12 @@ def _plan_sheet(wb, x: _Ctx):
         ws.column_dimensions[col].width = round(w / 7, 1)
 
 
-def incorta_package_line(summary: dict) -> str:
-    """The Plan sheet's one line when the Incorta option is on: the build is in the Incorta package."""
-    zip_name = str((summary.get("incorta") or {}).get("package") or "")
-    slug = zip_name[:-len("_incorta_outputs.zip")] if zip_name.endswith("_incorta_outputs.zip") else "<report>"
-    return (f"The Incorta build is in the Incorta package ({slug}_incorta/ and {slug}_incorta_outputs.zip, next to "
-            f"this workbook): the Incorta Workbook ({slug}_incorta_workbook.xlsx, sheets in build order), the SQL "
-            f"files, the design document and tabs/.")
+PACKAGE_LINE = ("Each selected target's build is in its own package, next to this workbook (one folder and one zip "
+                "per target).")
 
 
 def _tabs_sheet(wb, x: _Ctx):
     rows = []
-    incorta = {t["tab"]: t for t in ((x.d.get("incorta") or {}).get("tabs") or [])}
     for p in x.report.get("pages", []):
         vis = [v for v in x.report.get("visuals", []) if v["page"] == p["name"]]
         data_v = [v for v in vis if not v.get("decorative")]
@@ -414,13 +408,10 @@ def _tabs_sheet(wb, x: _Ctx):
         slic = [next((f"{f['table']}[{f['field']}]" for f in v["fields"]), "?") for v in data_v if v.get("is_slicer")]
         rows.append([p["ordinal"] + 1, p["name"], p.get("prefix"), purpose, len(data_v), len(vis) - len(data_v),
                      ", ".join(slic) or "-", ", ".join(pane) or "-", "; ".join(applied) or "-",
-                     "Yes" if p.get("hidden") else "", f"{p.get('width')} × {p.get('height')}",
-                     (incorta.get(p["name"]) or {}).get("class", ""),
-                     "\n".join((incorta.get(p["name"]) or {}).get("why_mv", []))])
+                     "Yes" if p.get("hidden") else "", f"{p.get('width')} × {p.get('height')}"])
     _sheet(wb, "Tabs", ["Tab #", "Tab", "ID prefix", "Purpose", "Data insights", "Static items", "Slicers",
-                        "Filter pane fields (no default selection)", "Applied page filters", "Hidden", "Canvas (px)",
-                        "Incorta class", "Why MV"],
-           rows, [60, 170, 70, 420, 95, 90, 200, 330, 260, 60, 95, 95, 360], wrap={4, 7, 8, 9, 13})
+                        "Filter pane fields (no default selection)", "Applied page filters", "Hidden", "Canvas (px)"],
+           rows, [60, 170, 70, 420, 95, 90, 200, 330, 260, 60, 95], wrap={4, 7, 8, 9})
 
 
 def _insights_sheet(wb, x: _Ctx):
@@ -574,23 +565,21 @@ def _measures_sheet(wb, x: _Ctx):
             texts = [logic]
         rows.append([m["name"], m["table"], m["scope"], used, m["dax"], *texts, sql, m["pattern"], m["complexity"],
                      tr.status, ", ".join(m["depends_on"]) or "-", ", ".join(m["base_columns"]) or "-",
-                     m.get("format_string") or "", m["formulas"]["incorta"], m.get("joins_used") or "-",
+                     m.get("format_string") or "", m.get("joins_used") or "-",
                      "\n".join(m.get("notes") or [])])
     if llm:
         _sheet(wb, "Measures", ["Measure", "Table", "Scope", "Used by insights", "DAX", "Business meaning",
                                 "How it's calculated", "Assumptions", "Confidence", "Logic steps",
                                 "Generic SQL (on target views)", "Pattern", "Complexity", "Translation status",
-                                "Depends on measures", "Base columns", "Format string", "Incorta formula", "Joins used",
-                                "Notes"],
-               rows, [200, 90, 120, 230, 340, 340, 300, 300, 90, 340, 400, 210, 90, 130, 240, 280, 160, 320, 320, 360],
-               wrap={4, 6, 7, 8, 10, 12, 15, 16, 18, 19, 20}, code={5, 11})
+                                "Depends on measures", "Base columns", "Format string", "Joins used", "Notes"],
+               rows, [200, 90, 120, 230, 340, 340, 300, 300, 90, 340, 400, 210, 90, 130, 240, 280, 160, 320, 360],
+               wrap={4, 6, 7, 8, 10, 12, 15, 16, 18, 19}, code={5, 11})
         return
     _sheet(wb, "Measures", ["Measure", "Table", "Scope", "Used by insights", "DAX", "Plain-English logic",
                             "Generic SQL (on target views)", "Pattern", "Complexity", "Translation status",
-                            "Depends on measures", "Base columns", "Format string", "Incorta formula", "Joins used",
-                            "Notes"],
-           rows, [200, 90, 120, 230, 340, 340, 400, 210, 90, 130, 240, 280, 160, 320, 320, 360],
-           wrap={4, 6, 8, 11, 12, 14, 15, 16}, code={5, 7})
+                            "Depends on measures", "Base columns", "Format string", "Joins used", "Notes"],
+           rows, [200, 90, 120, 230, 340, 340, 400, 210, 90, 130, 240, 280, 160, 320, 360],
+           wrap={4, 6, 8, 11, 12, 14, 15}, code={5, 7})
 
 
 def _glossary_sheet(wb, x: _Ctx):
@@ -625,13 +614,12 @@ def _build_plan_sheet(wb, x: _Ctx):
             notes = [f"Text: {v.get('text')}" if v.get("text") else f"{v.get('visual_type', 'Object')}: "
                      f"{v.get('image') or v.get('title') or ''}"]
         rows.append([p["id"], p["page"], p["title"] or "-", p["approach"], p["grain"], p["dataset"],
-                     "\n".join(mlines) or "-", p["filters_text"], p["sort_text"], p["complexity"], p["incorta"],
+                     "\n".join(mlines) or "-", p["filters_text"], p["sort_text"], p["complexity"],
                      "\n".join(notes)])
     _sheet(wb, x.sheet_name("Build Plan"), ["Insight ID", "Tab", "Insight", "Approach", "Grain", "Dataset (tables)",
-                              "Measures (target logic)", "Filters to apply", "Sort", "Complexity", "Incorta",
-                              "Notes"],
-           rows, [80, 150, 280, 210, 190, 220, 420, 260, 220, 90, 330, 380],
-           wrap={3, 4, 5, 6, 8, 9, 11, 12}, code={7})
+                              "Measures (target logic)", "Filters to apply", "Sort", "Complexity", "Notes"],
+           rows, [80, 150, 280, 210, 190, 220, 420, 260, 220, 90, 380],
+           wrap={3, 4, 5, 6, 8, 9, 11}, code={7})
 
 
 def _views_sheet(wb, x: _Ctx):

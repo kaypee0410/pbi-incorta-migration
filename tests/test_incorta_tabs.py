@@ -130,9 +130,9 @@ def test_sheets_and_tabs_folder(result):
     mix = [r for r in insights if r[head.index("Tab")] == "Mix"]
     assert any("Check: " in (r[head.index("Notes")] or "") for r in mix)
     wb = load_workbook(res.workbook, read_only=True)
-    rows = list(wb["Tabs"].iter_rows(values_only=True))
-    cls = {r[1]: r[rows[0].index("Incorta class")] for r in rows[1:]}
-    assert cls["Totals"] == "tab-mv" and cls["By Category"] == "direct"
+    assert tabs["By Category"][1] == "direct"                    # the class is in the Incorta Workbook only
+    head = next(wb["Tabs"].iter_rows(values_only=True))
+    assert "Incorta class" not in head and "Why MV" not in head
     assert "Incorta Tabs" not in wb.sheetnames and "Schema Prereqs" not in wb.sheetnames   # Incorta Workbook
 
 

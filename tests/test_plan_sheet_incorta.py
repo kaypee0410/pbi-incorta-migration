@@ -1,5 +1,5 @@
-"""With the Incorta option on, the Plan sheet says in one line that the Incorta build is in the Incorta package (the
-Incorta Workbook has the build sheets) and does not contradict it; the generic Build Plan and Target Views sheets move
+"""With the Incorta option on, the Plan sheet says in one neutral line that each target's build is in its own package
+(the Incorta Workbook has the build sheets) and does not contradict it; the generic Build Plan and Target Views sheets move
 to the end as appendices."""
 from __future__ import annotations
 
@@ -37,8 +37,9 @@ def _text(ws) -> str:
 def test_plan_sheet_points_to_the_incorta_package(book):
     wb, plan, _ = book
     text = _text(wb["Plan"])
-    assert "The Incorta build is in the Incorta package (plan_demo_incorta/ and plan_demo_incorta_outputs.zip" in text
-    assert "plan_demo_incorta_workbook.xlsx" in text
+    assert ("Each selected target's build is in its own package, next to this workbook (one folder and one zip per "
+            "target).") in text
+    assert "incorta" not in text.split("Warnings")[0].lower()        # the pointer names no target
     assert "How each tab gets built in Incorta" not in text and "Migration steps (Incorta)" not in text
     low = text.lower()
     assert not [p for p in CONTRADICTIONS if p in low]
