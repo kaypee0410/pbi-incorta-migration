@@ -18,7 +18,7 @@ Target: `$ARGUMENTS`
    need a case in `Renderer.fn`.
 4. `pbi_insights/analyze/querygen.py` builds one query per visual: groups aggregates by table, joins along
    `RelGraph`, splits mixed grains into CTEs, applies visual/page/report/slicer filters.
-5. `pbi_insights/analyze/formulas.py` renders the same IR as the Incorta formula draft (the pipeline keeps only Incorta).
+5. `pbi_insights/analyze/formulas.py` renders the same IR as the Incorta formula draft (target-specific formulas move under pbi_insights/targets/ in Phase A).
 
 ## Rules that keep the SQL honest
 - Same answer as Power BI or a `Review(...)`: never a plausible-looking guess.

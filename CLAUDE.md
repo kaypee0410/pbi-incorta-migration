@@ -1,8 +1,8 @@
 # PBI Extraction Insights
 
 Local web app + CLI that decodes a Power BI file (.pbix / .pbit / .bim) and writes a migration workbook
-(Excel) and, optionally, a build package for rebuilding the report in Incorta. Incorta only: generated SQL is
-always Spark SQL (`pipeline.SQL_DIALECT`), there is no dialect option and no QuickSight/Tableau output.
+(Excel) and, optionally, a build package for rebuilding the report in Incorta. Targets: Incorta today; QuickSight and Tableau planned
+(stubs under pbi_insights/targets/). Rules for agents are in AGENTS.md: @AGENTS.md
 This file is a starter: grow it as the project grows (decisions, conventions, gotchas).
 
 ## Commands (Windows, from the project folder with .venv active)

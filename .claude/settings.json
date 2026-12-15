@@ -12,12 +12,35 @@
       "Bash(pip install -r *)",
       "Bash(git status)",
       "Bash(git diff *)",
-      "Bash(git log *)"
+      "Bash(git log *)",
+      "Bash(timeout 300 python -m pytest *)",
+      "Bash(timeout 300 python tools/corpus.py *)"
     ],
     "deny": [
       "Read(./.env)",
       "Read(./.env.local)",
-      "Read(./uploads/**)"
+      "Read(./uploads/**)",
+      "Read(./samples/**)",
+      "Read(./outputs/**)",
+      "Read(./decisions/**)",
+      "Read(./docs/private/**)",
+      "Read(./tests/private/**)",
+      "Read(./tests/corpus/_golden/**)"
+    ]
+  },
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "if": "Bash(git commit *)",
+            "command": "python \"${CLAUDE_PROJECT_DIR}/.claude/hooks/check_names_before_commit.py\"",
+            "onFailure": "block"
+          }
+        ]
+      }
     ]
   }
 }
