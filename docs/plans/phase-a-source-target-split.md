@@ -168,15 +168,21 @@ In Claude Code only exit 2 blocks a tool call. Any other non-zero exit, or a cra
 
 ---
 
-## Task A3: Developer workbook names no tool
+## Task A3: Developer workbook drops the duplicate Incorta columns
 
-**Files:** Modify `pbi_insights/report/workbook.py` (line 422 "Incorta class" and "Why MV"; line 583 "Incorta formula"; the Plan-sheet Incorta text at lines 370–400) and `pbi_insights/incorta/sheets.py`. Create `pbi_insights/report/xlsx.py` holding `_set`, `_sheet` and `_clean`, re-exported from `workbook.py`. Test: `tests/test_workbook_neutral.py`.
+**Files:** Modify `pbi_insights/report/workbook.py` only. Tests: `tests/test_incorta_workbook_layout.py`, `tests/test_plan_sheet_incorta.py`.
 
-- [ ] 1. `test_developer_workbook_has_no_target_words`: build the workbook from the `tests/conftest.py` synthetic model; no header or cell matches `(?i)incorta|quicksight|tableau|qlik`.
-- [ ] 2. Run it. Expected: FAIL on those columns.
-- [ ] 3. Move those columns and that text into the Incorta Workbook (`incorta/sheets.py`). It lives inside the Incorta package and is never shown on the front end.
-- [ ] 4. Run `timeout 300 python -m pytest -q tests/test_workbook_neutral.py tests/test_pipeline.py tests/test_incorta_workbook_layout.py tests/test_plan_sheet_incorta.py`, then `tools/compare_measures.py` before and after, then both checks. Expected: PASS; both layers "same" (the workbook isn't in either snapshot).
-- [ ] 5. Commit `A3: developer workbook target-neutral`.
+**What to change:**
+- Remove the duplicate columns "Incorta class" and "Why MV" (Tabs sheet) and "Incorta formula" (both Measures sheet variants) from `report/workbook.py`. They already exist in the Incorta Workbook ("Incorta Tabs", "Incorta Measures"), so nothing is added there and no `report/xlsx.py` is created.
+- Replace the Plan sheet's `incorta_package_line` text with a neutral pointer: "Each selected target's build is in its own package, next to this workbook (one folder and one zip per target)."
+
+- [ ] 1. Change the tests:
+  - `test_incorta_workbook_layout.py`: the developer workbook may differ from v0.2.0 by exactly these three removed columns and nothing else; the Incorta Workbook stays identical to v0.2.0.
+  - `test_plan_sheet_incorta.py`: the Plan sheet shows the neutral pointer.
+- [ ] 2. Run them. Expected: FAIL.
+- [ ] 3. Remove the columns and replace the Plan sheet text.
+- [ ] 4. Run `timeout 300 python -m pytest -q tests/test_pipeline.py tests/test_incorta_workbook_layout.py tests/test_plan_sheet_incorta.py`, then both checks. Expected: PASS; both layers "same" (the workbook isn't in either snapshot).
+- [ ] 5. Commit `A3: developer workbook drops the duplicate Incorta columns`.
 
 ---
 
@@ -630,3 +636,10 @@ Marks: [V] verified in the cited source, [I] inference, [U] standard practice no
   - LOD calculations ignore dimension filters but not context filters;
   - time intelligence depends on how the worksheet is laid out (table calculation addressing);
   - parameter swaps fail silently in multi-fact models.
+
+---
+
+## Changes from the spec
+
+- **A1:** each corpus command builds only the layer it asks for (`run_layers` can build both from one parse; `run_one` and `_run_all` take `layer=`), so `--layer analysis` does not pay for the Incorta build. The analysis layer also drops `summary.seconds` (the run's duration), besides `generated_at` and decision dates.
+- **A2:** the adapter interface adds `title`, `warnings(plan)` and `summary(plan, package)`, so the Incorta-only warning and summary code leaves the loop in `run()`. `Options.targets` is kept out of `data["options"]`, so the analysis snapshot and the inventory JSON stay the same.
