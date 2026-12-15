@@ -35,13 +35,25 @@ def test_hook_allows_non_commit():
     assert _run_hook(_bash("ls")).returncode == 0
 
 
-def test_hook_blocks_when_checker_fails(tmp_path):
-    stub = tmp_path / "tools" / "check_client_names.py"
+def _failing_checker(root: Path) -> Path:
+    stub = root / "tools" / "check_client_names.py"
     stub.parent.mkdir()
     stub.write_text("import sys\nprint('1 hit(s)')\nsys.exit(1)\n", encoding="utf-8")
-    r = _run_hook(_bash("git commit -m test"), project_dir=tmp_path)
+    return root
+
+
+def test_hook_blocks_when_checker_fails(tmp_path):
+    r = _run_hook(_bash("git commit -m test"), project_dir=_failing_checker(tmp_path))
     assert r.returncode == 2
     assert "1 hit(s)" in r.stderr
+
+
+def test_hook_blocks_chained_commit(tmp_path):
+    assert _run_hook(_bash("cd x && git commit -m y"), project_dir=_failing_checker(tmp_path)).returncode == 2
+
+
+def test_hook_allows_chained_non_commit():
+    assert _run_hook(_bash("cd x && ls")).returncode == 0
 
 
 def test_hook_blocks_on_crash():

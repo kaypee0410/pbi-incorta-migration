@@ -35,7 +35,6 @@
         "hooks": [
           {
             "type": "command",
-            "if": "Bash(git commit *)",
             "command": "python \"${CLAUDE_PROJECT_DIR}/.claude/hooks/check_names_before_commit.py\"",
             "onFailure": "block"
           }
