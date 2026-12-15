@@ -1,1 +1,1 @@
-"""Planned target: not registered; nothing imports this package."""
+"""Planned target: not registered; only tests import its draft modules."""

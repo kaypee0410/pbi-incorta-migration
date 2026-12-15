@@ -1,4 +1,5 @@
 import ast
+import re
 from pathlib import Path
 
 from pbi_insights.analyze.ir import Agg, Col
@@ -58,3 +59,9 @@ def test_core_formulas_read_no_target_library_data():
     calls = {n.func.attr for n in ast.walk(ast.parse(src)) if isinstance(n, ast.Call)
              and isinstance(n.func, ast.Attribute)}
     assert not calls & {"incorta_function", "date_parts", "convert"}
+
+
+def test_core_formulas_have_no_tool_branches():
+    """The shared walker names no tool: every tool's syntax is a hook its subclass in targets/<tool>/formula.py writes."""
+    src = (Path(__file__).resolve().parents[1] / "pbi_insights" / "analyze" / "formulas.py").read_text("utf-8")
+    assert not re.findall(r"(?i)incorta|quicksight|tableau|qlik", src)

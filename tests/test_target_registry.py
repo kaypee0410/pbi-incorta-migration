@@ -95,4 +95,4 @@ def test_planned_target_capabilities_valid(name):
         assert entry["source"] == "" or entry["source"].startswith("https://"), key
     assert (folder / "README.md").is_file()
     init = (folder / "__init__.py").read_text(encoding="utf-8").strip()
-    assert init == '"""Planned target: not registered; nothing imports this package."""'
+    assert init == '"""Planned target: not registered; only tests import its draft modules."""'

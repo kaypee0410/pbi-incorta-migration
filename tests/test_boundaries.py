@@ -3,6 +3,7 @@ not even lazily inside a function. Relative imports are resolved to their absolu
 from __future__ import annotations
 
 import ast
+import re
 from pathlib import Path
 
 import pytest
@@ -24,6 +25,19 @@ def _imports(source: str, package: list[str]) -> list[str]:
             mod = ".".join(base + ([node.module] if node.module else []))
             out += [mod] + [f"{mod}.{a.name}" for a in node.names]
     return out
+
+
+# target words per core file today; a count may stay or fall, never rise, and a file not listed must have none
+TOOL_WORDS = re.compile(r"(?i)incorta|quicksight|tableau|qlik")
+TOOL_WORDS_ALLOWED = {
+    "analyze/dax_translate.py": 10,
+    "analyze/incorta_homes.py": 32,
+    "analyze/ir.py": 2,
+    "analyze/periods.py": 1,
+    "analyze/querygen.py": 2,
+    "analyze/tabs.py": 18,
+    "pipeline.py": 24,
+}
 
 
 def _is_target(name: str) -> bool:
@@ -48,3 +62,10 @@ def test_import_resolution():
     assert any(map(_is_target, _imports("import pbi_insights.targets.registry\n", core)))
     assert not any(map(_is_target, _imports("from .ir import walk\nfrom ..library import lib\n", core)))
     assert not _is_target("pbi_insights.incorta_extra")
+
+
+def test_core_tool_words_only_go_down():
+    files = sorted(p for d in ("extract", "analyze") for p in (PKG / d).rglob("*.py")) + [PKG / "pipeline.py"]
+    counts = {f.relative_to(PKG).as_posix(): len(TOOL_WORDS.findall(f.read_text(encoding="utf-8"))) for f in files}
+    rose = {f: n for f, n in counts.items() if n > TOOL_WORDS_ALLOWED.get(f, 0)}
+    assert not rose, f"target words rose (allowed: {[TOOL_WORDS_ALLOWED.get(f, 0) for f in rose]}): {rose}"

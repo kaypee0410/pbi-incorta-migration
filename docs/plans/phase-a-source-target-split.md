@@ -40,11 +40,12 @@ A pure refactor leaves both "same". Only these planned changes are allowed:
 
 | Task | Analysis snapshot | Incorta snapshot |
 |---|---|---|
-| A0, A1, A2, A3, A5, A7, A8 | Same | Same |
+| A0, A1, A2, A3, A7, A8 | Same | Same |
 | A4 | Only the removed tool-hint keys (plans[*].incorta etc., measures[*].formulas) and the neutral text of findings[*].recommendation and the 2 decisions | Same |
+| A5 | Only the neutral text of measures[*].notes from PATTERN_NOTES | Same |
 | A6 | Only the new `pattern_matches` key | Same |
 | A9 | Only the new contract fields | Same |
-| A10 | Only day-shift and mixed-shift measures | Same |
+| A10 | Only day-shift and mixed-shift measures, and the neutral text of the affected measures[*].notes | Same |
 
 Commands: `timeout 300 python tools/corpus.py check` (Incorta) and `timeout 300 python tools/corpus.py check --layer analysis` (from A1).
 
@@ -202,7 +203,7 @@ In Claude Code only exit 2 blocks a tool call. Any other non-zero exit, or a cra
 - The QuickSight and Tableau files start with `# [DRAFT – NOT VERIFIED]` and stay unregistered; a test only checks they import.
 - **Order trap:** `formulas.py` reads Incorta library data today (`lib().incorta_function` at line 21, `date_parts()["incorta"]` at line 29). Move those reads into `targets/incorta/formula.py` here, or A5 breaks the core.
 - The Incorta findings advice moves behind an adapter hook, and the Incorta output keeps the same text.
-- If `test_developer_workbook_has_no_target_words` now passes, remove its xfail marker in this task.
+- `test_developer_workbook_has_no_target_words` must pass, without the marker, by the end of A10 (A5 and A10 each remove it if it starts passing).
 
 - [ ] 1. `test_visual_plans_have_no_tool_keys` (no plan from `Planner.plan_report()` has `incorta`, `quicksight` or `tableau` keys) and `test_core_formulas_read_no_target_library_data`.
 - [ ] 2. Run them. Expected: FAIL.
@@ -223,7 +224,9 @@ In Claude Code only exit 2 blocks a tool call. Any other non-zero exit, or a cra
 
 **Order trap:** `analyze/tabs.py` and `analyze/incorta_homes.py` stay in `analyze/` until A6. Keep `lib().tab_classes`, `lib().home_order`, `lib().todo_home`, the `LAYERS` constant and the presentation-variable accessors working, served from the merged Incorta files. Keep `PBI_LIBRARY_DIR` working.
 
-If `test_developer_workbook_has_no_target_words` now passes, remove its xfail marker in this task. It must pass, without the marker, by the end of A5.
+Also move the Incorta wording of `PATTERN_NOTES` (`pipeline.py`) behind the Incorta adapter, the same rule as the findings in A4: neutral core text (only the Incorta part removed), and the adapter restores today's text.
+
+`test_developer_workbook_has_no_target_words` must pass, without the marker, by the end of A10 (A5 and A10 each remove it if it starts passing).
 
 - [ ] 1. `test_neutral_library_validates_without_target_keys`, plus `test_incorta_merge_equals_today`. The second compares `load("incorta")` with a JSON snapshot of today's loaded library, made on `main` and kept git-ignored.
 - [ ] 2. Run them. Expected: FAIL.
@@ -315,6 +318,8 @@ If `test_developer_workbook_has_no_target_words` now passes, remove its xfail ma
 **Interface:** `Translation` gains `source_reviews: list[str]`. Target gaps leave the core. `TargetAdapter.gaps(ir_node) -> list[str]` holds Incorta's Month/Quarter/Year-only `ago()` rule.
 
 **Order trap:** `incorta/plan.py` line 1128 and `pipeline.py` line 121 also use `SQL_GAP_PREFIXES`. Update both, keeping their behaviour.
+
+Also make the Incorta-specific translator notes in `dax_translate.py` neutral (lookup key, rank, insight dates), with the Incorta adapter adding them back (the same rule as the findings in A4). `test_developer_workbook_has_no_target_words` must pass, without the marker, by the end of A10 (A5 and A10 each remove it if it starts passing).
 
 - [ ] 1. `test_day_shift_translates_in_core` (no source review for a 7-day `DATEADD`) and `test_incorta_still_flags_day_shift` (same review text as today).
 - [ ] 2. Run them. Expected: the first FAILS, the second PASSES.
@@ -652,3 +657,4 @@ Marks: [V] verified in the cited source, [I] inference, [U] standard practice no
 - **A2:** the adapter interface adds `title`, `warnings(plan)` and `summary(plan, package)`, so the Incorta-only warning and summary code leaves the loop in `run()`. `Options.targets` is kept out of `data["options"]`, so the analysis snapshot and the inventory JSON stay the same.
 - **A3:** Plan sheet one-liner still keyed on `data['incorta']`; make it generic when a second target exists.
 - **A4:** the Incorta findings advice moves too, so the analysis layer also changes the 3 finding recommendations and the 2 open decisions to neutral text (the Incorta part removed; "or in Incorta (MVs and formulas)" becomes "or in the target tool"). The adapter interface adds `advise(data)`, which puts today's Incorta text back after the package is built, so the Incorta snapshot, the inventory JSON and the page stay the same. `analyze/formulas.py` keeps the shared IR walker (with its per-tool branches) but reads no library data; `targets/<tool>/formula.py` subclass it (`IncortaFormula` holds the library reads and `_pv_typed`), and `draft(f, ir)` replaces `tool_formulas`. Nothing reads `visual_map.py` yet.
+- **A4 follow-ups:** every per-tool branch of `analyze/formulas.py` moved into the subclasses in `targets/<tool>/formula.py`; the core keeps the shared walker, its generic forms and the hooks, and names no tool (`test_core_formulas_have_no_tool_branches`). `test_core_tool_words_only_go_down` keeps a per-file allow-list of target words in `extract/`, `analyze/` and `pipeline.py` (a count may fall, never rise). The stub `__init__.py` and README say only tests import the draft modules. The Incorta wording of `PATTERN_NOTES` moves in A5 and the translator notes in A10, so the neutral-workbook test must pass by the end of A10, not A5. `pipeline.py` no longer uses `SQL_GAP_PREFIXES` since A4 (it only chose the measure formula), so A10's order trap has one caller left there.

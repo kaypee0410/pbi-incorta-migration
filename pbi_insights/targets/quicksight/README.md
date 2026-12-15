@@ -1,6 +1,6 @@
 # QuickSight target (planned)
 
-Not registered: `--target quicksight` gives "unknown target". No runnable code; nothing imports this package. Capabilities per DAX construct: `capabilities.yaml`.
+Not registered: `--target quicksight` gives "unknown target". Draft code only (`formula.py`, `visual_map.py`, labelled [DRAFT – NOT VERIFIED]); only tests import it. Capabilities per DAX construct: `capabilities.yaml`.
 
 Copied from docs/plans/phase-a-source-target-split.md, Appendix C. Marks: [V] verified in the cited source, [I] inference, [U] standard practice not verified. The research date was December 2026.
 

@@ -13,7 +13,7 @@ from pbi_insights.pipeline import Options, run  # noqa: E402
 TARGET_WORDS = re.compile(r"(?i)incorta|quicksight|tableau|qlik")
 
 
-@pytest.mark.xfail(strict=True, reason="tool hints and findings move in A4, pattern texts in A5")
+@pytest.mark.xfail(strict=True, reason="measure notes move in A5 (PATTERN_NOTES) and A10 (translator notes)")
 @pytest.mark.parametrize("incorta", [False, True], ids=["no_target", "incorta"])
 def test_developer_workbook_has_no_target_words(pbit, tmp_path, incorta):
     res = run(pbit, tmp_path / "out", Options(incorta=incorta, incorta_check=False))
