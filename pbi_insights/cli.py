@@ -1,4 +1,5 @@
-"""Command line: python -m pbi_insights.cli <file.pbix> [--out outputs] [--data] [--incorta] [--explain-llm]"""
+"""Command line: python -m pbi_insights.cli <file.pbix> [--out outputs] [--data] [--incorta | --target NAME]
+[--explain-llm]"""
 from __future__ import annotations
 
 import argparse
@@ -7,6 +8,7 @@ from pathlib import Path
 
 from .pipeline import STEPS, Options, run
 from .report.workbook import ai_cost_text
+from .targets.registry import names as target_names
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -18,6 +20,9 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--view-prefix", default="vw_", help="prefix for target view names (default: vw_)")
     ap.add_argument("--incorta", action="store_true",
                     help="also write the Incorta build package (SQL, design PDF, diagram, build plan)")
+    ap.add_argument("--target", action="append", default=[], metavar="NAME",
+                    help=f"also write this target's build package (repeatable; registered: {', '.join(target_names())};"
+                         f" --incorta is --target incorta)")
     ap.add_argument("--incorta-schema", default="", help="Incorta physical schema name (default: report name)")
     ap.add_argument("--no-incorta-check", action="store_true",
                     help="skip running the Power Query MVs on the rows saved in the .pbix (needs duckdb)")
@@ -31,7 +36,10 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--quiet", action="store_true")
     args = ap.parse_args(argv)
 
-    if args.reconcile and not args.incorta:
+    for name in args.target:
+        if name not in target_names():
+            ap.error(f"unknown target: {name} (registered: {', '.join(target_names())})")
+    if args.reconcile and not (args.incorta or "incorta" in args.target):
         ap.error("--reconcile needs --incorta")
     path = Path(args.file)
     if not path.is_file():
@@ -51,7 +59,8 @@ def main(argv: list[str] | None = None) -> int:
                                       view_prefix=args.view_prefix, incorta=args.incorta,
                                       incorta_schema=args.incorta_schema,
                                       incorta_check=not args.no_incorta_check,
-                                      explain_llm=args.explain_llm, reconcile=args.reconcile), progress)
+                                      explain_llm=args.explain_llm, reconcile=args.reconcile,
+                                      targets=tuple(dict.fromkeys(args.target))), progress)
     s = res.summary
     print(f"\n{s['tabs']} tabs, {s['data_insights']} data insights, {s['tables']} tables, {s['measures']} measures "
           f"({s['measures_translated']} translated, {s['measures_review']} to review), {s['findings']} findings "

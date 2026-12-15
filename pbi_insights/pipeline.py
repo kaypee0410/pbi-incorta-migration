@@ -1,7 +1,6 @@
 """End-to-end pipeline: PBIX -> extraction -> analysis -> (optional data checks) -> Excel workbook + JSON."""
 from __future__ import annotations
 
-import collections
 import dataclasses
 import datetime as dt
 import json
@@ -23,6 +22,7 @@ from .library import T
 from .extract.layout import parse_report
 from .extract.model import extract_model
 from .extract.package import open_package
+from .targets import registry as targets
 
 log = logging.getLogger(__name__)
 
@@ -56,6 +56,12 @@ class Options:
     explain_llm: bool = False        # glossary + business meaning per measure from the Claude API (pbi_insights.llm)
     reconcile: str = ""              # with incorta: "desktop" (Power BI Desktop via MCP) or "saved" (earlier truth CSVs)
     decisions_dir: str = "decisions"  # recorded decisions per report: <dir>/<file stem>.json (git-ignored)
+    targets: tuple[str, ...] = ()    # registered build targets to write (pbi_insights.targets); incorta=True adds incorta
+
+    def __post_init__(self):
+        self.targets = tuple(self.targets)
+        if self.incorta and "incorta" not in self.targets:
+            self.targets += ("incorta",)
 
 
 def _reconcile(plan: dict, data: dict, out: Path, stem: str, mode: str) -> None:
@@ -213,7 +219,9 @@ def analyze(path: str | Path, options: Options | None = None, progress=None) -> 
         "seconds": round(time.time() - t0, 1), "generated_at": dt.datetime.now().strftime("%Y-%m-%d %H:%M"),
         "version": __version__, "warnings": report.get("warnings", []) + model.get("warnings", []) + check_warnings,
     }
-    return {"summary": summary, "options": dataclasses.asdict(options), "report": report, "model": model,
+    # the analysis is the same whatever targets are asked for, so they stay out of its options
+    opts = {k: v for k, v in dataclasses.asdict(options).items() if k != "targets"}
+    return {"summary": summary, "options": opts, "report": report, "model": model,
             "sources": sources, "measures": measures, "plans": plans, "views": views, "findings": findings,
             "decisions": decisions, "checks": checks, "graph": planner.graph, "naming": planner.naming}
 
@@ -227,47 +235,30 @@ def run(path: str | Path, out_dir: str | Path, options: Options | None = None, p
     options = options or Options()
     data = analyze(path, options, progress)
     stem = Path(path).stem
-    pkg = None
-    if options.incorta:
+    zips: dict[str, Path] = {}
+    for name in options.targets:
+        target = targets.get(name)          # KeyError for a target that is not registered
         try:
-            from .incorta.package import write_package
-            from .incorta.plan import build_plan, classify_tabs
-
-            say(7, "Planning the Incorta build (rules from the build spec)")
-            plan = build_plan(data, schema=options.incorta_schema or None, report_name=stem,
-                              check_data=options.incorta_check, classify=False)
-            say(8, "Classifying tabs for Incorta")
-            classify_tabs(plan)
-            from .incorta.decisions import apply as apply_decisions
-            apply_decisions(plan, Path(options.decisions_dir) / f"{stem}.json")
-            from .incorta.decisions import warnings as decision_warnings
-            data["summary"].setdefault("warnings", []).extend(decision_warnings(plan) + list(plan.get("rule_errors") or []))
-            data["summary"].setdefault("warnings", []).extend((plan.get("tab_closure") or {}).get("warnings") or [])
+            plan = target.plan(data, {"schema": options.incorta_schema, "report_name": stem,
+                                      "check_data": options.incorta_check, "progress": say})
+            target.apply_decisions(plan, Path(options.decisions_dir) / f"{stem}.json")
+            data["summary"].setdefault("warnings", []).extend(target.warnings(plan))
             if options.reconcile:
                 say(8, "Reconciling every insight with Power BI")
                 _reconcile(plan, data, out, stem, options.reconcile)
-            say(8, "Writing the Incorta build package")
-            pkg = write_package(plan, data, out, stem=stem)
-            plan["files"], plan["build_steps"] = pkg["sql_files"], pkg["build_steps"]
-            data["incorta"] = plan
-            s = plan["summary"]
-            data["summary"]["incorta"] = {"package": pkg["zip"].name, "schema": s["schema"], "mvs": s["mvs"],
-                                          "joins": s["joins"], "formula_columns": s["formula_columns"],
-                                          "measures_needing_design": s["measures_needing_design"],
-                                          "power_query_mvs": s.get("power_query_mvs", 0),
-                                          "tab_classes": s.get("tab_classes", {}),
-                                          "measures_by_home": s.get("measures_by_home", {}),
-                                          "schema_prereqs": s.get("schema_prereqs", {}),
-                                          "reconciled": s.get("reconciled", {}),
-                                          "checks": dict(collections.Counter(c["status"] for c in plan.get("pq_checks") or []))}
+            say(8, f"Writing the {target.title} build package")
+            pkg = target.write_package(plan, data, out, stem)
+            data[name] = plan
+            data["summary"][name] = target.summary(plan, pkg)
             data["summary"].setdefault("warnings", []).extend(pkg["warnings"])
+            zips[name] = pkg["zip"]
         except Exception as ex:  # noqa: BLE001 - the workbook is still written
-            log.exception("Incorta package failed")
-            pkg = None
-            data.pop("incorta", None)
-            data["summary"].pop("incorta", None)
+            log.exception("%s package failed", target.title)
+            zips.pop(name, None)
+            data.pop(name, None)
+            data["summary"].pop(name, None)
             data["summary"].setdefault("warnings", []).append(
-                f"Incorta package not built ({type(ex).__name__}: {ex}). The workbook is complete; "
+                f"{target.title} package not built ({type(ex).__name__}: {ex}). The workbook is complete; "
                 f"send this message to the tool's maintainer.")
     if options.explain_llm:
         say(9, "Writing business meanings (AI)")
@@ -299,4 +290,4 @@ def run(path: str | Path, out_dir: str | Path, options: Options | None = None, p
     data["model"].pop("_handle", None)
     del handle
     return Result(workbook=wb_path, json_path=json_path, summary=data["summary"],
-                  warnings=data["summary"].get("warnings", []), data=data, incorta_zip=pkg["zip"] if pkg else None)
+                  warnings=data["summary"].get("warnings", []), data=data, incorta_zip=zips.get("incorta"))

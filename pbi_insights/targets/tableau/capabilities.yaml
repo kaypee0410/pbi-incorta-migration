@@ -1,0 +1,22 @@
+# Planned target: Tableau. Not registered; nothing reads this file yet.
+# Copied from docs/plans/phase-a-source-target-split.md, Appendix C (research date December 2026).
+# Marks: [V] verified in the cited source, [I] inference, [U] standard practice not verified. The research date was December 2026.
+# support stays unknown; proven becomes true only when a reconcile run shows matching numbers.
+aggregate: {support: unknown, proven: false, doc: I, source: "", note: "`SUM`, `COUNTD`"}
+calculate_filter_replace: {support: unknown, proven: false, doc: I, source: "", note: "`IF` intersects; `{EXCLUDE [c] : …}` to override"}
+remove_filters_all: {support: unknown, proven: false, doc: V, source: "https://help.tableau.com/current/pro/desktop/en-us/calculations_calculatedfields_lod_filters.htm", note: "`{FIXED : SUM([x])}` ignores dimension filters, but not context filters"}
+allexcept_coarser_grain: {support: unknown, proven: false, doc: I, source: "", note: "`{FIXED [a],[b] : …}` plus context filters"}
+allselected: {support: unknown, proven: false, doc: I, source: "", note: "A `WINDOW_SUM` table calculation, or EXCLUDE"}
+time_shift_month_quarter_year: {support: unknown, proven: false, doc: I, source: "", note: "A `LOOKUP(SUM, -1)` table calculation, or a date-shifted copy"}
+time_shift_day: {support: unknown, proven: false, doc: I, source: "", note: "`DATEADD('day', …)`"}
+period_to_date: {support: unknown, proven: false, doc: I, source: "", note: "`RUNNING_SUM`, or an anchored IF"}
+fiscal_year_start: {support: unknown, proven: false, doc: U, source: "", note: "The Fiscal Year Start property"}
+rank: {support: unknown, proven: false, doc: I, source: "", note: "A `RANK` table calculation, which depends on the view; a rank used as a filter input needs SQL"}
+lookup: {support: unknown, proven: false, doc: I, source: "", note: "A relationship, or a row-level calc in the same tree (the multi-fact limit is [V])"}
+blank_arithmetic: {support: unknown, proven: false, doc: I, source: "", note: "`ZN()` / `IFNULL`"}
+inactive_relationship: {support: unknown, proven: false, doc: I, source: "", note: "A role-playing copy of the logical table; the workbook XSD has no \"active\" attribute [V]"}
+bidirectional_filter: {support: unknown, proven: false, doc: I, source: "", note: "No per-relationship direction"}
+many_to_many: {support: unknown, proven: false, doc: V, source: "https://help.tableau.com/current/pro/desktop/en-us/datasource_relationships_perfoptions.htm", note: "Many-to-many is the default relationship cardinality"}
+calculated_table: {support: unknown, proven: false, doc: I, source: "", note: "A view, custom SQL, or a `.hyper` extract"}
+calculation_groups_field_parameters: {support: unknown, proven: false, doc: V, source: "", note: "A parameter plus `CASE`; parameter swaps fail silently in multi-fact models"}
+row_level_security: {support: unknown, proven: false, doc: U, source: "", note: "`USERNAME()` user filters"}

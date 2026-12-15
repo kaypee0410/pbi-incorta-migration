@@ -1,0 +1,22 @@
+# Planned target: QuickSight. Not registered; nothing reads this file yet.
+# Copied from docs/plans/phase-a-source-target-split.md, Appendix C (research date December 2026).
+# Marks: [V] verified in the cited source, [I] inference, [U] standard practice not verified. The research date was December 2026.
+# support stays unknown; proven becomes true only when a reconcile run shows matching numbers.
+aggregate: {support: unknown, proven: false, doc: V, source: "", note: "`sum`, `distinct_count`"}
+calculate_filter_replace: {support: unknown, proven: false, doc: I, source: "", note: "`sumIf` intersects with filters where DAX replaces them (a semantic gap); an exact override is only possible via `PRE_FILTER`, which drops all filters"}
+remove_filters_all: {support: unknown, proven: false, doc: I, source: "", note: "`sumOver(x, [], PRE_FILTER)`; its scope is wider than ALL(T)"}
+allexcept_coarser_grain: {support: unknown, proven: false, doc: V, source: "https://docs.aws.amazon.com/quick/latest/userguide/level-aware-calculations.md", note: "Level-aware `sum({x},[{c}])`; totals show blank in tables and pivots"}
+allselected: {support: unknown, proven: false, doc: V, source: "", note: "`sumOver(sum(x), [])`, `percentOfTotal` (functions exist; equivalence not proven)"}
+time_shift_month_quarter_year: {support: unknown, proven: false, doc: V, source: "", note: "`periodOverPeriodLastValue(…, YEAR, 1)`, a table calculation that needs the date in the visual"}
+time_shift_day: {support: unknown, proven: false, doc: V, source: "https://docs.aws.amazon.com/quicksight/latest/user/periodOverPeriodLastValue-function.html", note: "`periodOverPeriodLastValue` accepts period `DAY`"}
+period_to_date: {support: unknown, proven: false, doc: V, source: "", note: "`periodToDateSum` / `periodToDateSumOverTime`"}
+fiscal_year_start: {support: unknown, proven: false, doc: V, source: "https://docs.aws.amazon.com/quick/latest/userguide/analysis-date-time.html", note: "No native fiscal calendar: analysis options have only time zone and week start"}
+rank: {support: unknown, proven: false, doc: V, source: "", note: "`rank`, `denseRank` exist; argument order not verified"}
+lookup: {support: unknown, proven: false, doc: V, source: "", note: "A dataset LEFT join"}
+blank_arithmetic: {support: unknown, proven: false, doc: V, source: "", note: "`coalesce` / `nullIf` guards"}
+inactive_relationship: {support: unknown, proven: false, doc: V, source: "", note: "An extra role-playing join or dataset"}
+bidirectional_filter: {support: unknown, proven: false, doc: V, source: "https://docs.aws.amazon.com/quick/latest/userguide/topics-relationships.md", note: "No direction setting; Topic relationships are inner joins only"}
+many_to_many: {support: unknown, proven: false, doc: V, source: "", note: "Topics claim support without a bridge table; reconcile the totals"}
+calculated_table: {support: unknown, proven: false, doc: V, source: "", note: "Custom SQL, or data-prep Aggregate/Append steps"}
+calculation_groups_field_parameters: {support: unknown, proven: false, doc: I, source: "", note: "A parameter plus `ifelse`; partial"}
+row_level_security: {support: unknown, proven: false, doc: V, source: "", note: "`RowLevelPermissionDataSet` or tag-based RLS (API)"}
