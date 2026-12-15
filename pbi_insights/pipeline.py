@@ -11,12 +11,11 @@ from pathlib import Path
 
 from . import __version__
 from .analyze.findings import build_decisions, build_findings
-from .analyze.formulas import tool_formulas
 from .analyze.planner import Planner
 from .analyze.profile import data_checks, error_text
 from .analyze.sources import analyze_sources, build_view, column_source, source_dialect
 from .analyze.sqlrender import Renderer, column, lookup_subquery
-from .analyze.dax_translate import AGO_PATTERN, PTD_PATTERN, SQL_GAP_PREFIXES, fiscal_start
+from .analyze.dax_translate import AGO_PATTERN, PTD_PATTERN, fiscal_start
 from .analyze.ir import ptd_ready, walk
 from .library import T
 from .extract.layout import parse_report
@@ -124,13 +123,6 @@ def _measure_extras(m: dict) -> None:
         notes.append(f"Same value as [{m['depends_on'][0]}]: reuse that measure under a new name.")
     notes += [f"REVIEW: {r}" for r in tr.reviews]
     m["notes"] = notes
-    if [r for r in tr.reviews if not r.startswith(SQL_GAP_PREFIXES)]:
-        m["formulas"] = {"incorta": "(needs review: see the SQL)"}
-        return
-    f = {"incorta": tool_formulas(tr.ir)["incorta"]}
-    if m["pattern"] == "Mixed grain (fact + dimension)":
-        f["incorta"] = "(mixed grain: build a materialized view from the Insight SQL tab)"
-    m["formulas"] = f
 
 
 def analyze(path: str | Path, options: Options | None = None, progress=None) -> dict:
@@ -155,9 +147,6 @@ def analyze(path: str | Path, options: Options | None = None, progress=None) -> 
     planner = Planner(report, model, dialect=dialect, view_prefix=options.view_prefix)
     say(5, "Planning each insight and generating reference SQL")
     plans = planner.plan_report()
-    for p in plans:                       # Incorta only: drop the other tools' visual hints
-        p.pop("quicksight", None)
-        p.pop("tableau", None)
     usage: dict[str, list] = {}
     for p in plans:
         for ln in p.get("lineage", []):
@@ -260,6 +249,8 @@ def run(path: str | Path, out_dir: str | Path, options: Options | None = None, p
             data["summary"].setdefault("warnings", []).append(
                 f"{target.title} package not built ({type(ex).__name__}: {ex}). The workbook is complete; "
                 f"send this message to the tool's maintainer.")
+        else:
+            target.advise(data)            # the target's own wording of the findings and open decisions
     if options.explain_llm:
         say(9, "Writing business meanings (AI)")
         try:

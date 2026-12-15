@@ -105,7 +105,7 @@ def build_findings(report: dict, model: dict, sources: dict, measures: list[dict
     if model.get("roles"):
         out.append(_f("High", "Security", "Row-level security roles",
                       "; ".join(f"{r['role']}: {r['table']} {r['filter']}" for r in model["roles"]),
-                      "Re-implement security in the target tool (Incorta session variables and security filters)."))
+                      "Re-implement security in the target tool."))
     unused = [m["name"] for m in measures if m["scope"] == "Not used"]
     if unused:
         out.append(_f("Info", "DAX", "Measures not used by any visual", f"{len(unused)} of {len(measures)}: " + ", ".join(unused),
@@ -135,14 +135,14 @@ def build_findings(report: dict, model: dict, sources: dict, measures: list[dict
         out.append(_f("High", "DAX", "Measures mixing fact and dimension grains",
                       ", ".join(by_pattern["Mixed grain (fact + dimension)"]),
                       "On a flat joined dataset the dimension part is repeated per fact row. Use the two-step SQL in "
-                      "the Insight SQL tab (an insight-grain MV in Incorta)."))
+                      "the Insight SQL tab."))
     if by_pattern.get("Dimension-grain aggregate"):
         out.append(_f("Medium", "DAX", "Measures computed on a dimension table",
                       ", ".join(by_pattern["Dimension-grain aggregate"]),
                       "Build them on a dataset of that dimension only, never on the fact join."))
     if by_pattern.get("Filter-independent (ALL)"):
         out.append(_f("Medium", "DAX", "Measures that ignore filters", ", ".join(by_pattern["Filter-independent (ALL)"]),
-                      "Exclude them from dashboard filters (Incorta: a groupBy() level-based measure)."))
+                      "Exclude them from dashboard filters."))
 
     # ---- report ---------------------------------------------------------------------------------------------
     data_plans = [p for p in plans if p["approach"] != "Static"]
@@ -204,7 +204,7 @@ def build_decisions(findings: list[dict]) -> list[tuple]:
     if "Hard-coded years" in titles:
         out.append(("Hard-coded years", "Keep as is, or parameterise", "Parameterise (reporting year)"))
     if "Row-level security roles" in titles:
-        out.append(("Security model", "Rebuild RLS in Incorta", "Design once from the Power BI roles"))
-    out.append(("Where the logic lives", "SQL views at the source, or in Incorta (MVs and formulas)", "Views at the source, thin tool layer"))
+        out.append(("Security model", "Rebuild RLS", "Design once from the Power BI roles"))
+    out.append(("Where the logic lives", "SQL views at the source, or in the target tool", "Views at the source, thin tool layer"))
     out.append(("Power BI quirks", "Replicate them for sign-off, or fix them", "Replicate first, then fix"))
     return [(f"D{i}", *d) for i, d in enumerate(out, start=1)]

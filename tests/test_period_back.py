@@ -14,7 +14,7 @@ import datetime as dt
 import pytest
 
 from pbi_insights.analyze.dax_translate import AGO_PATTERN, ModelIndex, Translator, classify_measure
-from pbi_insights.analyze.formulas import ToolFormula
+from pbi_insights.targets.incorta.formula import IncortaFormula
 from pbi_insights.analyze.graph import RelGraph
 from pbi_insights.analyze.ir import Bin, Col, Lit, TimeShift, ago_ready, sql_gaps, walk
 from pbi_insights.analyze.planner import generic_measure_sql
@@ -82,7 +82,7 @@ def translator(model=None):
 
 
 def incorta(ir):
-    return ToolFormula("incorta").r(ir)
+    return IncortaFormula().r(ir)
 
 
 @pytest.fixture(scope="module")

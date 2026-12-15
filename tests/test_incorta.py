@@ -6,7 +6,7 @@ import pytest
 from sqlglot import exp
 
 from pbi_insights.analyze.dax_translate import ModelIndex, Translator
-from pbi_insights.analyze.formulas import ToolFormula
+from pbi_insights.targets.incorta.formula import IncortaFormula
 from pbi_insights.analyze.ir import CorrAgg, Lookup, Rank, TimeShift, Total, walk
 from pbi_insights.analyze.sqlrender import Renderer, column, lookup_subquery
 
@@ -38,7 +38,7 @@ def tr():
 
 
 def incorta(ir):
-    return ToolFormula("incorta").r(ir)
+    return IncortaFormula().r(ir)
 
 
 def test_per_row_aggregate_becomes_a_window(tr):

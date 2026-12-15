@@ -1,4 +1,6 @@
-from pbi_insights.analyze.formulas import tool_formulas
+import ast
+from pathlib import Path
+
 from pbi_insights.analyze.ir import Agg, Col
 from pbi_insights.extract.mquery import output_to_source_name, parse_m
 from pbi_insights.extract.sqllineage import analyze_sql
@@ -33,5 +35,26 @@ def test_single_table_columns_are_qualified_and_comments_dropped():
 
 
 def test_tool_formulas():
-    f = tool_formulas(Agg("SUM", Col("Sales", "Amount"), "Sales"))
-    assert f == {"tableau": "SUM([Amount])", "quicksight": "sum({Amount})", "incorta": "sum(Sales.Amount)"}
+    """Each target renders its own formula draft from the same IR (the planned targets are drafts, not registered)."""
+    from pbi_insights.targets.incorta.formula import formula as incorta
+    from pbi_insights.targets.quicksight.formula import formula as quicksight
+    from pbi_insights.targets.tableau.formula import formula as tableau
+    ir = Agg("SUM", Col("Sales", "Amount"), "Sales")
+    assert (tableau(ir), quicksight(ir), incorta(ir)) == ("SUM([Amount])", "sum({Amount})", "sum(Sales.Amount)")
+
+
+def test_visual_plans_have_no_tool_keys(report, model):
+    from pbi_insights.analyze.planner import Planner
+    plans = Planner(report, model, dialect="sqlite").plan_report()
+    assert plans and not [p["id"] for p in plans if {"incorta", "quicksight", "tableau"} & set(p)]
+
+
+def test_core_formulas_read_no_target_library_data():
+    """analyze/formulas.py reads no target library data (Incorta function names, date parts, conversions): those
+    reads live in targets/incorta/formula.py."""
+    from test_boundaries import _imports
+    src = (Path(__file__).resolve().parents[1] / "pbi_insights" / "analyze" / "formulas.py").read_text("utf-8")
+    assert not [n for n in _imports(src, ["pbi_insights", "analyze"]) if n.startswith("pbi_insights.library")]
+    calls = {n.func.attr for n in ast.walk(ast.parse(src)) if isinstance(n, ast.Call)
+             and isinstance(n.func, ast.Attribute)}
+    assert not calls & {"incorta_function", "date_parts", "convert"}

@@ -20,7 +20,8 @@ from collections import Counter
 
 from ..analyze.dax_parser import walk as dax_walk
 from ..analyze.dax_translate import SQL_GAP_PREFIXES, ModelIndex, Translator, fiscal_start
-from ..analyze.formulas import ToolFormula, _Unsupported
+from ..analyze.formulas import _Unsupported
+from ..targets.incorta.formula import IncortaFormula
 from ..analyze.graph import RelGraph
 from ..analyze.ir import (Agg, Bin, CalendarCount, Case, Col, CorrAgg, Fn, Lit, Lookup, Rank, Review, SafeDiv, Scalar, Star, TimeShift,
                           Total, aggs_in, children, conjuncts, context_values, ptd_ready, top_aggs, transform, walk)
@@ -72,7 +73,7 @@ VISUAL_MAP = {
 _REF = re.compile(r"^(.*)\[(.*)\]$")
 
 
-class ResultSetFormula(ToolFormula):
+class ResultSetFormula(IncortaFormula):
     """A measure's formula in the insight on a result set: an aggregate of a base measure reads the result set's
     column of that measure, sum(<rs>.<leaf>); inside a filter removal (Total) it reads the level-based total column,
     max(<rs>.<leaf>_All), which the result set computed before the removed-column filters choose rows."""
@@ -121,7 +122,7 @@ def _blank_when(n, blank_aggs: set) -> bool:
     return False
 
 
-class MVPartFormula(ToolFormula):
+class MVPartFormula(IncortaFormula):
     """A measure's formula in an insight on an insight MV that stores additive parts: each aggregate reads its part,
     sum(<mv>.<part>) when the MV's extra grain columns (dashboard filter columns, distinct count keys) split it and
     max(<mv>.<part>) when they repeat it (the same value on every MV row of an insight row); min / max for MIN / MAX;
@@ -285,7 +286,7 @@ def current_rows(ir, facts):
     return transform(ir, fn)
 
 
-class PriorPeriodFormula(ToolFormula):
+class PriorPeriodFormula(IncortaFormula):
     """A measure's formula in an insight on the prior-period MV (the fact's object): inside ago(n, part) a summed
     column of the fact reads <col>_<suffix>. Anything else in the shift (toDate, a shift of another size, a count)
     is not rendered."""
@@ -513,7 +514,7 @@ class IncortaPlanner:
 
     def formula(self, ir, level_dims=None, rank_dims=None, inline=False, plan=None):
         scope = {(d["table"], d["column"]) for d in plan.get("dims") or []} if plan is not None else None
-        f = ToolFormula("incorta", namer=self.names.full, key_of=self.key_of, level_dims=level_dims,
+        f = IncortaFormula("incorta", namer=self.names.full, key_of=self.key_of, level_dims=level_dims,
                         rank_dims=rank_dims, typer=self.ctype, pv=self._pv_refs(plan), scope=scope,
                         reads=getattr(self, "_read_subst", None))
         try:

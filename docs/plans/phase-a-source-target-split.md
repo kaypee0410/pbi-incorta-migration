@@ -41,7 +41,7 @@ A pure refactor leaves both "same". Only these planned changes are allowed:
 | Task | Analysis snapshot | Incorta snapshot |
 |---|---|---|
 | A0, A1, A2, A3, A5, A7, A8 | Same | Same |
-| A4 | Only the removed tool-hint keys | Same |
+| A4 | Only the removed tool-hint keys (plans[*].incorta etc., measures[*].formulas) and the neutral text of findings[*].recommendation and the 2 decisions | Same |
 | A6 | Only the new `pattern_matches` key | Same |
 | A9 | Only the new contract fields | Same |
 | A10 | Only day-shift and mixed-shift measures | Same |
@@ -651,3 +651,4 @@ Marks: [V] verified in the cited source, [I] inference, [U] standard practice no
 - **A1:** each corpus command builds only the layer it asks for (`run_layers` can build both from one parse; `run_one` and `_run_all` take `layer=`), so `--layer analysis` does not pay for the Incorta build. The analysis layer also drops `summary.seconds` (the run's duration), besides `generated_at` and decision dates.
 - **A2:** the adapter interface adds `title`, `warnings(plan)` and `summary(plan, package)`, so the Incorta-only warning and summary code leaves the loop in `run()`. `Options.targets` is kept out of `data["options"]`, so the analysis snapshot and the inventory JSON stay the same.
 - **A3:** Plan sheet one-liner still keyed on `data['incorta']`; make it generic when a second target exists.
+- **A4:** the Incorta findings advice moves too, so the analysis layer also changes the 3 finding recommendations and the 2 open decisions to neutral text (the Incorta part removed; "or in Incorta (MVs and formulas)" becomes "or in the target tool"). The adapter interface adds `advise(data)`, which puts today's Incorta text back after the package is built, so the Incorta snapshot, the inventory JSON and the page stay the same. `analyze/formulas.py` keeps the shared IR walker (with its per-tool branches) but reads no library data; `targets/<tool>/formula.py` subclass it (`IncortaFormula` holds the library reads and `_pv_typed`), and `draft(f, ir)` replaces `tool_formulas`. Nothing reads `visual_map.py` yet.

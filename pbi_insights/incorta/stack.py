@@ -15,7 +15,8 @@ the stack on saved rows (DuckDB) and compares each measure on the stack with the
 """
 from __future__ import annotations
 
-from ..analyze.formulas import ToolFormula, _Unsupported
+from ..analyze.formulas import _Unsupported
+from ..targets.incorta.formula import IncortaFormula
 from ..analyze.ir import Agg, Bin, BlankArith, Col, Lit, SafeDiv, Star, walk
 
 STACK = "__stack__"          # the table name of the stack's own columns inside a formula
@@ -25,7 +26,7 @@ def col_key(table: str, column: str) -> str:
     return f"{table}[{column}]"
 
 
-class StackFormula(ToolFormula):
+class StackFormula(IncortaFormula):
     """A measure's Incorta formula on a stacked fact MV: each aggregate of fact F reads the stack's columns, a plain
     sum its part column sum(<F>_<col>), anything else with Source_Fact = "<F>"."""
 

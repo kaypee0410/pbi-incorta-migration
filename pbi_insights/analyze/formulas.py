@@ -1,7 +1,8 @@
 """Draft calculated-field formulas for Tableau, QuickSight and Incorta, rendered from the same IR as the SQL.
 
 These are starting points (labelled 'draft' in the workbook): names, quoting and null handling differ by
-tool version, so check each in the tool before relying on it.
+tool version, so check each in the tool before relying on it. Each target's subclass and its library data (function
+names, date parts, conversions) are in pbi_insights/targets/<tool>/formula.py; this walker reads no library data.
 
 Incorta specifics (docs.incorta.com, built-in functions): strings in double quotes, `!=`, `and()` / `or()`,
 `lookup(result, key field, key value, ..., default)`, time series as an extra aggregation argument
@@ -10,24 +11,11 @@ Incorta specifics (docs.incorta.com, built-in functions): strings in double quot
 """
 from __future__ import annotations
 
-from ..library import lib
 from .ir import (Agg, BlankArith, Bin, CalendarCount, Case, Col, CorrAgg, Fn, InList, IsNull, Lit, Lookup, Null, OuterCol, Rank,
                  Review, SafeDiv, Scalar, Star, TimeShift, Total, Un, context_values, ptd_ready, walk)
 
 IR_AGG_DAX = {"SUM": "SUM", "AVG": "AVERAGE", "MIN": "MIN", "MAX": "MAX", "COUNT": "COUNT", "MEDIAN": "MEDIAN"}
-AGG_NAMES = {
-    "tableau": {"SUM": "SUM", "AVG": "AVG", "MIN": "MIN", "MAX": "MAX", "COUNT": "COUNT", "MEDIAN": "MEDIAN"},
-    "quicksight": {"SUM": "sum", "AVG": "avg", "MIN": "min", "MAX": "max", "COUNT": "count", "MEDIAN": "median"},
-    "incorta": {f: lib().incorta_function(d) for f, d in IR_AGG_DAX.items()},     # library/functions.yaml
-}
 MAX_LEN = 700
-
-
-def incorta_date_part(n: TimeShift) -> str:
-    """ago() / toDate()'s datePart: the library's Incorta string for the period (period_to_date date_parts: MONTH,
-    QUARTER, YEAR), FISCAL YEAR when the DAX gives a fiscal year-end. The engine keeps "Month" / "Quarter" / "Year"."""
-    parts = lib().date_parts()["incorta"]
-    return parts["Fiscal"] if n.year_end else parts.get(n.part, n.part)
 
 
 class _Unsupported(Exception):
@@ -66,7 +54,10 @@ class ToolFormula:
 
     `namer(table, column)` decides how a column is written (Incorta: SCHEMA.TABLE.COLUMN); `key_of(table)`
     names the column counted for COUNTROWS; `level_dims` / `rank_dims` are the insight's grouping columns
-    used for groupBy() in level-based totals and ranks (empty: groupBy() with no columns)."""
+    used for groupBy() in level-based totals and ranks (empty: groupBy() with no columns). A target's subclass
+    gives `agg_names` (IR aggregate -> the tool's function), `date_part` and `_pv_typed`."""
+
+    agg_names: dict = {}
 
     def __init__(self, tool: str, namer=None, key_of=None, level_dims=None, rank_dims=None, typer=None, pv=None,
                  scope=None, reads=None):
@@ -270,32 +261,18 @@ class ToolFormula:
         return None
 
     def _pv_typed(self, ref: str, col: Col, alt) -> str:
-        """One typed variable per column (the dashboard filter's type): where the formula uses it as another type
-        (SELECTEDVALUE's alternate is a number on a text column, say) convert it with Incorta's documented conversion
-        functions (incorta_capabilities.yaml conversion_functions): a text variable read as a whole number is
-        long(double($pv)), as a decimal double($pv); a whole-number variable read as text string($pv). No documented
-        form (a decimal or date read as text, a date read as a number): the variable as is, marked pv_convert_missing."""
-        if not isinstance(alt, Lit) or isinstance(alt.value, bool) or self.typer is None:
-            return ref
-        want = "number" if isinstance(alt.value, (int, float)) else "string" if isinstance(alt.value, str) else None
-        typ = str(self.typer(col.table, col.column) or "string")
-        have = "long" if typ in ("long", "int", "bigint") else "double" if typ in ("double", "decimal") else             "date" if typ in ("date", "timestamp") else "string"
-        if want is None or want == have or (want == "number" and have in ("long", "double")):
-            return ref
-        key = {("string", "number"): "string_as_long" if isinstance(alt.value, int) else "string_as_double",
-               ("long", "string"): "long_as_string"}.get((have, want))
-        out = lib().convert(key, ref) if key else None
-        if out is None:
-            self.used.add("pv_convert_missing")
-            return ref
-        self.used.add(f"pv_convert:{lib().convert(key, '')}")
-        return out
+        """The presentation variable as the formula reads it; a target converts its type (targets/<tool>/formula.py)."""
+        return ref
+
+    def date_part(self, n: TimeShift) -> str:
+        """ago() / toDate()'s datePart in the tool's words (targets/<tool>/formula.py)."""
+        raise _Unsupported()
 
     def agg(self, a: Agg) -> str:
         t = self.tool
         if context_values(a):                              # a value of the visual inside an aggregate: no tool nests them
             raise _Unsupported()
-        name = AGG_NAMES[t][a.func]
+        name = self.agg_names[a.func]
         if self.mods and t != "incorta":
             raise _Unsupported()
         extra = "".join(f", {m}" for m in self.mods)
@@ -354,7 +331,7 @@ class ToolFormula:
         outer = self._ago
         if n.kind == "ago":
             self.used.add("ago")
-            part = incorta_date_part(n)
+            part = self.date_part(n)
             if outer is not None and outer[0] == d and outer[2] == part:     # ago of ago: one move by the sum
                 at, rollback = outer[3], outer[1] + n.n
                 self.mods[at] = f'ago({d}, {rollback}, "{part}")'
@@ -371,7 +348,7 @@ class ToolFormula:
                 else:
                     self.mods.pop()
         self.used.add("toDate")
-        to_date = f'toDate({d}, "{incorta_date_part(n)}")'
+        to_date = f'toDate({d}, "{self.date_part(n)}")'
         if outer is not None and outer[0] == d and ptd_ready(n) and outer[3] == len(self.mods) - 1:
             self.mods[outer[3]] = f'ago({to_date}, {outer[1]}, "{outer[2]}")'      # the period to date, moved
             self._ago = None
@@ -483,14 +460,12 @@ class ToolFormula:
         raise _Unsupported()
 
 
-def tool_formulas(ir) -> dict:
-    out = {}
-    for tool in ("tableau", "quicksight", "incorta"):
-        try:
-            text = ToolFormula(tool).r(ir) if ir is not None else ""
-            out[tool] = text if len(text) <= MAX_LEN else "(long expression: build from the SQL)"
-        except _Unsupported:
-            out[tool] = "(not expressible as a simple calculated field: use the SQL)"
-        except Exception:  # noqa: BLE001
-            out[tool] = "(see the SQL)"
-    return out
+def draft(f: ToolFormula, ir) -> str:
+    """One tool's formula draft of a measure's IR, or why there is none."""
+    try:
+        text = f.r(ir) if ir is not None else ""
+        return text if len(text) <= MAX_LEN else "(long expression: build from the SQL)"
+    except _Unsupported:
+        return "(not expressible as a simple calculated field: use the SQL)"
+    except Exception:  # noqa: BLE001
+        return "(see the SQL)"

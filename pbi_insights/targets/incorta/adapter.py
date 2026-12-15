@@ -6,6 +6,21 @@ import collections
 from pathlib import Path
 
 
+# finding title -> its recommendation with the Incorta advice (analyze/findings.py writes the neutral text)
+FINDING_ADVICE = {
+    "Row-level security roles":
+        "Re-implement security in the target tool (Incorta session variables and security filters).",
+    "Measures mixing fact and dimension grains":
+        "On a flat joined dataset the dimension part is repeated per fact row. Use the two-step SQL in the Insight SQL "
+        "tab (an insight-grain MV in Incorta).",
+    "Measures that ignore filters": "Exclude them from dashboard filters (Incorta: a groupBy() level-based measure).",
+}
+DECISION_ADVICE = {    # open decision topic -> its options with the Incorta advice
+    "Security model": "Rebuild RLS in Incorta",
+    "Where the logic lives": "SQL views at the source, or in Incorta (MVs and formulas)",
+}
+
+
 class IncortaAdapter:
     name = "incorta"
     title = "Incorta"
@@ -43,6 +58,11 @@ class IncortaAdapter:
                 "measures_by_home": s.get("measures_by_home", {}), "schema_prereqs": s.get("schema_prereqs", {}),
                 "reconciled": s.get("reconciled", {}),
                 "checks": dict(collections.Counter(c["status"] for c in plan.get("pq_checks") or []))}
+
+    def advise(self, data: dict) -> None:
+        for f in data.get("findings") or []:
+            f["recommendation"] = FINDING_ADVICE.get(f["finding"], f["recommendation"])
+        data["decisions"] = [(d[0], d[1], DECISION_ADVICE.get(d[1], d[2]), *d[3:]) for d in data.get("decisions") or []]
 
     def emulator(self, plan: dict, frames: dict) -> object | None:
         from ...reconcile.emulate import Emulator

@@ -1,5 +1,5 @@
 """Insight planner: one build plan per visual (approach, grain, joins, measures, filters, sort, SQL,
-target-tool notes, business question) plus measure and column usage across the report."""
+business question) plus measure and column usage across the report. Tool hints live in targets/<tool>/visual_map.py."""
 from __future__ import annotations
 
 import logging
@@ -15,41 +15,6 @@ from .sqlrender import Renderer, column, snake
 IMPLICIT_AGG = {"Sum": ("SUM", False), "Average": ("AVG", False), "Min": ("MIN", False), "Max": ("MAX", False),
                 "Count": ("COUNT", False), "CountDistinct": ("COUNT", True), "Median": ("MEDIAN", False)}
 
-TOOL_VISUALS = {
-    "card": ("KPI", "KPI", "Text (BAN)"), "cardVisual": ("KPI", "KPI", "Text (BAN)"),
-    "multiRowCard": ("KPI (several measures)", "KPI", "Text table"),
-    "map": ("Map (bubble)", "Points on map", "Symbol map"), "filledMap": ("Map (filled)", "Filled map", "Filled map"),
-    "azureMap": ("Map", "Points on map", "Symbol map"),
-    "clusteredColumnChart": ("Column (grouped)", "Vertical bar, clustered", "Side-by-side bars"),
-    "columnChart": ("Stacked column", "Vertical stacked bar", "Stacked bars"),
-    "hundredPercentStackedColumnChart": ("Percent column", "Vertical 100% stacked bar", "Stacked bars, % of total"),
-    "clusteredBarChart": ("Bar (grouped)", "Horizontal bar, clustered", "Side-by-side bars, horizontal"),
-    "barChart": ("Stacked bar", "Horizontal stacked bar", "Stacked bars, horizontal"),
-    "hundredPercentStackedBarChart": ("Percent bar", "Horizontal 100% stacked bar", "Stacked bars, % of total"),
-    "pieChart": ("Pie", "Pie", "Pie"), "donutChart": ("Donut", "Donut", "Pie (donut)"),
-    "scatterChart": ("Bubble", "Scatter plot", "Scatter (circles)"),
-    "areaChart": ("Area", "Area line", "Area, not stacked"), "stackedAreaChart": ("Stacked area", "Stacked area", "Area, stacked"),
-    "lineChart": ("Line", "Line", "Line"),
-    "lineClusteredColumnComboChart": ("Combo (column + line)", "Bar and line combo", "Dual axis (bars + line)"),
-    "lineStackedColumnComboChart": ("Combo (stacked column + line)", "Bar and line combo", "Dual axis (stacked bars + line)"),
-    "tableEx": ("Aggregated table", "Table", "Text table"), "pivotTable": ("Pivot table", "Pivot table", "Crosstab"),
-    "slicer": ("Dashboard filter / prompt", "Filter control", "Quick filter"),
-    "listSlicer": ("Dashboard filter / prompt", "Filter control", "Quick filter"),
-    "advancedSlicerVisual": ("Dashboard filter / prompt", "Filter control", "Quick filter"),
-    "textSlicer": ("Dashboard filter (search)", "Filter control (text)", "Quick filter (wildcard)"),
-    "gauge": ("Gauge", "Gauge", "Bullet chart"), "kpi": ("KPI", "KPI with comparison", "BAN with trend line"),
-    "treemap": ("Treemap", "Tree map", "Treemap"), "waterfallChart": ("Waterfall", "Waterfall", "Waterfall (Gantt bars)"),
-    "funnel": ("Funnel", "Funnel", "Funnel (bars)"), "ribbonChart": ("Stacked column", "Vertical stacked bar", "Stacked bars"),
-}
-ROLE_WORDS = {  # (Incorta, QuickSight, Tableau)
-    "Category": ("Grouping", "X axis", "Columns"), "Axis": ("Grouping", "X axis", "Columns"),
-    "Rows": ("Grouping", "Rows", "Rows"), "Columns": ("Pivot column", "Columns", "Columns"),
-    "Series": ("Coloring", "Color", "Color"), "Legend": ("Coloring", "Color", "Color"),
-    "Details": ("Grouping", "Group/Color", "Detail"), "Location": ("Geo", "Geospatial", "Geographic role"),
-    "Y": ("Measure", "Value", "Rows"), "Y2": ("Measure (line)", "Lines", "Rows (dual axis)"),
-    "X": ("Measure (X)", "X axis", "Columns"), "Size": ("Size", "Size", "Size"), "Values": ("Measure", "Value", "Rows"),
-    "Tooltips": ("Tooltip", "Tooltip", "Tooltip"), "Gradient": ("Coloring (gradient)", "Color", "Color"),
-}
 VALUE_ROLES = {"Y", "Y2", "X", "Size", "Values", "Tooltips", "Gradient", "TargetValue", "MinValue", "MaxValue",
                "Goal", "Indicator", "TrendLine"}
 GEO_CATEGORIES = {"PostalCode", "City", "Country", "StateOrProvince", "County", "Continent", "Address", "Place",
@@ -257,12 +222,9 @@ class Planner:
                 "slicer_single": v.get("slicer_single"), "slicer_mode": v.get("slicer_mode"),
                 "generic_type": v["generic_type"], "notes": [], "reviews": [], "sql": "", "dims": [], "measures": [],
                 "filters": [], "lineage": []}
-        tools = TOOL_VISUALS.get(v["visual_type"], ("Closest native chart",) * 3)
         if v["decorative"]:
-            label = "Text" if v["visual_type"] == "textbox" else ("Image" if v["visual_type"] == "image" else "Static object")
             return {**base, "approach": "Static", "complexity": "Low", "grain": "-", "dataset": "-", "joins": "",
                     "question": "Static content (no data).", "measures_text": "-", "filters_text": "-", "sort_text": "-",
-                    "incorta": f"{label} object", "quicksight": f"{label} block", "tableau": f"{label} object",
                     "sql_form": "none"}
         # fields -> dims / measures, honouring drill hierarchies (only the active level is shown)
         by_role = {}
@@ -405,16 +367,6 @@ class Planner:
                                          for t in mtr) else "Low"
         dim_names = [d.display for d in dims]
         meas_names = [m.name for m in measures]
-        ri, rq, rt = self._tool_roles(v, dims)
-        suffix = {"Custom SQL dataset (mixed grain)": (" · build on an MV from the reference SQL",
-                                                        " · custom SQL dataset from the reference SQL",
-                                                        " · relationships (not joins) or the reference SQL"),
-                  "Fixed KPI (ignores filters)": (" · keep dashboard filters off this insight",
-                                                  " · exclude this visual from filter scope",
-                                                  " · use a FIXED LOD calculation")}.get(approach, ("", "", ""))
-        if approach.startswith("Dimension dataset"):
-            t = ", ".join(plan.agg_tables)
-            suffix = (f" · base table {t}", f" · separate {t}-grain dataset", f" · measure from the {t} logical table")
         return {**base, "approach": approach, "complexity": complexity,
                 "grain": " × ".join(dim_names) or "Single value",
                 "dataset": " + ".join(dict.fromkeys(plan.tables)) or (", ".join(plan.agg_tables) or "-"),
@@ -422,27 +374,8 @@ class Planner:
                 "question": business_question(v, dim_names, meas_names),
                 "measures_text": "\n".join(meas_names) or "-", "filters_text": "\n".join(ftexts) or "-",
                 "sort_text": ", ".join(v.get("sort") or []) or "Default",
-                "incorta": f"{tools[0]}{ri}{suffix[0]}", "quicksight": f"{tools[1]}{rq}{suffix[1]}",
-                "tableau": f"{tools[2]}{rt}{suffix[2]}", "sql": plan.sql, "sql_form": plan.form,
+                "sql": plan.sql, "sql_form": plan.form,
                 "dims": dims, "measures": measures, "filters": filters, "lineage": lineage}
-
-    def _tool_roles(self, v: dict, dims: list) -> tuple[str, str, str]:
-        parts = ([], [], [])
-        sort_note = {(d.table, d.column): d.sort_by for d in dims}
-        seen = set()
-        for f in v["fields"]:
-            key = (f["role"], f["field"])
-            if key in seen:
-                continue
-            seen.add(key)
-            words = ROLE_WORDS.get(f["role"], (f["role"],) * 3)
-            label = f.get("display_name") or f["field"]
-            sb = sort_note.get((f["table"], f["field"]))
-            if sb:
-                label += f" (sort by {sb})"
-            for i in range(3):
-                parts[i].append(f"{words[i]}: {label}")
-        return tuple((" · " + " · ".join(p)) if p else "" for p in parts)
 
     # ---- whole report ------------------------------------------------------------------------------------
     def plan_report(self) -> list[dict]:

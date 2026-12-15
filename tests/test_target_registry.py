@@ -50,6 +50,41 @@ def test_cli_rejects_planned_target(name, tmp_path, capsys):
 
 
 @pytest.mark.parametrize("name", PLANNED)
+def test_planned_target_drafts_import(name):
+    """The planned targets' formula and visual-map drafts import and are labelled; importing them registers nothing."""
+    import importlib
+    from pbi_insights.targets import registry
+    for module in ("formula", "visual_map"):
+        importlib.import_module(f"pbi_insights.targets.{name}.{module}")
+        first = (PKG / "targets" / name / f"{module}.py").read_text(encoding="utf-8").splitlines()[0]
+        assert first == "# [DRAFT – NOT VERIFIED]", (name, module)
+    assert registry.names() == ["incorta"]
+
+
+def test_incorta_adapter_restores_findings_text():
+    """The core findings and open decisions are neutral; the Incorta adapter puts back today's Incorta advice."""
+    from pbi_insights.analyze.findings import build_decisions
+    from pbi_insights.targets.incorta.adapter import IncortaAdapter
+    neutral = [{"finding": "Row-level security roles", "recommendation": "Re-implement security in the target tool."},
+               {"finding": "Measures mixing fact and dimension grains",
+                "recommendation": "On a flat joined dataset the dimension part is repeated per fact row. Use the "
+                                  "two-step SQL in the Insight SQL tab."},
+               {"finding": "Measures that ignore filters", "recommendation": "Exclude them from dashboard filters."},
+               {"finding": "Hard-coded years", "recommendation": "Keep."}]
+    data = {"findings": [dict(f) for f in neutral], "decisions": build_decisions(neutral)}
+    assert not [d for d in data["decisions"] if "Incorta" in " ".join(d)]
+    IncortaAdapter().advise(data)
+    assert [f["recommendation"] for f in data["findings"]] == [
+        "Re-implement security in the target tool (Incorta session variables and security filters).",
+        "On a flat joined dataset the dimension part is repeated per fact row. Use the two-step SQL in the Insight "
+        "SQL tab (an insight-grain MV in Incorta).",
+        "Exclude them from dashboard filters (Incorta: a groupBy() level-based measure).", "Keep."]
+    assert [d[2] for d in data["decisions"]] == [
+        "Keep as is, or parameterise", "Rebuild RLS in Incorta",
+        "SQL views at the source, or in Incorta (MVs and formulas)", "Replicate them for sign-off, or fix them"]
+
+
+@pytest.mark.parametrize("name", PLANNED)
 def test_planned_target_capabilities_valid(name):
     folder = PKG / "targets" / name
     caps = yaml.safe_load((folder / "capabilities.yaml").read_text(encoding="utf-8"))
