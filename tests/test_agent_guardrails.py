@@ -1,5 +1,6 @@
-"""Agent guardrails: .claude/settings.json denies reads of client folders, and the commit hook blocks a commit when
-tools/check_client_names.py fails or the hook itself crashes (exit 2 is the only code that blocks in Claude Code)."""
+"""Agent guardrails: .claude/settings.json denies reads of client folders, and the Bash hook blocks a commit when
+tools/check_client_names.py fails, a search that walks the whole working tree (client folders included), and any
+command when the hook itself crashes (exit 2 is the only code that blocks in Claude Code)."""
 from __future__ import annotations
 
 import json
@@ -58,3 +59,18 @@ def test_hook_allows_chained_non_commit():
 
 def test_hook_blocks_on_crash():
     assert _run_hook("this is not json").returncode == 2
+
+
+def test_hook_blocks_recursive_grep():
+    for cmd in ("grep -rn foo .", "cd x && grep -R foo", "grep --recursive foo .", "ls; grep -rli foo ."):
+        assert _run_hook(_bash(cmd)).returncode == 2, cmd
+
+
+def test_hook_blocks_rg_no_ignore():
+    for cmd in ("rg --no-ignore foo", "rg -u foo", "cd x && rg -uu foo", "findstr /s foo *.py", "findstr /S /I foo *"):
+        assert _run_hook(_bash(cmd)).returncode == 2, cmd
+
+
+def test_hook_allows_git_grep():
+    for cmd in ("git grep -n foo", "grep -n foo tests/conftest.py", "rg foo pbi_insights", "git log | grep -i fix"):
+        assert _run_hook(_bash(cmd)).returncode == 0, cmd

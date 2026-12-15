@@ -28,6 +28,8 @@ Sort today's code into three layers that only connect one way: **source** (readi
 3. Check that the Incorta snapshot exists: `ls tests/corpus/_golden/*.json | wc -l`. If it prints 0, run `timeout 300 python tools/corpus.py golden` on `main` first. It is git-ignored, so nothing is committed.
 4. Check the layout test's tag: `git tag -l v0.2.0`. If nothing prints, `test_incorta_workbook_layout.py` skips itself; just note it.
 
+**Known failures before Phase A:** `test_explain_llm.py::test_web_app_passes_the_checkbox` (em dash decoding on the web page; fails on main too; fix later on its own branch).
+
 ## The check every task uses
 
 From A1 on there are two snapshots per corpus file:
@@ -173,7 +175,7 @@ In Claude Code only exit 2 blocks a tool call. Any other non-zero exit, or a cra
 **Files:** Modify `pbi_insights/report/workbook.py` only. Tests: `tests/test_incorta_workbook_layout.py`, `tests/test_plan_sheet_incorta.py`; create `tests/test_workbook_neutral.py`.
 
 **What to change:**
-- Remove the duplicate columns "Incorta class" and "Why MV" (Tabs sheet), "Incorta formula" (both Measures sheet variants) and "Incorta" (Insights sheet) from `report/workbook.py`. They already exist in the Incorta Workbook ("Incorta Tabs", "Incorta Measures", "Incorta Insights"), so nothing is added there and no `report/xlsx.py` is created.
+- Remove the duplicate columns "Incorta class" and "Why MV" (Tabs sheet), "Incorta formula" (both Measures sheet variants) and "Incorta" (Build Plan sheet) from `report/workbook.py`. They already exist in the Incorta Workbook ("Incorta Tabs", "Incorta Measures", "Incorta Insights"), so nothing is added there and no `report/xlsx.py` is created.
 - Replace the Plan sheet's `incorta_package_line` text with a neutral pointer: "Each selected target's build is in its own package, next to this workbook (one folder and one zip per target)."
 - Rewrite the approach text "(an MV in Incorta)" (`workbook.py` ~line 42) to "(a pre-built table in the target)".
 
@@ -365,7 +367,7 @@ Break one of these and the change is rejected.
 
 1. **General for any .pbix.** Never put a report name, tab name, insight ID, client name or sample file name in code, tests, YAML, prompts, agent files, commit messages or PR text. A fix that helps only one report is not code. Make it a library entry or a review flag.
 2. **Correct or flagged, never guessed.** If DAX or M cannot be translated exactly, emit a review reason. Do not emit SQL that only looks right. An LLM may draft only the items the rules marked Needs design, and every draft is labelled `[DRAFT – NOT VERIFIED]`.
-3. **Client data stays where it is.** Never open, print or paste the contents of `samples/`, `uploads/`, `outputs/`, `decisions/`, `docs/private/`, `tests/private/`, `tests/corpus/_golden/` or `.env*`. Report counts and pass/fail only. Data rows and literals never go to an LLM.
+3. **Client data stays where it is.** Never open, print or paste the contents of `samples/`, `uploads/`, `outputs/`, `decisions/`, `docs/private/`, `tests/private/`, `tests/corpus/_golden/` or `.env*`. Report counts and pass/fail only. Data rows and literals never go to an LLM. Search code with git grep or the built-in search tool only; never a recursive grep, rg --no-ignore or findstr /s over the working tree.
 4. **The developer workbook stays target-neutral.** Target content goes only into that target's package. For example, the Incorta Workbook lives inside the Incorta package and is never shown on the front end.
 5. **Never commit to `main`.** Work on the feature branch the current plan names. Do not merge.
 6. **Edit files in place with small targeted edits.** No whole-file rewrites, no replacement zips, and no new files the task did not name.
@@ -648,3 +650,4 @@ Marks: [V] verified in the cited source, [I] inference, [U] standard practice no
 
 - **A1:** each corpus command builds only the layer it asks for (`run_layers` can build both from one parse; `run_one` and `_run_all` take `layer=`), so `--layer analysis` does not pay for the Incorta build. The analysis layer also drops `summary.seconds` (the run's duration), besides `generated_at` and decision dates.
 - **A2:** the adapter interface adds `title`, `warnings(plan)` and `summary(plan, package)`, so the Incorta-only warning and summary code leaves the loop in `run()`. `Options.targets` is kept out of `data["options"]`, so the analysis snapshot and the inventory JSON stay the same.
+- **A3:** Plan sheet one-liner still keyed on `data['incorta']`; make it generic when a second target exists.
