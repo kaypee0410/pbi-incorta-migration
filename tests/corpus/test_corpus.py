@@ -26,3 +26,15 @@ def test_planner_output_matches_golden(sample):
     result = corpus._run_all([sample], workers=1, check_data=True)[0]
     differences = corpus.compare(result)
     assert not differences, "\n".join(differences)
+
+
+# the target-neutral layer (pipeline.analyze): written by `python tools/corpus.py golden --layer analysis`
+ANALYSIS = [f for f in corpus.sample_files() if (corpus.GOLDEN / "analysis" / f"{f.name}.json").is_file()]
+
+
+@pytest.mark.skipif(not ANALYSIS, reason="no analysis snapshot in tests/corpus/_golden/analysis/")
+@pytest.mark.parametrize("sample", ANALYSIS, ids=[f"file{i}" for i in range(1, len(ANALYSIS) + 1)])
+def test_analysis_layer_matches_golden(sample):
+    result = corpus._run_all([sample], workers=1, check_data=True, layer="analysis")[0]
+    differences = corpus.compare(result, layer="analysis")
+    assert not differences, "\n".join(differences)

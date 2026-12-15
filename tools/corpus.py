@@ -13,6 +13,8 @@
                                            # a finished file is not asked again unless --refresh; --saved compares
                                            # from the saved CSVs only), then the evidence and
                                            # outputs/pattern_hits/reconcile.md (settings: .env.example)
+    golden / check / stable take --layer incorta (default) | analysis: the analysis layer is the target-neutral
+    pipeline.analyze output (without graph / naming / _ keys), in tests/corpus/_golden/analysis/.
 
 The output is the Incorta build plan (homes, tab classes, schema prereqs, Incorta formulas, MV SQL, checks, decisions)
 after build_plan + classify_tabs, as canonical JSON, or the crash (step, error type, message). Volatile values (the
@@ -34,6 +36,7 @@ sys.path.insert(0, str(ROOT))
 SAMPLES = ROOT / "samples"
 GOLDEN = ROOT / "tests" / "corpus" / "_golden"
 SETTINGS_ENV = ("INCORTA_RESULT_SETS", "INCORTA_MULTI_FACT", "TAB_MV_REUSE_MIN", "PERIOD_MV_MAX_ROWS")
+LAYERS = ("incorta", "analysis")          # the Incorta build plan; the target-neutral pipeline.analyze output
 
 
 def sample_files(folder: Path = SAMPLES) -> list[Path]:
@@ -52,32 +55,72 @@ def _strip_volatile(plan: dict) -> dict:
     return plan
 
 
-def run_one(path: str | Path, check_data: bool = True) -> dict:
-    """One file -> {"file", "status": "runs" | "crash", "crash": {step, type, message}, "summary", "plan"}."""
+def _strip_volatile_analysis(a: dict) -> dict:
+    """The run's time and duration; analysis decisions are rows (lists), so only dict items can carry a date."""
+    for k in ("generated_at", "seconds"):
+        (a.get("summary") or {}).pop(k, None)
+    a.pop("generated_at", None)
+    for d in a.get("decisions") or []:
+        if isinstance(d, dict):
+            d.pop("date", None)
+    return a
+
+
+def _crash(ex: Exception, step: str) -> dict:
+    tb = traceback.extract_tb(ex.__traceback__)
+    where = next((f"{Path(f.filename).name}:{f.name}" for f in reversed(tb) if "pbi_insights" in f.filename), "")
+    return {"step": step, "type": type(ex).__name__, "message": str(ex)[:500], "where": where}
+
+
+def _empty(name: str, layer: str) -> dict:
+    out = {"file": name, "status": "runs", "crash": None}
+    out.update({"summary": {}, "plan": None} if layer == "incorta" else {"analysis": None})
+    return out
+
+
+def run_layers(path: str | Path, check_data: bool = True, layers=LAYERS) -> dict[str, dict]:
+    """One file, parsed once -> {layer: result}. incorta: {"file", "status": "runs" | "crash", "crash": {step, type,
+    message, where}, "summary", "plan"}; analysis: {"file", "status", "crash", "analysis"} (pipeline.analyze without
+    graph / naming / _ keys, volatile values left out). A crash in analyze is recorded in every layer."""
     for k in SETTINGS_ENV:                    # the defaults, whatever the developer's .env says
         os.environ.pop(k, None)
     from pbi_insights.incorta.plan import build_plan
     from pbi_insights.pipeline import Options, analyze
     path = Path(path)
-    out = {"file": path.name, "status": "runs", "crash": None, "summary": {}, "plan": None}
-    step = "analyze"
+    outs = {layer: _empty(path.name, layer) for layer in layers}
     try:
         data = analyze(path, Options())
-        s = data["summary"]
-        out["summary"] = {"tabs": s.get("tabs"), "data_insights": s.get("data_insights"),
-                          "measures": s.get("measures"), "warnings": list(s.get("warnings") or [])}
-        step = "build_plan"
-        plan = build_plan(data, report_name=path.stem, check_data=check_data, classify=True)
-        out["plan"] = _strip_volatile(_canon(plan))
     except Exception as ex:  # noqa: BLE001 - a crash is part of the golden output
-        tb = traceback.extract_tb(ex.__traceback__)
-        where = next((f"{Path(f.filename).name}:{f.name}" for f in reversed(tb) if "pbi_insights" in f.filename), "")
-        out["status"] = "crash"
-        out["crash"] = {"step": step, "type": type(ex).__name__, "message": str(ex)[:500], "where": where}
-    return out
+        for out in outs.values():
+            out["status"], out["crash"] = "crash", _crash(ex, "analyze")
+        return outs
+    if "analysis" in outs:                    # before build_plan, which may add to `data`
+        out = outs["analysis"]
+        try:
+            out["analysis"] = _strip_volatile_analysis(_canon(
+                {k: v for k, v in data.items() if k not in ("graph", "naming") and not str(k).startswith("_")}))
+        except Exception as ex:  # noqa: BLE001
+            out["status"], out["crash"] = "crash", _crash(ex, "analysis_json")
+    if "incorta" in outs:
+        out, step = outs["incorta"], "analyze"
+        try:
+            s = data["summary"]
+            out["summary"] = {"tabs": s.get("tabs"), "data_insights": s.get("data_insights"),
+                              "measures": s.get("measures"), "warnings": list(s.get("warnings") or [])}
+            step = "build_plan"
+            plan = build_plan(data, report_name=path.stem, check_data=check_data, classify=True)
+            out["plan"] = _strip_volatile(_canon(plan))
+        except Exception as ex:  # noqa: BLE001 - a crash is part of the golden output
+            out["status"], out["crash"] = "crash", _crash(ex, step)
+    return outs
 
 
-def _run_all(files, workers: int, check_data: bool, seed: str | None = None) -> list[dict]:
+def run_one(path: str | Path, check_data: bool = True, layer: str = "incorta") -> dict:
+    """One file -> the result of one layer (see run_layers)."""
+    return run_layers(path, check_data, (layer,))[layer]
+
+
+def _run_all(files, workers: int, check_data: bool, seed: str | None = None, layer: str = "incorta") -> list[dict]:
     """Each file in its own worker process. `seed` sets PYTHONHASHSEED for the workers (the `stable` command runs two
     seeds and compares); None leaves the environment as it is: the output must not depend on the string hash."""
     old = os.environ.get("PYTHONHASHSEED")
@@ -85,14 +128,14 @@ def _run_all(files, workers: int, check_data: bool, seed: str | None = None) -> 
         os.environ["PYTHONHASHSEED"] = str(seed)
     try:
         with cf.ProcessPoolExecutor(max_workers=max(1, workers)) as ex:
-            futs = {ex.submit(run_one, str(f), check_data): f for f in files}
+            futs = {ex.submit(run_one, str(f), check_data, layer): f for f in files}
             res = {}
             for fut in cf.as_completed(futs):
                 f = futs[fut]
                 try:
                     res[f] = fut.result()
                 except Exception as e:  # noqa: BLE001 - the worker died (memory ...)
-                    res[f] = {"file": f.name, "status": "crash", "summary": {}, "plan": None,
+                    res[f] = {**_empty(f.name, layer), "status": "crash",
                               "crash": {"step": "process", "type": type(e).__name__, "message": str(e)[:500],
                                         "where": ""}}
                 print(f"  done {f.name}: {res[f]['status']}", flush=True)
@@ -105,14 +148,15 @@ def _run_all(files, workers: int, check_data: bool, seed: str | None = None) -> 
                 os.environ["PYTHONHASHSEED"] = old
 
 
-def golden_path(name: str) -> Path:
-    return GOLDEN / f"{name}.json"
+def golden_path(name: str, layer: str = "incorta") -> Path:
+    return (GOLDEN / "analysis" if layer == "analysis" else GOLDEN) / f"{name}.json"
 
 
-def write_golden(results: list[dict]) -> None:
-    GOLDEN.mkdir(parents=True, exist_ok=True)
+def write_golden(results: list[dict], layer: str = "incorta") -> None:
     for r in results:
-        golden_path(r["file"]).write_text(json.dumps(r, indent=1, sort_keys=True, ensure_ascii=False), encoding="utf-8")
+        p = golden_path(r["file"], layer)
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(json.dumps(r, indent=1, sort_keys=True, ensure_ascii=False), encoding="utf-8")
 
 
 def diff(a, b, path: str = "", out: list | None = None, limit: int = 20) -> list[str]:
@@ -138,8 +182,8 @@ def diff(a, b, path: str = "", out: list | None = None, limit: int = 20) -> list
     return out
 
 
-def compare(result: dict) -> list[str]:
-    g = golden_path(result["file"])
+def compare(result: dict, layer: str = "incorta") -> list[str]:
+    g = golden_path(result["file"], layer)
     if not g.exists():
         return [f"no golden file for {result['file']}"]
     return diff(json.loads(g.read_text(encoding="utf-8")), result)
@@ -276,6 +320,9 @@ def main(argv=None) -> int:
     ap.add_argument("--samples", default=str(SAMPLES), help="folder of the Power BI files (default: samples/)")
     ap.add_argument("--golden", default="", help="golden folder (default: tests/corpus/_golden/)")
     ap.add_argument("--seeds", default="1,2", help="stable: the two PYTHONHASHSEED values (default 1,2)")
+    ap.add_argument("--layer", choices=LAYERS, default="incorta",
+                    help="golden / check / stable: the Incorta build plan (default) or the target-neutral analysis "
+                         "(tests/corpus/_golden/analysis/)")
     args = ap.parse_args(argv)
     global GOLDEN
     if args.golden:
@@ -315,8 +362,8 @@ def main(argv=None) -> int:
         return 0
     if args.command == "stable":
         s1, s2 = args.seeds.split(",")
-        a = _run_all(files, args.workers, not args.no_check_data, seed=s1)
-        b = _run_all(files, args.workers, not args.no_check_data, seed=s2)
+        a = _run_all(files, args.workers, not args.no_check_data, seed=s1, layer=args.layer)
+        b = _run_all(files, args.workers, not args.no_check_data, seed=s2, layer=args.layer)
         bad = 0
         for x, y in zip(a, b):
             d = diff(x, y)
@@ -325,14 +372,17 @@ def main(argv=None) -> int:
                 print(f"    {line}")
             bad += bool(d)
         return 1 if bad else 0
-    results = _run_all(files, args.workers, not args.no_check_data)
+    results = _run_all(files, args.workers, not args.no_check_data, layer=args.layer)
     if args.command == "golden":
-        write_golden(results)
-        print_table(results)
+        write_golden(results, args.layer)
+        if args.layer == "incorta":
+            print_table(results)
+        else:
+            print(f"{len(results)} analysis files written, {sum(r['status'] == 'crash' for r in results)} crash(es)")
         return 0
     bad = 0
     for r in results:
-        d = compare(r)
+        d = compare(r, args.layer)
         print(f"{r['file']}: {'identical' if not d else 'DIFFERS'}")
         for line in d:
             print(f"    {line}")
