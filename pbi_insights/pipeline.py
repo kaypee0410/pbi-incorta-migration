@@ -214,10 +214,19 @@ def analyze(path: str | Path, options: Options | None = None, progress=None) -> 
             "sources": sources, "measures": measures, "plans": plans, "views": views, "findings": findings,
             "decisions": decisions, "checks": checks, "graph": planner.graph, "naming": planner.naming}
     errors: list[dict] = []
-    data["pattern_matches"] = TabModel(data).pattern_matches(errors)    # library patterns, no home
-    if errors:                                    # optional enrichment: the run goes on, each failure is listed
-        data["pattern_match_errors"] = sorted(errors, key=lambda e: (e["measure"], e["error"]))
-        log.warning("pattern matching failed on %d measure(s) or column(s): see pattern_match_errors", len(errors))
+    try:                                          # optional enrichment (AGENTS.md "Errors"): the run goes on
+        tabs = TabModel(data)
+    except Exception as e:                        # noqa: BLE001 - recorded in pattern_match_errors, never silent
+        tabs = None
+        errors.append({"step": "tab_model", "error": type(e).__name__})
+        log.warning("pattern matching skipped: the tab model could not be built (%s)", type(e).__name__)
+    data["pattern_matches"] = tabs.pattern_matches(errors) if tabs else {}    # library patterns, no home
+    if errors:                                    # each failure is listed
+        data["pattern_match_errors"] = sorted(errors, key=lambda e: (e.get("step", ""), e.get("measure", ""),
+                                                                     e["error"]))
+        if tabs:
+            log.warning("pattern matching failed on %d measure(s) or column(s): see pattern_match_errors",
+                        len(errors))
     return data
 
 

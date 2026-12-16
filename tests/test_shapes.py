@@ -58,3 +58,16 @@ def test_pattern_match_error_is_recorded(pbit, monkeypatch):
     assert "Big Stores" not in data["pattern_matches"]
     assert data["pattern_matches"]["Total"][0]["pattern_id"] == "aggregate"
     assert "period_to_date" in [m["pattern_id"] for m in data["pattern_matches"]["YTD"]]
+
+
+def test_tab_model_error_is_recorded(pbit, monkeypatch):
+    """Building the tab model raises: the run completes, pattern_matches is empty, the step is listed."""
+    from pbi_insights.analyze.tabs import TabModel
+
+    def broken(self):
+        raise RuntimeError("tab model failed")
+
+    monkeypatch.setattr(TabModel, "usage", broken)
+    data = analyze(pbit, Options())
+    assert data["pattern_matches"] == {}
+    assert data["pattern_match_errors"] == [{"step": "tab_model", "error": "RuntimeError"}]
