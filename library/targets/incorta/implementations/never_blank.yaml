@@ -1,0 +1,6 @@
+# Incorta implementation of pattern never_blank (library/patterns/never_blank.yaml), merged by the loader.
+implementations:
+  - layer: result_set
+    incorta: "(b) a result set on the dimension list instead of the fact, to copy Power BI"
+    sql_template: null
+    result_set: "the dimension's members LEFT JOIN the fact's result"

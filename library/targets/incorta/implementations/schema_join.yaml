@@ -1,0 +1,6 @@
+# Incorta implementation of pattern schema_join (library/patterns/schema_prereq.yaml), merged by the loader.
+implementations:
+  - layer: physical_formula
+    incorta: "a join between the values' columns and the target columns"
+    sql_template: null
+    result_set: null

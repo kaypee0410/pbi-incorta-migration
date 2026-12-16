@@ -1,0 +1,6 @@
+# Incorta implementation of pattern bridge_mv (library/patterns/mv_only.yaml), merged by the loader.
+implementations:
+  - layer: mv
+    incorta: "<near>_<far>_BRIDGE_MV: SELECT DISTINCT key FROM both ends (UNION)"
+    sql_template: null
+    result_set: null

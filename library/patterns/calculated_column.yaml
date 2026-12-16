@@ -12,11 +12,6 @@ patterns:
     home: schema_formula
     reason: "row-level logic; a physical schema formula column may not aggregate"
     needs_check: false
-    implementations:
-      - layer: physical_formula
-        incorta: "physical schema formula column"
-        sql_template: null
-        result_set: null
     texts:
       detail: "row-level expression"
     known_differences:
@@ -35,11 +30,6 @@ patterns:
     home: mv
     reason: "Incorta does not allow aggregation functions in a physical schema formula column"
     needs_check: false
-    implementations:
-      - layer: mv
-        incorta: "MV column"
-        sql_template: null
-        result_set: null
     texts:
       detail: "aggregates: {items}"
       why_mv_default: "calculated column needs an MV"

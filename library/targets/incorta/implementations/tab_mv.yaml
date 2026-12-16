@@ -1,0 +1,6 @@
+# Incorta implementation of pattern tab_mv (library/patterns/multi_fact.yaml), merged by the loader.
+implementations:
+  - layer: mv
+    incorta: "<TAB>_TAB_MV designed by hand (one row per the tab's grain, the measures per fact joined on the shared columns)"
+    sql_template: tab_mv_header
+    result_set: null

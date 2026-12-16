@@ -1,0 +1,6 @@
+# Incorta implementation of pattern calc_column_row (library/patterns/calculated_column.yaml), merged by the loader.
+implementations:
+  - layer: physical_formula
+    incorta: "physical schema formula column"
+    sql_template: null
+    result_set: null

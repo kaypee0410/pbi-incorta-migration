@@ -1,0 +1,10 @@
+# Incorta implementation of pattern stack (library/patterns/multi_fact.yaml), merged by the loader.
+implementations:
+  - layer: mv
+    incorta: "<F1>_<F2>_STACK_MV: UNION ALL of the facts' rows with Source_Fact, shared keys, <F>_<col> parts"
+    sql_template: null
+    result_set: null
+  - layer: insight
+    incorta: "a part is sum(<F>_<col>); counts, distinct counts, averages and min / max add Source_Fact = '<F>'"
+    sql_template: null
+    result_set: "rank, cumulative and measures waiting for a decision: a result set over the stack"

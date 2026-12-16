@@ -11,11 +11,6 @@ patterns:
       - "the insight's measures aggregate one fact, which the dimension filters in Power BI"
       - "not when the insight's base is the dimension, nor when every measure ignores the dimension"
       - "a Total counts only when it clears the dimension's fixed columns (RelGraph.removal)"
-    implementations:
-      - layer: result_set
-        incorta: "(b) a result set on the dimension list instead of the fact, to copy Power BI"
-        sql_template: null
-        result_set: "the dimension's members LEFT JOIN the fact's result"
     texts:
       topic: "{dim} rows without {fact} rows (never-blank measures)"
       text: "Incorta lists only {dim} values with {fact} rows; Power BI also lists the {count}{dim} rows without, because {measures} {verb} never blank."

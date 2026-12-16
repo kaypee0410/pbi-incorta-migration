@@ -15,15 +15,6 @@ patterns:
       - "no Total, Scalar, TimeShift, Rank, Lookup, CorrAgg or Review inside the measure (else finished values)"
       - "a part the MV's extra grain columns split only partly has no sum / max: finished values"
       - "rows with no split part drop out of the MV: each measure must be blank there, as Power BI hides it"
-    implementations:
-      - layer: mv
-        incorta: "one MV per insight grain: ratio _num / _den, average _sum / _cnt, MIN / MAX kept, a distinct count's key in the grain + _has"
-        sql_template: null
-        result_set: null
-      - layer: insight
-        incorta: "sum() of a part the extra grain columns split, max() of one they repeat"
-        sql_template: null
-        result_set: null
     checks:
       single_select_cause: "an insight MV stores finished values (no additive form): its dashboard filters become single-select"
       single_select_issue: "{mv} stores finished values of {measures} (no additive form): they do not add up over {columns}"

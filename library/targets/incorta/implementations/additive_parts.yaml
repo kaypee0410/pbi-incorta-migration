@@ -1,0 +1,10 @@
+# Incorta implementation of pattern additive_parts (library/patterns/additive_parts.yaml), merged by the loader.
+implementations:
+  - layer: mv
+    incorta: "one MV per insight grain: ratio _num / _den, average _sum / _cnt, MIN / MAX kept, a distinct count's key in the grain + _has"
+    sql_template: null
+    result_set: null
+  - layer: insight
+    incorta: "sum() of a part the extra grain columns split, max() of one they repeat"
+    sql_template: null
+    result_set: null

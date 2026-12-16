@@ -1,0 +1,6 @@
+# Incorta implementation of pattern blocked (library/patterns/decide.yaml), merged by the loader.
+implementations:
+  - layer: insight
+    incorta: "(its own home, after the decision)"
+    sql_template: null
+    result_set: null

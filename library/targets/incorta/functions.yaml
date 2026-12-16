@@ -1,0 +1,697 @@
+# Incorta per DAX function, merged into library/functions.yaml by the loader (pbi_insights/library, load("incorta")):
+# `incorta` (the Incorta formula; null: none), `spark_sql` (the MV's Spark SQL), `layers` (where Incorta can compute it:
+# physical_formula, business_view, insight, result_set, mv; capabilities.yaml), `implicit.incorta_function`.
+# Placeholders: {x} a column, {expr} a row expression, {date} the date column.
+version: 1
+functions:
+  ABS:
+    incorta: "abs({x})"
+    spark_sql: "ABS({x})"
+    layers: [physical_formula, business_view, insight, result_set, mv]
+  ADDCOLUMNS:
+    incorta: null
+    spark_sql: null
+    layers: []
+  ALL:
+    incorta: "sum({x}, groupBy({kept columns}))"
+    spark_sql: "{AGG}({x}) OVER (PARTITION BY {kept columns})"
+    layers: [business_view, insight, result_set, mv]
+  ALLCROSSFILTERED:
+    incorta: null
+    spark_sql: null
+    layers: [business_view, insight, result_set, mv]
+  ALLEXCEPT:
+    incorta: "sum({x}, groupBy({kept columns}))"
+    spark_sql: "{AGG}({x}) OVER (PARTITION BY {kept columns})"
+    layers: [business_view, insight, result_set, mv]
+  ALLNOBLANKROW:
+    incorta: null
+    spark_sql: null
+    layers: [business_view, insight, result_set, mv]
+  ALLSELECTED:
+    incorta: "sum({x}, groupBy({kept columns}))"
+    spark_sql: null
+    layers: [business_view, insight, result_set, mv]
+  AND:
+    incorta: "and({a}, {b})"
+    spark_sql: "{a} AND {b}"
+    layers: [physical_formula, business_view, insight, result_set, mv]
+  APPROXIMATEDISTINCTCOUNT:
+    incorta: "distinct({x})"
+    spark_sql: null
+    layers: [business_view, insight, result_set, mv]
+  AVERAGE:
+    incorta: "average({x})"
+    spark_sql: "AVG({x})"
+    layers: [business_view, insight, result_set, mv]
+    implicit: {incorta_function: "average()"}
+  AVERAGEX:
+    incorta: "average({expr})"
+    spark_sql: "AVG({expr})"
+    layers: [business_view, insight, result_set, mv]
+  BLANK:
+    incorta: "null"
+    spark_sql: "NULL"
+    layers: [physical_formula, business_view, insight, result_set, mv]
+  CALCULATE:
+    incorta: "{agg}(if({filter}, {x}, null))"
+    spark_sql: "{AGG}(CASE WHEN {filter} THEN {x} END)"
+    layers: [business_view, insight, result_set, mv]
+  CALCULATETABLE:
+    incorta: null
+    spark_sql: null
+    layers: [business_view, insight, result_set, mv]
+  CALENDAR:
+    incorta: null
+    spark_sql: null
+    layers: [physical_formula, business_view, insight, result_set, mv]
+  CALENDARAUTO:
+    incorta: null
+    spark_sql: null
+    layers: [physical_formula, business_view, insight, result_set, mv]
+  CEILING:
+    incorta: null
+    spark_sql: null
+    layers: [physical_formula, business_view, insight, result_set, mv]
+  CLOSINGBALANCEMONTH:
+    incorta: null
+    spark_sql: null
+    layers: [insight, mv]
+  CLOSINGBALANCEQUARTER:
+    incorta: null
+    spark_sql: null
+    layers: [insight, mv]
+  CLOSINGBALANCEYEAR:
+    incorta: null
+    spark_sql: null
+    layers: [insight, mv]
+  COALESCE:
+    incorta: "if(isNull({a}), {b}, {a})"
+    spark_sql: "COALESCE({a}, {b})"
+    layers: [physical_formula, business_view, insight, result_set, mv]
+  CONCATENATE:
+    incorta: "concat({a}, {b})"
+    spark_sql: "CONCAT({a}, {b})"
+    layers: [physical_formula, business_view, insight, result_set, mv]
+  CONCATENATEX:
+    incorta: null
+    spark_sql: null
+    layers: [physical_formula, business_view, insight, result_set, mv]
+  CONTAINS:
+    incorta: null
+    spark_sql: null
+    layers: [physical_formula, business_view, insight, result_set, mv]
+  CONTAINSSTRING:
+    incorta: null
+    spark_sql: null
+    layers: [physical_formula, business_view, insight, result_set, mv]
+  COUNT:
+    incorta: "count({x})"
+    spark_sql: "COUNT({x})"
+    layers: [business_view, insight, result_set, mv]
+    implicit: {incorta_function: "count()"}
+  COUNTA:
+    incorta: "count({x})"
+    spark_sql: "COUNT({x})"
+    layers: [business_view, insight, result_set, mv]
+  COUNTAX:
+    incorta: "count({expr})"
+    spark_sql: "COUNT({expr})"
+    layers: [business_view, insight, result_set, mv]
+  COUNTBLANK:
+    incorta: "sum(if(isNull({x}), 1, 0))"
+    spark_sql: null
+    layers: [business_view, insight, result_set, mv]
+  COUNTROWS:
+    incorta: "count({table key})"
+    spark_sql: "COUNT(*)"
+    layers: [business_view, insight, result_set, mv]
+  COUNTX:
+    incorta: "count({expr})"
+    spark_sql: "COUNT({expr})"
+    layers: [business_view, insight, result_set, mv]
+  CROSSFILTER:
+    incorta: null
+    spark_sql: null
+    layers: [mv]
+  CROSSJOIN:
+    incorta: null
+    spark_sql: null
+    layers: [mv]
+  DATATABLE:
+    incorta: null
+    spark_sql: null
+    layers: [mv]
+  DATE:
+    incorta: "date({y}, {m}, {d})"
+    spark_sql: null
+    layers: [physical_formula, business_view, insight, result_set, mv]
+  DATEADD:
+    incorta: "ago({date}, {rollBack}, {DATEPART})"
+    spark_sql: "add_months({date}, {months}) (prior-period MV, sql/prior_period_block.sql)"
+    layers: [insight, mv]
+  DATEDIFF:
+    incorta: null
+    spark_sql: null
+    layers: [physical_formula, business_view, insight, result_set, mv]
+  DATESBETWEEN:
+    incorta: null
+    spark_sql: null
+    layers: [insight, mv]
+  DATESINPERIOD:
+    incorta: null
+    spark_sql: null
+    layers: [insight, mv]
+  DATESMTD:
+    incorta: "toDate({date}, \"Month\")"
+    spark_sql: null
+    layers: [insight, mv]
+  DATESQTD:
+    incorta: "toDate({date}, \"Quarter\")"
+    spark_sql: null
+    layers: [insight, mv]
+  DATESYTD:
+    incorta: "toDate({date}, \"Year\")"
+    spark_sql: null
+    layers: [insight, mv]
+  DAY:
+    incorta: "day({x})"
+    spark_sql: "DAY({x})"
+    layers: [physical_formula, business_view, insight, result_set, mv]
+  DISTINCT:
+    incorta: null
+    spark_sql: null
+    layers: [business_view, insight, result_set, mv]
+  DISTINCTCOUNT:
+    incorta: "distinct({x})"
+    spark_sql: "COUNT(DISTINCT {x})"
+    layers: [business_view, insight, result_set, mv]
+    implicit: {incorta_function: "distinct()"}
+  DISTINCTCOUNTNOBLANK:
+    incorta: "distinct({x})"
+    spark_sql: "COUNT(DISTINCT {x})"
+    layers: [business_view, insight, result_set, mv]
+  DIVIDE:
+    incorta: "if({den} != 0, {num} / {den}, {alternate})"
+    spark_sql: "CASE WHEN {den} <> 0 THEN {num} / {den} END"
+    layers: [physical_formula, business_view, insight, result_set, mv]
+  EARLIER:
+    incorta: null
+    spark_sql: null
+    layers: [physical_formula, business_view, insight, result_set, mv]
+  EARLIEST:
+    incorta: null
+    spark_sql: null
+    layers: [physical_formula, business_view, insight, result_set, mv]
+  EDATE:
+    incorta: null
+    spark_sql: null
+    layers: [physical_formula, business_view, insight, result_set, mv]
+  ENDOFMONTH:
+    incorta: null
+    spark_sql: null
+    layers: [insight, mv]
+  ENDOFQUARTER:
+    incorta: null
+    spark_sql: null
+    layers: [insight, mv]
+  ENDOFYEAR:
+    incorta: null
+    spark_sql: null
+    layers: [insight, mv]
+  EOMONTH:
+    incorta: null
+    spark_sql: null
+    layers: [physical_formula, business_view, insight, result_set, mv]
+  EXCEPT:
+    incorta: null
+    spark_sql: null
+    layers: [mv]
+  EXP:
+    incorta: null
+    spark_sql: null
+    layers: [physical_formula, business_view, insight, result_set, mv]
+  "FALSE":
+    incorta: null
+    spark_sql: null
+    layers: [physical_formula, business_view, insight, result_set, mv]
+  FILTER:
+    incorta: "if({condition}, ...)"
+    spark_sql: null
+    layers: [business_view, insight, result_set, mv]
+  FILTERS:
+    incorta: null
+    spark_sql: null
+    layers: []
+  FIND:
+    incorta: null
+    spark_sql: null
+    layers: [physical_formula, business_view, insight, result_set, mv]
+  FIRSTDATE:
+    incorta: null
+    spark_sql: null
+    layers: [insight, mv]
+  FLOOR:
+    incorta: null
+    spark_sql: null
+    layers: [physical_formula, business_view, insight, result_set, mv]
+  FORMAT:
+    incorta: "formatDate({x}, '{java pattern}')"
+    spark_sql: null
+    layers: [physical_formula, business_view, insight, result_set, mv]
+  GENERATE:
+    incorta: null
+    spark_sql: null
+    layers: [mv]
+  GENERATEALL:
+    incorta: null
+    spark_sql: null
+    layers: [mv]
+  GENERATESERIES:
+    incorta: null
+    spark_sql: null
+    layers: [mv]
+  GROUPBY:
+    incorta: null
+    spark_sql: null
+    layers: []
+  HASONEFILTER:
+    incorta: null
+    spark_sql: null
+    layers: []
+  HASONEVALUE:
+    incorta: null
+    spark_sql: null
+    layers: []
+  HOUR:
+    incorta: null
+    spark_sql: null
+    layers: [physical_formula, business_view, insight, result_set, mv]
+  IF:
+    incorta: "if({cond}, {then}, {else})"
+    spark_sql: "CASE WHEN {cond} THEN {then} ELSE {else} END"
+    layers: [physical_formula, business_view, insight, result_set, mv]
+  IFERROR:
+    incorta: "if(isNull({x}), {alternate}, {x})"
+    spark_sql: null
+    layers: [physical_formula, business_view, insight, result_set, mv]
+  IN:
+    incorta: "inList({x}, {values})"
+    spark_sql: "{x} IN ({values})"
+    layers: [physical_formula, business_view, insight, result_set, mv]
+  INT:
+    incorta: null
+    spark_sql: null
+    layers: [physical_formula, business_view, insight, result_set, mv]
+  INTERSECT:
+    incorta: null
+    spark_sql: null
+    layers: [mv]
+  ISBLANK:
+    incorta: "isNull({x})"
+    spark_sql: "{x} IS NULL"
+    layers: [physical_formula, business_view, insight, result_set, mv]
+  ISONORAFTER:
+    incorta: null
+    spark_sql: null
+    layers: [result_set, mv]
+  ISCROSSFILTERED:
+    incorta: null
+    spark_sql: null
+    layers: []
+  ISERROR:
+    incorta: null
+    spark_sql: null
+    layers: [physical_formula, business_view, insight, result_set, mv]
+  ISFILTERED:
+    incorta: null
+    spark_sql: null
+    layers: []
+  ISINSCOPE:
+    incorta: null
+    spark_sql: null
+    layers: []
+  ISNUMBER:
+    incorta: null
+    spark_sql: null
+    layers: [physical_formula, business_view, insight, result_set, mv]
+  ISTEXT:
+    incorta: null
+    spark_sql: null
+    layers: [physical_formula, business_view, insight, result_set, mv]
+  KEEPFILTERS:
+    incorta: null
+    spark_sql: null
+    layers: [business_view, insight, result_set, mv]
+  LASTDATE:
+    incorta: null
+    spark_sql: null
+    layers: [insight, mv]
+  LEFT:
+    incorta: "substring({x}, 0, {n})"
+    spark_sql: null
+    layers: [physical_formula, business_view, insight, result_set, mv]
+  LEN:
+    incorta: "length({x})"
+    spark_sql: "LENGTH({x})"
+    layers: [physical_formula, business_view, insight, result_set, mv]
+  LN:
+    incorta: null
+    spark_sql: null
+    layers: [physical_formula, business_view, insight, result_set, mv]
+  LOG10:
+    incorta: null
+    spark_sql: null
+    layers: [physical_formula, business_view, insight, result_set, mv]
+  LOOKUPVALUE:
+    incorta: "lookup({result}, {key}, {value})"
+    spark_sql: "(SELECT {result} FROM {table} WHERE {key} = {value})"
+    layers: [physical_formula, business_view, insight, result_set, mv]
+  LOWER:
+    incorta: "lower({x})"
+    spark_sql: "LOWER({x})"
+    layers: [physical_formula, business_view, insight, result_set, mv]
+  MAX:
+    incorta: "max({x})"
+    spark_sql: "MAX({x})"
+    layers: [business_view, insight, result_set, mv]
+    implicit: {incorta_function: "max()"}
+  MAXA:
+    incorta: null
+    spark_sql: null
+    layers: [physical_formula, business_view, insight, result_set, mv]
+  MAXX:
+    incorta: "max({expr})"
+    spark_sql: "MAX({expr})"
+    layers: [business_view, insight, result_set, mv]
+  MEDIAN:
+    incorta: "median({x})"
+    spark_sql: "PERCENTILE_CONT(0.5) WITHIN GROUP (ORDER BY {x})"
+    layers: [business_view, insight, result_set, mv]
+    implicit: {incorta_function: "median()"}
+  MEDIANX:
+    incorta: "median({expr})"
+    spark_sql: null
+    layers: [business_view, insight, result_set, mv]
+  MID:
+    incorta: null
+    spark_sql: null
+    layers: [physical_formula, business_view, insight, result_set, mv]
+  MIN:
+    incorta: "min({x})"
+    spark_sql: "MIN({x})"
+    layers: [business_view, insight, result_set, mv]
+    implicit: {incorta_function: "min()"}
+  MINA:
+    incorta: null
+    spark_sql: null
+    layers: [physical_formula, business_view, insight, result_set, mv]
+  MINUTE:
+    incorta: null
+    spark_sql: null
+    layers: [physical_formula, business_view, insight, result_set, mv]
+  MINX:
+    incorta: "min({expr})"
+    spark_sql: "MIN({expr})"
+    layers: [business_view, insight, result_set, mv]
+  MOD:
+    incorta: null
+    spark_sql: null
+    layers: [physical_formula, business_view, insight, result_set, mv]
+  MONTH:
+    incorta: "month({x})"
+    spark_sql: "MONTH({x})"
+    layers: [physical_formula, business_view, insight, result_set, mv]
+  NATURALINNERJOIN:
+    incorta: null
+    spark_sql: null
+    layers: [mv]
+  NATURALLEFTOUTERJOIN:
+    incorta: null
+    spark_sql: null
+    layers: [mv]
+  NEXTDAY:
+    incorta: null
+    spark_sql: null
+    layers: [insight, mv]
+  NEXTMONTH:
+    incorta: "ago({date}, -1, \"MONTH\")"
+    spark_sql: null
+    layers: [insight, mv]
+  NEXTQUARTER:
+    incorta: "ago({date}, -1, \"QUARTER\")"
+    spark_sql: null
+    layers: [insight, mv]
+  NEXTYEAR:
+    incorta: "ago({date}, -1, \"YEAR\")"
+    spark_sql: null
+    layers: [insight, mv]
+  NOT:
+    incorta: "not({x})"
+    spark_sql: "NOT {x}"
+    layers: [physical_formula, business_view, insight, result_set, mv]
+  NOW:
+    incorta: null
+    spark_sql: null
+    layers: [physical_formula, business_view, insight, result_set, mv]
+  OPENINGBALANCEMONTH:
+    incorta: null
+    spark_sql: null
+    layers: [insight, mv]
+  OPENINGBALANCEQUARTER:
+    incorta: null
+    spark_sql: null
+    layers: [insight, mv]
+  OPENINGBALANCEYEAR:
+    incorta: null
+    spark_sql: null
+    layers: [insight, mv]
+  OR:
+    incorta: "or({a}, {b})"
+    spark_sql: "{a} OR {b}"
+    layers: [physical_formula, business_view, insight, result_set, mv]
+  PARALLELPERIOD:
+    incorta: "ago({date}, {rollBack}, {DATEPART})"
+    spark_sql: null
+    layers: [insight, mv]
+  PATH:
+    incorta: null
+    spark_sql: null
+    layers: [insight, mv]
+  PATHCONTAINS:
+    incorta: "descendantOf({field}, {value})"
+    spark_sql: null
+    layers: [insight, mv]
+  PATHITEM:
+    incorta: null
+    spark_sql: null
+    layers: [insight, mv]
+  PATHITEMREVERSE:
+    incorta: null
+    spark_sql: null
+    layers: [insight, mv]
+  PATHLENGTH:
+    incorta: null
+    spark_sql: null
+    layers: [insight, mv]
+  POWER:
+    incorta: null
+    spark_sql: null
+    layers: [physical_formula, business_view, insight, result_set, mv]
+  PREVIOUSDAY:
+    incorta: null
+    spark_sql: null
+    layers: [insight, mv]
+  PREVIOUSMONTH:
+    incorta: "ago({date}, 1, \"MONTH\")"
+    spark_sql: null
+    layers: [insight, mv]
+  PREVIOUSQUARTER:
+    incorta: "ago({date}, 1, \"QUARTER\")"
+    spark_sql: null
+    layers: [insight, mv]
+  PREVIOUSYEAR:
+    incorta: "ago({date}, 1, \"YEAR\")"
+    spark_sql: null
+    layers: [insight, mv]
+  QUARTER:
+    incorta: null
+    spark_sql: "QUARTER({x})"
+    layers: [physical_formula, business_view, insight, result_set, mv]
+  RANKX:
+    incorta: "rank(groupBy({columns}), orderBy({measure}, {ascending}))"
+    spark_sql: "RANK() OVER (PARTITION BY {kept columns} ORDER BY {measure} DESC)"
+    layers: [insight, result_set, mv]
+  RELATED:
+    incorta: "{parent table}.{column} (through the join)"
+    spark_sql: null
+    layers: [business_view, insight, result_set, mv]
+  RELATEDTABLE:
+    incorta: null
+    spark_sql: null
+    layers: [result_set, mv]
+  REMOVEFILTERS:
+    incorta: "sum({x}, groupBy({kept columns}))"
+    spark_sql: "{AGG}({x}) OVER (PARTITION BY {kept columns})"
+    layers: [business_view, insight, result_set, mv]
+  REPT:
+    incorta: null
+    spark_sql: null
+    layers: [physical_formula, business_view, insight, result_set, mv]
+  RIGHT:
+    incorta: null
+    spark_sql: null
+    layers: [physical_formula, business_view, insight, result_set, mv]
+  ROUND:
+    incorta: "round({x}, {digits})"
+    spark_sql: "ROUND({x}, {digits})"
+    layers: [physical_formula, business_view, insight, result_set, mv]
+  ROUNDDOWN:
+    incorta: null
+    spark_sql: null
+    layers: [physical_formula, business_view, insight, result_set, mv]
+  ROUNDUP:
+    incorta: null
+    spark_sql: null
+    layers: [physical_formula, business_view, insight, result_set, mv]
+  SAMEPERIODLASTYEAR:
+    incorta: "ago({date}, 1, \"YEAR\")"
+    spark_sql: null
+    layers: [insight, mv]
+  SEARCH:
+    incorta: null
+    spark_sql: null
+    layers: [physical_formula, business_view, insight, result_set, mv]
+  SECOND:
+    incorta: null
+    spark_sql: null
+    layers: [physical_formula, business_view, insight, result_set, mv]
+  SELECTCOLUMNS:
+    incorta: null
+    spark_sql: null
+    layers: []
+  SELECTEDVALUE:
+    incorta: null
+    spark_sql: null
+    layers: []
+  SIGN:
+    incorta: null
+    spark_sql: null
+    layers: [physical_formula, business_view, insight, result_set, mv]
+  SQRT:
+    incorta: null
+    spark_sql: null
+    layers: [physical_formula, business_view, insight, result_set, mv]
+  STARTOFMONTH:
+    incorta: null
+    spark_sql: null
+    layers: [insight, mv]
+  STARTOFQUARTER:
+    incorta: null
+    spark_sql: null
+    layers: [insight, mv]
+  STARTOFYEAR:
+    incorta: null
+    spark_sql: null
+    layers: [insight, mv]
+  SUBSTITUTE:
+    incorta: null
+    spark_sql: null
+    layers: [physical_formula, business_view, insight, result_set, mv]
+  SUM:
+    incorta: "sum({x})"
+    spark_sql: "SUM({x})"
+    layers: [business_view, insight, result_set, mv]
+    implicit: {incorta_function: "sum()"}
+  SUMMARIZE:
+    incorta: null
+    spark_sql: null
+    layers: []
+  SUMMARIZECOLUMNS:
+    incorta: null
+    spark_sql: null
+    layers: []
+  SUMX:
+    incorta: "sum({expr})"
+    spark_sql: "SUM({expr})"
+    layers: [business_view, insight, result_set, mv]
+  SWITCH:
+    incorta: "case({cond1}, {value1}, ..., {else})"
+    spark_sql: "CASE WHEN ... END"
+    layers: [physical_formula, business_view, insight, result_set, mv]
+  TIME:
+    incorta: null
+    spark_sql: null
+    layers: [physical_formula, business_view, insight, result_set, mv]
+  TODAY:
+    incorta: "currentDate()"
+    spark_sql: "CURRENT_DATE()"
+    layers: [physical_formula, business_view, insight, result_set, mv]
+  TOPN:
+    incorta: null
+    spark_sql: null
+    layers: [result_set, mv]
+  TOTALMTD:
+    incorta: "toDate({date}, \"Month\")"
+    spark_sql: null
+    layers: [insight, mv]
+  TOTALQTD:
+    incorta: "toDate({date}, \"Quarter\")"
+    spark_sql: null
+    layers: [insight, mv]
+  TOTALYTD:
+    incorta: "toDate({date}, \"Year\")"
+    spark_sql: null
+    layers: [insight, mv]
+  TREATAS:
+    incorta: null
+    spark_sql: "CASE WHEN EXISTS (...) THEN 1 ELSE 0 END (flag column, sql/flag_column.sql)"
+    layers: [mv]
+  TRIM:
+    incorta: "trim({x})"
+    spark_sql: "TRIM({x})"
+    layers: [physical_formula, business_view, insight, result_set, mv]
+  "TRUE":
+    incorta: null
+    spark_sql: null
+    layers: [physical_formula, business_view, insight, result_set, mv]
+  TRUNC:
+    incorta: null
+    spark_sql: null
+    layers: [physical_formula, business_view, insight, result_set, mv]
+  UNICHAR:
+    incorta: null
+    spark_sql: null
+    layers: [physical_formula, business_view, insight, result_set, mv]
+  UNION:
+    incorta: null
+    spark_sql: null
+    layers: [mv]
+  UPPER:
+    incorta: "upper({x})"
+    spark_sql: "UPPER({x})"
+    layers: [physical_formula, business_view, insight, result_set, mv]
+  USERELATIONSHIP:
+    incorta: null
+    spark_sql: null
+    layers: [mv]
+  VALUE:
+    incorta: null
+    spark_sql: null
+    layers: [physical_formula, business_view, insight, result_set, mv]
+  VALUES:
+    incorta: null
+    spark_sql: null
+    layers: [business_view, insight, result_set, mv]
+  WEEKDAY:
+    incorta: null
+    spark_sql: null
+    layers: [physical_formula, business_view, insight, result_set, mv]
+  WEEKNUM:
+    incorta: null
+    spark_sql: null
+    layers: [physical_formula, business_view, insight, result_set, mv]
+  YEAR:
+    incorta: "year({x})"
+    spark_sql: "YEAR({x})"
+    layers: [physical_formula, business_view, insight, result_set, mv]

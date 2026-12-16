@@ -24,15 +24,6 @@ patterns:
       - "every ago() of the insight aggregates one fact"
       - "the fact has exactly one active relationship to the shifted date column"
       - "the PM MV becomes the fact's Incorta object: every insight, join and business view on the fact reads it"
-    implementations:
-      - layer: mv
-        incorta: "<fact>_PM_MV: Row_Type 'current' rows UNION ALL 'prior_copy' rows moved forward (add_months)"
-        sql_template: prior_period_block
-        result_set: null
-      - layer: insight
-        incorta: "sum(<col>_PM); counts, distinct counts, averages and min / max keep Row_Type = 'current'"
-        sql_template: null
-        result_set: null
     texts:
       suffix_one: "P{part}"
       suffix_n: "P{n}{part}"

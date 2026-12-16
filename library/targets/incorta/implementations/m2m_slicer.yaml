@@ -1,0 +1,6 @@
+# Incorta implementation of pattern m2m_slicer (library/patterns/schema_prereq.yaml), merged by the loader.
+implementations:
+  - layer: insight
+    incorta: "(design: bridge, presentation variable, or drop the slicer)"
+    sql_template: null
+    result_set: null

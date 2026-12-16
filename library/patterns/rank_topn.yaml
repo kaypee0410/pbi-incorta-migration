@@ -12,11 +12,6 @@ patterns:
     home: rank
     reason: "Incorta's ranking functions rank grouped values"
     needs_check: false
-    implementations:
-      - layer: insight
-        incorta: "rank(groupBy, orderBy) / denseRank(groupBy, orderBy)"
-        sql_template: null
-        result_set: null
     checks:
       within: "{visual}: ranks within {columns} (rank(groupBy(...)) lists them)"
     texts:
@@ -39,11 +34,6 @@ patterns:
     home: result_set
     reason: "Top N needs a two-step query"
     needs_check: false
-    implementations:
-      - layer: result_set
-        incorta: "insight over a result set (Top N)"
-        sql_template: null
-        result_set: "group by the columns the total keeps, the TOPN column and the filtered columns the total ignores; the measure, <m>_All = sum(<m>, groupBy(<kept>)) and Rank = rank(groupBy(<kept>), orderBy(<order measure>)); the insight sums the rows with Rank <= N"
     checks:
       rank_before_filter: "Rank is taken in the result set, before the {columns} filter; Power BI ranks the {column} values the filter leaves: the same when no {columns} filter is set, otherwise rank in the insight (a Top {n} filter on {column})"
       one_row: "one row per {column} in the result set: {columns} must not split one"

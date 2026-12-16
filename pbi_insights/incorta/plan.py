@@ -570,7 +570,7 @@ class IncortaPlanner:
 
     def _period_column(self, t: str, c: str) -> bool:
         """A date / period column: its variable's type is date, or a word of its name is a period word
-        (incorta_capabilities.yaml presentation_variables.period_words)."""
+        (targets/incorta/capabilities.yaml presentation_variables.period_words)."""
         words = set(re.findall(r"[a-z]+", re.sub(r"([a-z])([A-Z])", r"\1 \2", c).lower()))
         return self.pv_type(t, c) == "date" or bool(words & set(lib().pv["period_words"]))
 
@@ -580,7 +580,7 @@ class IncortaPlanner:
         variable (option a: `column = $<name>`, single-select) or a normal multi-select filter plus a separate prompt
         (option b): one Decision Log entry per report, default (a) for date / period columns and (b) for the others;
         pv_filters() writes the filters from it (again after recorded decisions). A measure reading a variable inside
-        a result set is a Manual Check (library/incorta_capabilities.yaml)."""
+        a result set is a Manual Check (library/targets/incorta/capabilities.yaml)."""
         eng = getattr(self, "home_engine", None)
         out, defaults = [], {}
         for (t, c), e in sorted((eng.pvs if eng else {}).items()):

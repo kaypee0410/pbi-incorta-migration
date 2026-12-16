@@ -1,0 +1,6 @@
+# Incorta implementation of pattern time_shift (library/patterns/time_shift.yaml), merged by the loader.
+implementations:
+  - layer: insight
+    incorta: "<outer DAX logic>(<agg>(<inner expr>, ago(<SCHEMA>.<DateTable>.<DateCol>, <rollBack>, \"<DATEPART>\"))): rollBack n periods back, -n forward; DATEPART MONTH | QUARTER | YEAR (date_parts); every aggregate of the expanded expression gets the ago(); shifts by the same DATEPART add up; inside a period to date ago(toDate(<date>, \"<DATEPART>\"), <rollBack>, \"<DATEPART>\")"
+    sql_template: period_back
+    result_set: null

@@ -15,15 +15,6 @@ patterns:
     home: insight_formula
     reason: "a row-level semi-join: a flag column on Y's source MV replaces the TREATAS"
     needs_check: false
-    implementations:
-      - layer: insight
-        incorta: "sum(if(in_<x>_scope = 1, col, 0))"
-        sql_template: null
-        result_set: null
-      - layer: mv
-        incorta: "flag column on Y's source MV (or <Y>_FLAGS_MV)"
-        sql_template: flag_column
-        result_set: null
     checks:
       whole_context: "the key set is built from the whole filter context, not per combination: matches Power BI only when a cell is one value of each of {columns}"
       tab_scope: "{text}: matches Power BI only when a cell is one value of each of {columns}"
@@ -63,11 +54,6 @@ patterns:
       applies_to: [measure]
     context:
       - "a tab whose slicers, filters or grain filter both X and Y turns it into a scope_flag on k + those columns (with a check)"
-    implementations:
-      - layer: mv
-        incorta: "in_<x>_keys flag column on Y's source MV (exact, no check)"
-        sql_template: flag_column
-        result_set: null
     texts:
       flag: "in_{x}_keys"
       reason: "add column {flag} to {y}'s source MV: 1 when {y}[{y_key}] is among the {x}[{x_key}] values, else 0 (EXISTS); it replaces the TREATAS, never a join"

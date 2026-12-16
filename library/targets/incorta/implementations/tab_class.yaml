@@ -1,0 +1,6 @@
+# Incorta implementation of pattern tab_class (library/patterns/tab_class.yaml), merged by the loader.
+implementations:
+  - layer: insight
+    incorta: "one insight per data visual"
+    sql_template: null
+    result_set: null

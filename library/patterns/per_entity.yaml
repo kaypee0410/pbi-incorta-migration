@@ -14,11 +14,6 @@ patterns:
     home: result_set
     reason: "a measure evaluated per entity, then aggregated again"
     needs_check: false
-    implementations:
-      - layer: result_set
-        incorta: "insight over a result set"
-        sql_template: null
-        result_set: "group by the iterator's keys (and the visual's columns); the inner measure as a column; the insight aggregates it again"
     texts:
       detail: "{iterator} over {table}{per_row}"
       detail_per_row: " with a measure per row"
@@ -40,11 +35,6 @@ patterns:
     home: result_set
     reason: "a running total needs a two-step query"
     needs_check: false
-    implementations:
-      - layer: result_set
-        incorta: "insight over a result set (running total)"
-        sql_template: null
-        result_set: "the measure per date; the insight sums the rows up to each date"
     texts:
       detail: "FILTER({table}, ...) compares {column} with a moving bound"
     known_differences: []
@@ -62,11 +52,6 @@ patterns:
     home: result_set
     reason: "an aggregate per row of another table"
     needs_check: true
-    implementations:
-      - layer: result_set
-        incorta: "insight over a result set"
-        sql_template: null
-        result_set: null
     known_differences: []
     sources: [incorta-result-sets]
     verified: {tests: [tests/test_incorta_homes.py], reports_hit: 0, measures_hit: 0, reconciled_match: 0, reconciled_accepted: 0, reconciled_unexplained: 0, reconciled_not_run: 0}
@@ -78,11 +63,6 @@ patterns:
       detector: {kind: tab, name: "TabAnalyzer.tab (result-set reuse)"}
       applies_to: [tab]
     context: ["an ignore_filter result set belongs to one visual: it does not count as reuse"]
-    implementations:
-      - layer: mv
-        incorta: "tab MV"
-        sql_template: null
-        result_set: null
     texts:
       reason: "{measure} needs a result set and {n} visuals use it (TAB_MV_REUSE_MIN={reuse_min}); one result set feeds one insight"
     known_differences: []

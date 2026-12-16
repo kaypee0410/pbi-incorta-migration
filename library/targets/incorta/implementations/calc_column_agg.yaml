@@ -1,0 +1,6 @@
+# Incorta implementation of pattern calc_column_agg (library/patterns/calculated_column.yaml), merged by the loader.
+implementations:
+  - layer: mv
+    incorta: "MV column"
+    sql_template: null
+    result_set: null

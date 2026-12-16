@@ -1,0 +1,6 @@
+# Incorta implementation of pattern parameter_prompt (library/patterns/selector.yaml), merged by the loader.
+implementations:
+  - layer: insight
+    incorta: "presentation variable prompt $<name> (no dashboard filter)"
+    sql_template: null
+    result_set: null

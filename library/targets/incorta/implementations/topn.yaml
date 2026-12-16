@@ -1,0 +1,6 @@
+# Incorta implementation of pattern topn (library/patterns/rank_topn.yaml), merged by the loader.
+implementations:
+  - layer: result_set
+    incorta: "insight over a result set (Top N)"
+    sql_template: null
+    result_set: "group by the columns the total keeps, the TOPN column and the filtered columns the total ignores; the measure, <m>_All = sum(<m>, groupBy(<kept>)) and Rank = rank(groupBy(<kept>), orderBy(<order measure>)); the insight sums the rows with Rank <= N"

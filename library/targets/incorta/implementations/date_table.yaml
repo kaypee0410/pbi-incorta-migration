@@ -1,0 +1,6 @@
+# Incorta implementation of pattern date_table (library/patterns/date_table.yaml), merged by the loader.
+implementations:
+  - layer: insight
+    incorta: "a dimension joined from the fact (never the base table by fact rules)"
+    sql_template: null
+    result_set: null

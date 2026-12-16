@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "pbi-insights/library/schema.json",
-  "title": "Pattern library (functions.yaml, patterns/*.yaml, incorta_capabilities.yaml)",
+  "title": "Pattern library (functions.yaml, patterns/*.yaml, targets/incorta/capabilities.yaml)",
   "$defs": {
     "layer": {
       "enum": [
@@ -46,10 +46,7 @@
     "function": {
       "type": "object",
       "required": [
-        "groups",
-        "incorta",
-        "spark_sql",
-        "layers"
+        "groups"
       ],
       "additionalProperties": false,
       "properties": {
@@ -86,8 +83,7 @@
         "implicit": {
           "type": "object",
           "required": [
-            "name",
-            "incorta_function"
+            "name"
           ],
           "additionalProperties": false,
           "properties": {
@@ -235,7 +231,6 @@
         "title",
         "dax_shape",
         "context",
-        "implementations",
         "known_differences",
         "sources",
         "verified"
@@ -303,7 +298,6 @@
           "type": "object",
           "required": [
             "functions",
-            "incorta",
             "calendar_year_end",
             "verbs"
           ],

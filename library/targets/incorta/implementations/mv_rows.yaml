@@ -1,0 +1,6 @@
+# Incorta implementation of pattern mv_rows (library/patterns/mv_only.yaml), merged by the loader.
+implementations:
+  - layer: mv
+    incorta: "MV (its own logic needs the rows)"
+    sql_template: null
+    result_set: null

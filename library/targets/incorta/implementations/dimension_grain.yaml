@@ -1,0 +1,6 @@
+# Incorta implementation of pattern dimension_grain (library/patterns/aggregate.yaml), merged by the loader.
+implementations:
+  - layer: insight
+    incorta: "insight formula with the dimension table as base table"
+    sql_template: null
+    result_set: null

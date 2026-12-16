@@ -1,0 +1,6 @@
+# Incorta implementation of pattern simple_filter (library/patterns/aggregate.yaml), merged by the loader.
+implementations:
+  - layer: insight
+    incorta: "a conditional inside the aggregate, or an insight filter"
+    sql_template: null
+    result_set: null

@@ -12,11 +12,6 @@ patterns:
     home: time_series
     reason: "a value a period back"
     needs_check: false
-    implementations:
-      - layer: insight
-        incorta: "<outer DAX logic>(<agg>(<inner expr>, ago(<SCHEMA>.<DateTable>.<DateCol>, <rollBack>, \"<DATEPART>\"))): rollBack n periods back, -n forward; DATEPART MONTH | QUARTER | YEAR (date_parts); every aggregate of the expanded expression gets the ago(); shifts by the same DATEPART add up; inside a period to date ago(toDate(<date>, \"<DATEPART>\"), <rollBack>, \"<DATEPART>\")"
-        sql_template: period_back
-        result_set: null
     checks:
       review_date: "time intelligence ({function}): needs a date-offset join to a date table"
       review_day: "time intelligence ({function} by day): Incorta ago() moves by MONTH, QUARTER or YEAR only"
@@ -64,15 +59,6 @@ patterns:
     home: time_series
     reason: "a whole period back, written as a date filter: ago()"
     needs_check: false
-    implementations:
-      - layer: insight
-        incorta: "ago(date, n, datePart) in an insight grouped by date at that part"
-        sql_template: null
-        result_set: null
-      - layer: mv
-        incorta: "<fact>_PM_MV (prior-period copies) in an insight with no date grouping"
-        sql_template: prior_period_block
-        result_set: null
     checks:
       grain: "{manual} {measures}: the date filter selects the whole {part} {n} back; this insight groups by {grain}, where Power BI shows that whole {part} on every row and ago() moves each row by {n} {part}(s): group the insight by {part} or rebuild the measure"
       one_period: "{measures} read {mv}: exact when the dashboard selects one {part} (Power BI's anchor is the last date of the selection)"
@@ -102,19 +88,6 @@ patterns:
     home: time_series
     reason: "a period to date written by hand: toDate()"
     needs_check: false
-    implementations:
-      - layer: insight
-        incorta: "toDate(date, datePart) in an insight grouped by date at month or finer (through the previous month-end: toDate() less the month)"
-        sql_template: null
-        result_set: null
-      - layer: mv
-        incorta: "<fact>_PM_MV with period copies (<col>_YTD ...) in an insight with no date grouping"
-        sql_template: period_copy_block
-        result_set: null
-      - layer: result_set
-        incorta: "insight over a result set (the measure per month, a running sum from the period start) when the period MV would pass PERIOD_MV_MAX_ROWS"
-        sql_template: null
-        result_set: "group by the month of the date; the measure per month; the insight sums the months from the period start"
     checks:
       one_month: "{measures} read {mv} (period-to-date copies): exact when the dashboard selects one month; a quarter, a year or several months add up each month's period to date"
       coarse: "{measures}: toDate() in an insight grouped by {grain}: Power BI gives the period to date at the last date of each {grain}; check a {grain} row against Power BI"
@@ -160,17 +133,11 @@ patterns:
     needs_check: false
     date_parts:
       functions: {TOTALMTD: Month, DATESMTD: Month, TOTALQTD: Quarter, DATESQTD: Quarter, TOTALYTD: Year, DATESYTD: Year}
-      incorta: {Month: MONTH, Quarter: QUARTER, Year: YEAR, Fiscal: FISCAL YEAR}
       calendar_year_end: ["12/31"]
       verbs: {SUM: "Add up", AVERAGE: "Average", COUNT: "Count", COUNTA: "Count", COUNTROWS: "Count the rows of",
               DISTINCTCOUNT: "Count the distinct values of", MIN: "Take the smallest", MAX: "Take the largest",
               MEDIAN: "Take the median of", SUMX: "Add up", AVERAGEX: "Average", COUNTX: "Count", COUNTAX: "Count",
               MINX: "Take the smallest", MAXX: "Take the largest", MEDIANX: "Take the median of"}
-    implementations:
-      - layer: insight
-        incorta: "<outer DAX logic>(<agg>(<inner expr>, toDate(<SCHEMA>.<DateTable>.<DateCol>, \"<DATEPART>\"))), DATEPART: MONTH | QUARTER | YEAR | FISCAL YEAR"
-        sql_template: period_to_date
-        result_set: null
     checks:
       fiscal: "{measures}: the DAX year ends on {year_end}; toDate() reads Incorta's Fiscal Year (FISCAL YEAR): check that the Fiscal Year start in the CMC is {start} (the day after the DAX year-end)"
       fiscal_impact: "with another Fiscal Year start the year-to-date values start on another day"
@@ -207,11 +174,6 @@ patterns:
     home: time_series
     reason: "a moving window has no direct Incorta function: check it can be written with ago()/toDate()"
     needs_check: true
-    implementations:
-      - layer: insight
-        incorta: "ago() / toDate()"
-        sql_template: null
-        result_set: null
     known_differences: []
     sources: [incorta-analytic]
     verified: {tests: [tests/test_incorta_homes.py], reports_hit: 0, measures_hit: 0, reconciled_match: 0, reconciled_accepted: 0, reconciled_unexplained: 0, reconciled_not_run: 0}
@@ -227,11 +189,6 @@ patterns:
     home: time_series
     reason: "no direct Incorta function: check the date logic"
     needs_check: true
-    implementations:
-      - layer: insight
-        incorta: "ago() / toDate() or a date filter"
-        sql_template: null
-        result_set: null
     known_differences: []
     sources: [incorta-analytic]
     verified: {tests: [tests/test_incorta_homes.py], reports_hit: 0, measures_hit: 0, reconciled_match: 0, reconciled_accepted: 0, reconciled_unexplained: 0, reconciled_not_run: 0}

@@ -1,0 +1,10 @@
+# Incorta implementation of pattern date_filter_shift (library/patterns/time_shift.yaml), merged by the loader.
+implementations:
+  - layer: insight
+    incorta: "ago(date, n, datePart) in an insight grouped by date at that part"
+    sql_template: null
+    result_set: null
+  - layer: mv
+    incorta: "<fact>_PM_MV (prior-period copies) in an insight with no date grouping"
+    sql_template: prior_period_block
+    result_set: null

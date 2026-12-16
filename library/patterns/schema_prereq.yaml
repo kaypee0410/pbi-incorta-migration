@@ -8,11 +8,6 @@ patterns:
       detector: {kind: shape, name: "HomeEngine.relationship_prereqs"}
       applies_to: [measure]
     context: ["none when the source table already reaches the target through relationships"]
-    implementations:
-      - layer: physical_formula
-        incorta: "a join between the values' columns and the target columns"
-        sql_template: null
-        result_set: null
     checks:
       measure: "{text}: {type} prerequisite ({reason}); check the measure after it"
     known_differences: []
@@ -26,11 +21,6 @@ patterns:
       detector: {kind: shape, name: "HomeEngine.relationship_prereqs"}
       applies_to: [measure]
     context: ["CROSSFILTER with None or OneWay has no prerequisite: relationship_unmapped (todo)"]
-    implementations:
-      - layer: insight
-        incorta: "a base table on the insight (the many side)"
-        sql_template: null
-        result_set: null
     known_differences: []
     sources: [incorta-base-table]
     verified: {tests: [tests/test_incorta_tabs.py], reports_hit: 0, measures_hit: 0, reconciled_match: 0, reconciled_accepted: 0, reconciled_unexplained: 0, reconciled_not_run: 0}
@@ -42,11 +32,6 @@ patterns:
       detector: {kind: shape, name: "HomeEngine.relationship_prereqs"}
       applies_to: [measure]
     context: []
-    implementations:
-      - layer: physical_formula
-        incorta: "an alias of the one-side table joined on the inactive relationship's columns"
-        sql_template: null
-        result_set: null
     known_differences: []
     sources: [project-spec]
     verified: {tests: [tests/test_incorta_tabs.py], reports_hit: 0, measures_hit: 0, reconciled_match: 0, reconciled_accepted: 0, reconciled_unexplained: 0, reconciled_not_run: 0}
@@ -61,11 +46,6 @@ patterns:
       - "the visuals that use the measure (its usage: grouping columns, slicers, page / report / visual filters), dependencies included"
       - "the far side filters the aggregated table only through the relationship (a one-direction relationship filters from its 'to' table only)"
       - "the measure keeps its home: no MV is exact here (a row per fact row and far value counts a fact row once per selected far value); only the relationship's key crossing is exact (bridge_mv)"
-    implementations:
-      - layer: insight
-        incorta: "(design: bridge, presentation variable, or drop the slicer)"
-        sql_template: null
-        result_set: null
     texts:
       reason: "{kind} {column} crosses the many-to-many {relationship} to reach {fact}"
       kind_filter: "slicer"
@@ -88,11 +68,6 @@ patterns:
       - "the measure keeps the home its own DAX gives; the table is built first as its own MV"
       - "exact: Power BI computes a calculated table at refresh, so no slicer or filter changes its rows"
       - "field and what-if parameter tables are not calculated tables here (parameter_table)"
-    implementations:
-      - layer: mv
-        incorta: "the table's MV (Materialized view (calculated table) in the source map), before the insights that use it"
-        sql_template: null
-        result_set: null
     texts:
       reason: "build the {table} MV first (a DAX calculated table: computed at refresh, no slicer changes its rows); its measures keep their homes"
     known_differences: []
@@ -106,11 +81,6 @@ patterns:
       detector: {kind: shape, name: "HomeEngine.source_mv", params: {simple_steps: [Table.SelectRows]}}
       applies_to: [table]
     context: ["mquery.SIMPLE_STEPS and the simple_steps above are load-time steps (no MV)"]
-    implementations:
-      - layer: mv
-        incorta: "the table's own MV (<query>_MV in the source map), before the insights that use it"
-        sql_template: null
-        result_set: null
     texts:
       detail: "Power Query steps {steps}{more}"
       more: " ..."

@@ -1,0 +1,6 @@
+# Incorta implementation of pattern table_build (library/patterns/mv_only.yaml), merged by the loader.
+implementations:
+  - layer: mv
+    incorta: "MV"
+    sql_template: null
+    result_set: null

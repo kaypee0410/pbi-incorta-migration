@@ -1,0 +1,14 @@
+# Incorta implementation of pattern manual_period_to_date (library/patterns/time_shift.yaml), merged by the loader.
+implementations:
+  - layer: insight
+    incorta: "toDate(date, datePart) in an insight grouped by date at month or finer (through the previous month-end: toDate() less the month)"
+    sql_template: null
+    result_set: null
+  - layer: mv
+    incorta: "<fact>_PM_MV with period copies (<col>_YTD ...) in an insight with no date grouping"
+    sql_template: period_copy_block
+    result_set: null
+  - layer: result_set
+    incorta: "insight over a result set (the measure per month, a running sum from the period start) when the period MV would pass PERIOD_MV_MAX_ROWS"
+    sql_template: null
+    result_set: "group by the month of the date; the measure per month; the insight sums the months from the period start"

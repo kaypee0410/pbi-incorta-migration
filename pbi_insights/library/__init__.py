@@ -1,14 +1,19 @@
 """The pattern library: the migration rules as data (library/ at the project root).
 
-    library/functions.yaml              DAX function -> Incorta formula, Spark SQL, layers, groups
-    library/patterns/<family>.yaml      one file per pattern family: detector, context, implementations, checks,
-                                        texts, known differences, sources, verified counts
-    library/incorta_capabilities.yaml   homes, tab classes, what each Incorta layer supports, sources
-    library/sql/<name>.sql              SQL templates the planner fills in
+    library/functions.yaml              DAX function -> function groups, implicit aggregate, prerequisite, notes
+    library/patterns/<family>.yaml      one file per pattern family: detector, context, checks, texts, known
+                                        differences, sources, verified counts
+    library/sql/<name>.sql              the generic SQL templates the core fills in
     library/schema.json                 JSON Schema of the YAML files (tests/test_library.py validates them)
+    library/targets/<tool>/             one target's how-to, merged into the meaning by load(<tool>):
+        functions.yaml                  per DAX function: the tool's formula, SQL, layers, implicit function
+        capabilities.yaml               homes, tab classes, what each layer supports, sources
+        implementations/<pattern>.yaml  the pattern's implementations (and its other target keys)
+        sql/<name>.sql                  the target's SQL templates (MV SQL)
 
 The engine (analyze/incorta_homes.py, analyze/tabs.py, incorta/plan.py, incorta/neverblank.py) asks the library which
-rule applies, which home, which template and which text: `lib()` is the loaded library (read once per process).
+rule applies, which home, which template and which text: `lib()` is the library merged with Incorta, the one target
+today (read once per process); `load(None)` is the meaning alone.
 Detectors (the shape of a DAX tree, the joins of a model) stay in Python; what they decide comes from here.
 docs/PATTERN_LIBRARY.md says how to add a pattern.
 """
@@ -29,13 +34,33 @@ class LibraryError(ValueError):
     """The library is malformed (a missing file, key or template field)."""
 
 
+def _merge(dst: dict, src: dict) -> None:
+    """A target file's keys into the meaning's: dicts merge key by key, anything else is set."""
+    for k, v in src.items():
+        if isinstance(v, dict) and isinstance(dst.get(k), dict):
+            _merge(dst[k], v)
+        else:
+            dst[k] = v
+
+
 class Library:
-    def __init__(self, root: Path | str = ROOT, validate: bool = True):
+    def __init__(self, root: Path | str = ROOT, validate: bool = True, target: str | None = "incorta"):
         self.root = Path(root)
+        self.target = target                    # None: the meaning only (no target files merged)
+        tdir = f"targets/{target}" if target else None
         self.functions: dict[str, dict] = self._yaml("functions.yaml").get("functions") or {}
-        self.capabilities: dict = self._yaml("incorta_capabilities.yaml")
+        odd = [repr(n) for n in self.functions if not isinstance(n, str)]
+        if odd:                                   # YAML reads TRUE / FALSE / ON / NO as booleans unless quoted
+            raise LibraryError(f"functions.yaml: quote the function name(s) {', '.join(odd)}")
+        self.capabilities: dict = self._yaml(f"{tdir}/capabilities.yaml") if tdir else {}
+        for name, extra in ((self._yaml(f"{tdir}/functions.yaml").get("functions") or {}) if tdir else {}).items():
+            if name not in self.functions:
+                raise LibraryError(f"{tdir}/functions.yaml: function {name!r} not in functions.yaml")
+            _merge(self.functions[name], extra)
+        self.sql_dirs = (str(self.root / "sql"),) + ((str(self.root / tdir / "sql"),) if tdir else ())
         self.families: dict[str, dict] = {}
         self.patterns: dict[str, dict] = {}
+        impls = {p.stem: p for p in (self.root / tdir / "implementations").glob("*.yaml")} if tdir else {}
         for p in sorted((self.root / "patterns").glob("*.yaml")):
             doc = self._yaml(p.relative_to(self.root).as_posix())
             fam = doc.get("family") or p.stem
@@ -43,7 +68,11 @@ class Library:
             for e in doc.get("patterns") or []:
                 if e["id"] in self.patterns:
                     raise LibraryError(f"pattern id {e['id']!r} twice ({fam}, {self.patterns[e['id']]['family']})")
+                if e["id"] in impls:
+                    _merge(e, self._yaml(impls.pop(e["id"]).relative_to(self.root).as_posix()))
                 self.patterns[e["id"]] = dict(e, family=fam)
+        if impls:
+            raise LibraryError(f"{tdir}/implementations: no pattern {sorted(impls)} in library/patterns")
         if validate:
             self.validate()
         self._groups: dict[str, frozenset] = {}
@@ -58,17 +87,15 @@ class Library:
     # ---- validation -----------------------------------------------------------------------------------
     def documents(self) -> dict[str, dict]:
         """Every YAML document by its path under library/ (what schema.json validates)."""
-        out = {"functions.yaml": {"version": 1, "functions": self.functions},
-               "incorta_capabilities.yaml": self.capabilities}
+        out = {"functions.yaml": {"version": 1, "functions": self.functions}}
+        if self.target:
+            out[f"targets/{self.target}/capabilities.yaml"] = self.capabilities
         for fam, doc in self.families.items():
             out[f"patterns/{fam}.yaml"] = doc
         return out
 
     def validate(self) -> None:
         """JSON Schema (when jsonschema is installed) plus the cross-references a schema cannot express."""
-        odd = [repr(n) for n in self.functions if not isinstance(n, str)]
-        if odd:                                   # YAML reads TRUE / FALSE / ON / NO as booleans unless quoted
-            raise LibraryError(f"functions.yaml: quote the function name(s) {', '.join(odd)}")
         try:
             import jsonschema
         except ImportError:                       # runtime without dev dependencies: references only
@@ -77,32 +104,33 @@ class Library:
             schema = json.loads((self.root / "schema.json").read_text(encoding="utf-8"))
             for rel, doc in self.documents().items():
                 kind = ("functions" if rel == "functions.yaml" else "capabilities"
-                        if rel == "incorta_capabilities.yaml" else "family")
+                        if rel.endswith("/capabilities.yaml") else "family")
                 sub = dict(schema, **{"$ref": f"#/$defs/{kind}"})
                 try:
                     jsonschema.validate(doc, sub)
                 except jsonschema.ValidationError as ex:
                     raise LibraryError(f"{rel}: {ex.message} (at {'/'.join(map(str, ex.absolute_path))})") from ex
-        homes = set(self.home_order) | {self.todo_home}
+        caps = f"targets/{self.target}/capabilities.yaml"
+        homes = set(self.home_order) | {self.todo_home} if self.capabilities else None   # None: the meaning alone
         groups = {g for f in self.functions.values() for g in f.get("groups") or []}
-        sources = set(self.capabilities.get("sources") or {})
+        sources = set(self.capabilities.get("sources") or {}) if self.capabilities else None
         conv = (self.capabilities.get("conversion_functions") or {}).get("source")
         if conv and conv not in sources:
-            raise LibraryError(f"conversion_functions: source {conv!r} not in incorta_capabilities.yaml sources")
+            raise LibraryError(f"conversion_functions: source {conv!r} not in {caps} sources")
         for s in (self.capabilities.get("presentation_variables") or {}).get("sources") or []:
             if s not in sources:
-                raise LibraryError(f"presentation_variables: source {s!r} not in incorta_capabilities.yaml sources")
+                raise LibraryError(f"presentation_variables: source {s!r} not in {caps} sources")
         orders = {}
         for pid, p in self.patterns.items():
-            if p.get("home") and p["home"] not in homes:
-                raise LibraryError(f"pattern {pid}: home {p['home']!r} not in incorta_capabilities.yaml homes")
+            if homes is not None and p.get("home") and p["home"] not in homes:
+                raise LibraryError(f"pattern {pid}: home {p['home']!r} not in {caps} homes")
             det = (p.get("dax_shape") or {}).get("detector") or {}
             for g in det.get("groups") or []:
                 if g not in groups:
                     raise LibraryError(f"pattern {pid}: function group {g!r} not in functions.yaml")
-            for s in p.get("sources") or []:
+            for s in p.get("sources") or [] if sources is not None else []:
                 if s not in sources:
-                    raise LibraryError(f"pattern {pid}: source {s!r} not in incorta_capabilities.yaml sources")
+                    raise LibraryError(f"pattern {pid}: source {s!r} not in {caps} sources")
             if "order" in p:
                 if p["order"] in orders:
                     raise LibraryError(f"patterns {orders[p['order']]} and {pid} share order {p['order']}")
@@ -112,8 +140,8 @@ class Library:
                 raise LibraryError(f"pattern {pid}: key(s) {sorted(both)} in both checks and texts")
             for impl in p.get("implementations") or []:
                 tpl = impl.get("sql_template")
-                if tpl and not (self.root / "sql" / f"{tpl}.sql").exists():
-                    raise LibraryError(f"pattern {pid}: sql template {tpl!r} missing in library/sql")
+                if tpl and not any((Path(d) / f"{tpl}.sql").exists() for d in self.sql_dirs):
+                    raise LibraryError(f"pattern {pid}: sql template {tpl!r} missing in {', '.join(self.sql_dirs)}")
 
     # ---- evidence ---------------------------------------------------------------------------------------
     @property
@@ -121,17 +149,17 @@ class Library:
         return int((self.capabilities.get("evidence") or {}).get("candidate_reports") or 2)
 
     def evidence_text(self, key: str, /, **kw) -> str:
-        """A text of incorta_capabilities.yaml `evidence.texts`, filled in."""
+        """A text of targets/incorta/capabilities.yaml `evidence.texts`, filled in."""
         tpl = ((self.capabilities.get("evidence") or {}).get("texts") or {}).get(key)
         if tpl is None:
-            raise LibraryError(f"incorta_capabilities.yaml evidence has no text {key!r}")
+            raise LibraryError(f"targets/incorta/capabilities.yaml evidence has no text {key!r}")
         return tpl.format(**kw)
 
     def decision_text(self, key: str, /, **kw) -> str:
-        """A text of incorta_capabilities.yaml `decisions.texts`, filled in."""
+        """A text of targets/incorta/capabilities.yaml `decisions.texts`, filled in."""
         tpl = ((self.capabilities.get("decisions") or {}).get("texts") or {}).get(key)
         if tpl is None:
-            raise LibraryError(f"incorta_capabilities.yaml decisions has no text {key!r}")
+            raise LibraryError(f"targets/incorta/capabilities.yaml decisions has no text {key!r}")
         return tpl.format(**kw)
 
     def evidence(self, pid: str) -> dict | None:
@@ -225,12 +253,12 @@ class Library:
         return next(h["id"] for h in self.capabilities["homes"] if h.get("decide"))
 
     def pv_ref(self, name: str) -> str:
-        """How a formula or a filter reads presentation variable `name` (incorta_capabilities.yaml
+        """How a formula or a filter reads presentation variable `name` (targets/incorta/capabilities.yaml
         presentation_variables.ref_syntax, from the Incorta docs: $<name>)."""
         return self.capabilities["presentation_variables"]["ref_syntax"].format(name=name)
 
     def convert(self, key: str, ref: str) -> str | None:
-        """A presentation variable read as another type (incorta_capabilities.yaml conversion_functions.pv:
+        """A presentation variable read as another type (targets/incorta/capabilities.yaml conversion_functions.pv:
         string_as_long, string_as_double, long_as_string); None when the docs give no conversion for it."""
         t = ((self.capabilities.get("conversion_functions") or {}).get("pv") or {}).get(key)
         return t.format(ref=ref) if t else None
@@ -281,6 +309,11 @@ class Library:
             raise LibraryError(f"pattern {pid!r} has no detector parameter {key!r}")
         return params[key]
 
+    def implementation(self, pid: str, target: str) -> list[dict]:
+        """The pattern's implementations in `target` (library/targets/<target>/implementations/<pid>.yaml)."""
+        return list((self.pattern(pid) if target == self.target else load(target).pattern(pid))
+                    .get("implementations") or [])
+
     def impl(self, pid: str, layer: str | None = None) -> dict:
         """The pattern's implementation on `layer` (the first one when None)."""
         impls = self.pattern(pid).get("implementations") or []
@@ -289,9 +322,13 @@ class Library:
                 return i
         raise LibraryError(f"pattern {pid!r} has no implementation on {layer!r}")
 
+    def sql_text(self, name: str) -> str:
+        """The SQL template <name>.sql from library/sql, else the target's sql/ (its --! note lines dropped)."""
+        return _read_sql(self.sql_dirs, name)
+
     def sql(self, name: str, /, **kw) -> str:
-        """An SQL template from library/sql/<name>.sql, filled in (str.format; the file's last newline dropped)."""
-        tpl = _read_sql(str(self.root), name)
+        """An SQL template (sql_text), filled in (str.format; the file's last newline dropped)."""
+        tpl = self.sql_text(name)
         try:
             return tpl.format(**kw)
         except (KeyError, IndexError) as ex:
@@ -299,24 +336,29 @@ class Library:
 
 
 @lru_cache(maxsize=None)
-def _read_sql(root: str, name: str) -> str:
-    path = Path(root) / "sql" / f"{name}.sql"
-    try:
-        text = path.read_text(encoding="utf-8")
-    except FileNotFoundError as ex:
-        raise LibraryError(f"sql template missing: {path}") from ex
+def _read_sql(dirs: tuple[str, ...], name: str) -> str:
+    path = next((Path(d) / f"{name}.sql" for d in dirs if (Path(d) / f"{name}.sql").is_file()), None)
+    if path is None:
+        raise LibraryError(f"sql template missing: {name}.sql in {', '.join(dirs)}")
+    text = path.read_text(encoding="utf-8")
     text = "\n".join(ln for ln in text.split("\n") if not ln.startswith("--!"))      # --! lines are notes
     return text[:-1] if text.endswith("\n") else text
 
 
 @lru_cache(maxsize=None)
-def _load(root: str) -> Library:
-    return Library(root)
+def _load(root: str, target: str | None) -> Library:
+    return Library(root, target=target)
+
+
+def load(target: str | None = None) -> Library:
+    """The meaning (target None), or the meaning merged with library/targets/<target>; PBI_LIBRARY_DIR overrides the
+    folder, for tests of a modified library."""
+    return _load(os.environ.get("PBI_LIBRARY_DIR") or str(ROOT), target)
 
 
 def lib() -> Library:
-    """The library the engine reads (PBI_LIBRARY_DIR overrides the folder, for tests of a modified library)."""
-    return _load(os.environ.get("PBI_LIBRARY_DIR") or str(ROOT))
+    """The library the engine reads: the meaning merged with Incorta, the one target today."""
+    return load("incorta")
 
 
 def T(pid: str, key: str, /, **kw) -> str:

@@ -15,11 +15,6 @@ patterns:
     home: todo
     reason: "reads the user's selection: decide a presentation variable or a filter"
     needs_check: true
-    implementations:
-      - layer: insight
-        incorta: "presentation variable (check)"
-        sql_template: null
-        result_set: null
     texts:
       detail: "{functions}"
     known_differences: []
@@ -37,11 +32,6 @@ patterns:
     home: todo
     reason: "a field / what-if parameter has no direct Incorta equivalent"
     needs_check: true
-    implementations:
-      - layer: insight
-        incorta: "presentation variable (check)"
-        sql_template: null
-        result_set: null
     texts:
       detail: "uses parameter table {table}"
     known_differences: []
@@ -59,11 +49,6 @@ patterns:
     home: todo
     reason: "a filter-path change with no schema prerequisite"
     needs_check: true
-    implementations:
-      - layer: insight
-        incorta: "(decide)"
-        sql_template: null
-        result_set: null
     texts:
       detail_column: "{functions} in a calculated column"
       not_paired: "{text}: source and target columns do not pair up"
@@ -84,11 +69,6 @@ patterns:
     home: todo
     reason: "not in the rule table"
     needs_check: true
-    implementations:
-      - layer: insight
-        incorta: "(decide)"
-        sql_template: null
-        result_set: null
     texts:
       detail_parse: "DAX does not parse: {error}"
       detail_unknown: "function(s) not in the rule table: {functions}"
@@ -108,11 +88,6 @@ patterns:
       applies_to: [measure]
     context:
       - "mv and todo do not pass up: a measure keeps its own home; it reads an mv measure from that measure's MV (mv_read) and waits for a todo one (blocked)"
-    implementations:
-      - layer: insight
-        incorta: "(see the measure it uses)"
-        sql_template: null
-        result_set: null
     texts:
       function: "(see {ref})"
       reason: "uses {ref}, whose home is {home}"
@@ -129,11 +104,6 @@ patterns:
       detector: {kind: engine, name: "HomeEngine.measure_home (blocked_by)"}
       applies_to: [measure]
     context: ["the measure keeps its own home; it can be built once the decision on what it uses is made"]
-    implementations:
-      - layer: insight
-        incorta: "(its own home, after the decision)"
-        sql_template: null
-        result_set: null
     texts:
       status: "Blocked by {refs}"
       note: "keeps its own home ({home}); waits for {refs} (home todo)"
@@ -150,11 +120,6 @@ patterns:
       applies_to: [measure]
     context: []
     home: insight_formula
-    implementations:
-      - layer: insight
-        incorta: ""
-        sql_template: null
-        result_set: null
     texts:
       reason: "dependency cycle"
     known_differences: []
@@ -168,11 +133,6 @@ patterns:
       detector: {kind: plan, name: "IncortaPlanner._measures / _model_decisions"}
       applies_to: [measure]
     context: []
-    implementations:
-      - layer: insight
-        incorta: "(decide)"
-        sql_template: null
-        result_set: null
     texts:
       placement: "Decision needed"
       no_translation: "no translation"

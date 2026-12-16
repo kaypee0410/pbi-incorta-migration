@@ -1,0 +1,6 @@
+# Incorta implementation of pattern other_time (library/patterns/time_shift.yaml), merged by the loader.
+implementations:
+  - layer: insight
+    incorta: "ago() / toDate() or a date filter"
+    sql_template: null
+    result_set: null

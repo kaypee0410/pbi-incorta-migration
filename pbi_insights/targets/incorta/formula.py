@@ -201,7 +201,7 @@ class IncortaFormula(ToolFormula):
     def _pv_typed(self, ref: str, col: Col, alt) -> str:
         """One typed variable per column (the dashboard filter's type): where the formula uses it as another type
         (SELECTEDVALUE's alternate is a number on a text column, say) convert it with Incorta's documented conversion
-        functions (incorta_capabilities.yaml conversion_functions): a text variable read as a whole number is
+        functions (targets/incorta/capabilities.yaml conversion_functions): a text variable read as a whole number is
         long(double($pv)), as a decimal double($pv); a whole-number variable read as text string($pv). No documented
         form (a decimal or date read as text, a date read as a number): the variable as is, marked pv_convert_missing."""
         if not isinstance(alt, Lit) or isinstance(alt.value, bool) or self.typer is None:

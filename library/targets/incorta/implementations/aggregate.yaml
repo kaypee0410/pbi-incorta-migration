@@ -1,0 +1,6 @@
+# Incorta implementation of pattern aggregate (library/patterns/aggregate.yaml), merged by the loader.
+implementations:
+  - layer: insight
+    incorta: "sum() / count() / average() / min() / max() / median()"
+    sql_template: null
+    result_set: null

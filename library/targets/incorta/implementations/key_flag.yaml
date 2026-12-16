@@ -1,0 +1,6 @@
+# Incorta implementation of pattern key_flag (library/patterns/scope_flag.yaml), merged by the loader.
+implementations:
+  - layer: mv
+    incorta: "in_<x>_keys flag column on Y's source MV (exact, no check)"
+    sql_template: flag_column
+    result_set: null

@@ -45,7 +45,7 @@ from .planner import measure_dependencies
 log = logging.getLogger(__name__)
 
 IMPLICIT_FN = lib().implicit                 # visual aggregate -> (DAX function, Incorta function): functions.yaml
-CLASSES = lib().tab_classes                  # incorta_capabilities.yaml
+CLASSES = lib().tab_classes                  # targets/incorta/capabilities.yaml
 
 
 # ------------------------------------------------------------------------------------------ small helpers

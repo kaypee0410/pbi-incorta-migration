@@ -33,14 +33,13 @@ STEPS = ["Open file", "Read report layout", "Decode semantic model", "Decode Pow
 PATTERN_NOTES = {
     "Mixed grain (fact + dimension)": "Mixes a fact-table aggregate with a dimension-table aggregate. On one flat "
                                       "joined dataset the dimension part repeats per fact row: compute each part at "
-                                      "its own grain (Insight SQL tab, an insight-grain MV in Incorta).",
+                                      "its own grain (Insight SQL tab).",
     "Dimension-grain aggregate": "Aggregates a dimension table: build it on a dataset of that table only, not on "
                                  "the fact join (which would count fact rows).",
-    "Filter-independent (ALL)": "Ignores report filters (FILTER(ALL(...))): keep it out of dashboard filter scope "
-                                "(Incorta: a groupBy() level-based measure).",
+    "Filter-independent (ALL)": "Ignores report filters (FILTER(ALL(...))): keep it out of dashboard filter scope.",
     "Total at a coarser grain (ALL)": "Takes a total with some filters or groupings removed (ALL / REMOVEFILTERS / "
                                       "ALLSELECTED on columns or a lookup table): a window over the insight's rows "
-                                      "in SQL (Insight SQL tab), a groupBy() level-based measure in Incorta.",
+                                      "in SQL (Insight SQL tab).",
     "Time intelligence": "Uses time-intelligence functions: rebuild with a date table (period offsets in SQL).",
 }
 

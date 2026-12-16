@@ -11,11 +11,6 @@ patterns:
       - "each measure reads one fact"
       - "every grouping column and slicer of the tab reaches every fact (a column of one fact that Power BI also applies to the other becomes the shared <table>_<column>_Filter_MV)"
       - "INCORTA_MULTI_FACT=mv makes such a tab tab-mv"
-    implementations:
-      - layer: insight
-        incorta: "one Base Field per measure pill (the fact it aggregates)"
-        sql_template: null
-        result_set: null
     checks:
       issue: "multi-fact insight (stitched): compare one number with Power BI"
       impact: "each measure has its own Base Field and Incorta combines the facts' results on the shared grouping columns: a missing join or a value only one fact has shows as a different number"
@@ -57,15 +52,6 @@ patterns:
       - "one stack per set of facts, reused across tabs"
       - "it reads each fact's final MV (the prior-period MV with Row_Type when there is one)"
       - "a grouping column the stack cannot apply to a fact's rows: the tab MV"
-    implementations:
-      - layer: mv
-        incorta: "<F1>_<F2>_STACK_MV: UNION ALL of the facts' rows with Source_Fact, shared keys, <F>_<col> parts"
-        sql_template: null
-        result_set: null
-      - layer: insight
-        incorta: "a part is sum(<F>_<col>); counts, distinct counts, averages and min / max add Source_Fact = '<F>'"
-        sql_template: null
-        result_set: "rank, cumulative and measures waiting for a decision: a result set over the stack"
     checks:
       issue_own: "the stack filters {fact} rows by their own {column} when {table}[{column}] is filtered; Power BI keeps them"
       issue_drop: "the stack drops {fact} rows when {table}[{column}] is filtered; Power BI {pbi}"
@@ -114,11 +100,6 @@ patterns:
       detector: {kind: plan, name: "IncortaPlanner._to_tab_mv"}
       applies_to: [insight, tab]
     context: ["the tab becomes tab-mv; the insight's base is <TAB>_TAB_MV, Needs design"]
-    implementations:
-      - layer: mv
-        incorta: "<TAB>_TAB_MV designed by hand (one row per the tab's grain, the measures per fact joined on the shared columns)"
-        sql_template: tab_mv_header
-        result_set: null
     texts:
       name: "{tab}_TAB_MV"
       kind: "Tab MV (multi-fact)"

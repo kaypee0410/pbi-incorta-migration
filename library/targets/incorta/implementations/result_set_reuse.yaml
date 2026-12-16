@@ -1,0 +1,6 @@
+# Incorta implementation of pattern result_set_reuse (library/patterns/per_entity.yaml), merged by the loader.
+implementations:
+  - layer: mv
+    incorta: "tab MV"
+    sql_template: null
+    result_set: null

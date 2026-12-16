@@ -84,6 +84,25 @@ def test_incorta_adapter_restores_findings_text():
         "SQL views at the source, or in Incorta (MVs and formulas)", "Replicate them for sign-off, or fix them"]
 
 
+def test_incorta_adapter_restores_pattern_notes():
+    """The core's pattern notes on measures are neutral; the Incorta adapter puts back today's Incorta wording."""
+    from pbi_insights.pipeline import PATTERN_NOTES
+    from pbi_insights.targets.incorta.adapter import IncortaAdapter
+    data = {"findings": [], "decisions": [], "measures": [{"notes": ["first", note]} for note in PATTERN_NOTES.values()]}
+    assert not [n for n in PATTERN_NOTES.values() if "Incorta" in n]
+    IncortaAdapter().advise(data)
+    assert [m["notes"] for m in data["measures"]] == [["first", n] for n in [
+        "Mixes a fact-table aggregate with a dimension-table aggregate. On one flat joined dataset the dimension part "
+        "repeats per fact row: compute each part at its own grain (Insight SQL tab, an insight-grain MV in Incorta).",
+        "Aggregates a dimension table: build it on a dataset of that table only, not on the fact join (which would "
+        "count fact rows).",
+        "Ignores report filters (FILTER(ALL(...))): keep it out of dashboard filter scope (Incorta: a groupBy() "
+        "level-based measure).",
+        "Takes a total with some filters or groupings removed (ALL / REMOVEFILTERS / ALLSELECTED on columns or a lookup "
+        "table): a window over the insight's rows in SQL (Insight SQL tab), a groupBy() level-based measure in Incorta.",
+        "Uses time-intelligence functions: rebuild with a date table (period offsets in SQL)."]]
+
+
 @pytest.mark.parametrize("name", PLANNED)
 def test_planned_target_capabilities_valid(name):
     folder = PKG / "targets" / name

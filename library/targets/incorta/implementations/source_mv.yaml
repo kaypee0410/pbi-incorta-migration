@@ -1,0 +1,6 @@
+# Incorta implementation of pattern source_mv (library/patterns/schema_prereq.yaml), merged by the loader.
+implementations:
+  - layer: mv
+    incorta: "the table's own MV (<query>_MV in the source map), before the insights that use it"
+    sql_template: null
+    result_set: null

@@ -15,11 +15,6 @@ patterns:
     home: level_based
     reason: "a total at a coarser grain; groupBy columns must be the insight's leading grouping columns, in order"
     needs_check: false
-    implementations:
-      - layer: insight
-        incorta: "sum(x, groupBy(...))"
-        sql_template: null
-        result_set: null
     checks:
       leading_columns: "{text} keeps {kept}, not the leading grouping columns of the visual ({grouping})"
       unresolved: "{text}: argument(s) not in the model ({unresolved})"
@@ -48,11 +43,6 @@ patterns:
     home: result_set
     reason: "Incorta has no per-measure 'ignore dashboard filter': the result set leaves the filter out and the insight over it applies it"
     needs_check: false
-    implementations:
-      - layer: result_set
-        incorta: "result set without those dashboard filters; sum(x, groupBy(...)) in the insight over it"
-        sql_template: null
-        result_set: "group by the kept columns, the visual's other columns, then the removed filtered columns; the dashboard filters on the removed columns NOT applied; base measures and <leaf>_All = sum(<leaf>, groupBy(<kept>)); the insight applies the removed-column filters only to choose rows and reads max(<leaf>_All)"
     checks:
       total_unchanged: "the total must not change when the {columns} filter changes"
       total_marker: "the total must not change"

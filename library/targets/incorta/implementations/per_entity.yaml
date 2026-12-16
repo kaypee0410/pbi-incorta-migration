@@ -1,0 +1,6 @@
+# Incorta implementation of pattern per_entity (library/patterns/per_entity.yaml), merged by the loader.
+implementations:
+  - layer: result_set
+    incorta: "insight over a result set"
+    sql_template: null
+    result_set: "group by the iterator's keys (and the visual's columns); the inner measure as a column; the insight aggregates it again"

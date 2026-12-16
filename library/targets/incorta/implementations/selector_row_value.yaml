@@ -1,0 +1,6 @@
+# Incorta implementation of pattern selector_row_value (library/patterns/selector.yaml), merged by the loader.
+implementations:
+  - layer: insight
+    incorta: "if(distinct(c) = 1, max(c), alt): the row's value; alt on total rows, as in Power BI"
+    sql_template: null
+    result_set: null

@@ -1,0 +1,6 @@
+# Incorta implementation of pattern moving_window (library/patterns/time_shift.yaml), merged by the loader.
+implementations:
+  - layer: insight
+    incorta: "ago() / toDate()"
+    sql_template: null
+    result_set: null

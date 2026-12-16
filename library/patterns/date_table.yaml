@@ -16,11 +16,6 @@ patterns:
     context:
       - "a fact is on the many side of a relationship (auto-date ones aside) and is not a date table"
       - "the base among several facts: the ones that reach every other object, then the ones the measures aggregate; still a tie: a multi-fact insight (never name order)"
-    implementations:
-      - layer: insight
-        incorta: "a dimension joined from the fact (never the base table by fact rules)"
-        sql_template: null
-        result_set: null
     texts:
       base_aggregated: "base table {base}: the table the measures aggregate"
       base_first_grouping: "base table {base}: the table of the first grouping column (the measures read no table)"
@@ -42,15 +37,6 @@ patterns:
     home: insight_formula
     reason: "a count of date-table rows in the anchor's period: a column of the date table, read with max()"
     needs_check: false
-    implementations:
-      - layer: mv
-        incorta: "a column of the date table's MV, one value per date row: SUM(CASE WHEN <attributes> THEN 1 END) OVER (PARTITION BY the period) (through the anchor date: ORDER BY the date); a date table with no MV gets <date>_CALENDAR_MV"
-        sql_template: calendar_column
-        result_set: null
-      - layer: insight
-        incorta: "max(<date table>.<column>): exact where the insight groups by a date level inside the period (day, or month for a month / quarter / year count), or the dashboard selects one period (a single-select presentation variable on a date column at that level or finer)"
-        sql_template: null
-        result_set: null
     checks:
       one_period: "{measures} read {columns} with max(): exact when the dashboard selects one {part} (or the insight groups by {part} or finer); several {part}s give the largest {part}'s value, Power BI the last date's {part}"
       one_period_impact: "with several {part}s (or none) selected, max() of the column is the largest {part}'s value, not the last date's"

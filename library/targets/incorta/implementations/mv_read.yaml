@@ -1,0 +1,6 @@
+# Incorta implementation of pattern mv_read (library/patterns/mv_only.yaml), merged by the loader.
+implementations:
+  - layer: mv
+    incorta: "<Y>_MV: grain = the columns the visuals group and filter by; parts by Y's shape (ratio _num / _den, average _sum / _cnt, distinct count: the counted key + _has, SUM / COUNT the value, MIN / MAX the value)"
+    sql_template: null
+    result_set: null

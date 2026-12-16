@@ -1,0 +1,8 @@
+# Incorta implementation of pattern period_to_date (library/patterns/time_shift.yaml), merged by the loader.
+date_parts:
+  incorta: {Month: MONTH, Quarter: QUARTER, Year: YEAR, Fiscal: FISCAL YEAR}
+implementations:
+  - layer: insight
+    incorta: "<outer DAX logic>(<agg>(<inner expr>, toDate(<SCHEMA>.<DateTable>.<DateCol>, \"<DATEPART>\"))), DATEPART: MONTH | QUARTER | YEAR | FISCAL YEAR"
+    sql_template: period_to_date
+    result_set: null

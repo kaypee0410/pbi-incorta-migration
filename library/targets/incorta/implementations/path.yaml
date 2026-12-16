@@ -1,0 +1,6 @@
+# Incorta implementation of pattern path (library/patterns/lookup.yaml), merged by the loader.
+implementations:
+  - layer: insight
+    incorta: "descendantOf(field, value[, depth])"
+    sql_template: null
+    result_set: null

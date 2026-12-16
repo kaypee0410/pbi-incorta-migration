@@ -1,0 +1,10 @@
+# Incorta implementation of pattern filter_reach (library/patterns/filter_reach.yaml), merged by the loader.
+implementations:
+  - layer: physical_formula
+    incorta: "a join child -> parent on a shared key (Left outer)"
+    sql_template: null
+    result_set: null
+  - layer: mv
+    incorta: "<table>_<column>_Filter_MV: the distinct values of the filter column, which the fact and the MVs join to"
+    sql_template: filter_values_mv
+    result_set: null

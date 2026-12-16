@@ -1,0 +1,6 @@
+# Incorta implementation of pattern parameter_table (library/patterns/decide.yaml), merged by the loader.
+implementations:
+  - layer: insight
+    incorta: "presentation variable (check)"
+    sql_template: null
+    result_set: null

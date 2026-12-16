@@ -1,0 +1,6 @@
+# Incorta implementation of pattern selector_filter_pv (library/patterns/selector.yaml), merged by the loader.
+implementations:
+  - layer: insight
+    incorta: "$<name> in the insight formula; the dashboard filter on c is written c = $<name> (one selection drives both)"
+    sql_template: null
+    result_set: null

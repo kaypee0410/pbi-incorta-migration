@@ -1,0 +1,10 @@
+# Incorta implementation of pattern ratio_logic (library/patterns/ratio.yaml), merged by the loader.
+implementations:
+  - layer: insight
+    incorta: "formula in the measure tray (x / y, if(), case())"
+    sql_template: null
+    result_set: null
+  - layer: business_view
+    incorta: "a business view formula when two or more insights (or other measures) use it"
+    sql_template: null
+    result_set: null

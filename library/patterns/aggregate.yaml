@@ -12,11 +12,6 @@ patterns:
     home: insight_formula
     reason: "a plain aggregate in the insight's measure tray"
     needs_check: false
-    implementations:
-      - layer: insight
-        incorta: "sum() / count() / average() / min() / max() / median()"
-        sql_template: null
-        result_set: null
     known_differences:
       - "COUNTROWS(T) counts rows; Incorta's count() counts a key column: count(<table key>) (formulas.py)."
     sources: [incorta-aggregation]
@@ -33,11 +28,6 @@ patterns:
     home: insight_formula
     reason: "Incorta's distinct() counts distinct values"
     needs_check: false
-    implementations:
-      - layer: insight
-        incorta: "distinct(col)"
-        sql_template: null
-        result_set: null
     checks:
       distinct_null: "{manual} distinct(if(..., x, null)): check that distinct() does not count null"
       distinct_null_check: "distinct(if(..., x, null)) must not count the null"
@@ -63,11 +53,6 @@ patterns:
     home: insight_formula
     reason: "a filter on columns is a condition on the rows aggregated"
     needs_check: false
-    implementations:
-      - layer: insight
-        incorta: "a conditional inside the aggregate, or an insight filter"
-        sql_template: null
-        result_set: null
     known_differences: []
     sources: [incorta-aggregation]
     verified: {tests: [tests/test_incorta_homes.py], reports_hit: 9, measures_hit: 184, reconciled_match: 56, reconciled_accepted: 1, reconciled_unexplained: 6, reconciled_not_run: 489}
@@ -79,11 +64,6 @@ patterns:
       detector: {kind: plan, name: "querygen pattern 'Dimension-grain aggregate'"}
       applies_to: [measure]
     context: ["the measure's aggregates read dimension tables only"]
-    implementations:
-      - layer: insight
-        incorta: "insight formula with the dimension table as base table"
-        sql_template: null
-        result_set: null
     texts:
       placement: "Insight formula (base table {objects})"
       note: "aggregates {tables}: set it as the insight's base table so Incorta counts {tables} rows, not fact rows"

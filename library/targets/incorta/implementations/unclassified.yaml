@@ -1,0 +1,6 @@
+# Incorta implementation of pattern unclassified (library/patterns/decide.yaml), merged by the loader.
+implementations:
+  - layer: insight
+    incorta: "(decide)"
+    sql_template: null
+    result_set: null

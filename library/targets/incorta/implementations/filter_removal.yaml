@@ -1,0 +1,6 @@
+# Incorta implementation of pattern filter_removal (library/patterns/filter_removal.yaml), merged by the loader.
+implementations:
+  - layer: insight
+    incorta: "sum(x, groupBy(...))"
+    sql_template: null
+    result_set: null

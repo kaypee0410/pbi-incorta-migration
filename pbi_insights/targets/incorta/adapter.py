@@ -19,6 +19,11 @@ DECISION_ADVICE = {    # open decision topic -> its options with the Incorta adv
     "Security model": "Rebuild RLS in Incorta",
     "Where the logic lives": "SQL views at the source, or in Incorta (MVs and formulas)",
 }
+NOTE_ADVICE = {    # pattern (pipeline.PATTERN_NOTES) -> (the neutral note's ending, its Incorta wording)
+    "Mixed grain (fact + dimension)": ("(Insight SQL tab).", "(Insight SQL tab, an insight-grain MV in Incorta)."),
+    "Filter-independent (ALL)": ("scope.", "scope (Incorta: a groupBy() level-based measure)."),
+    "Total at a coarser grain (ALL)": ("(Insight SQL tab).", "(Insight SQL tab), a groupBy() level-based measure in Incorta."),
+}
 
 
 class IncortaAdapter:
@@ -63,6 +68,10 @@ class IncortaAdapter:
         for f in data.get("findings") or []:
             f["recommendation"] = FINDING_ADVICE.get(f["finding"], f["recommendation"])
         data["decisions"] = [(d[0], d[1], DECISION_ADVICE.get(d[1], d[2]), *d[3:]) for d in data.get("decisions") or []]
+        from ...pipeline import PATTERN_NOTES
+        notes = {PATTERN_NOTES[k]: PATTERN_NOTES[k].removesuffix(end) + inc for k, (end, inc) in NOTE_ADVICE.items()}
+        for m in data.get("measures") or []:
+            m["notes"] = [notes.get(n, n) for n in m.get("notes") or []]
 
     def emulator(self, plan: dict, frames: dict) -> object | None:
         from ...reconcile.emulate import Emulator

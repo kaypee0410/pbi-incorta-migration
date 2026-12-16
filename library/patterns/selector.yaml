@@ -12,11 +12,6 @@ patterns:
     home: insight_formula
     reason: "the one value is the row's value of the grouping column"
     needs_check: false
-    implementations:
-      - layer: insight
-        incorta: "if(distinct(c) = 1, max(c), alt): the row's value; alt on total rows, as in Power BI"
-        sql_template: null
-        result_set: null
     texts:
       detail: "{columns} grouped by the visual"
     known_differences: []
@@ -34,11 +29,6 @@ patterns:
     home: insight_formula
     reason: "the selected value is a presentation variable bound to the dashboard filter"
     needs_check: true
-    implementations:
-      - layer: insight
-        incorta: "$<name> in the insight formula; the dashboard filter on c is written c = $<name> (one selection drives both)"
-        sql_template: null
-        result_set: null
     checks:
       pv: "presentation variable {name} bound to the dashboard filter on {column} (default {default}): Power BI gives {default} when several values are selected; {syntax}"
       result_set: "{manual} presentation variables in result sets are not covered by the Incorta docs; test it: {measures} in the result set of {insight}"
@@ -86,11 +76,6 @@ patterns:
     context:
       - "not a dashboard filter, not in filter reach, not in the 'one selection or two' decision (it lists connected columns only)"
       - "the presentation variable is created even when no formula reads the column as one value (noted)"
-    implementations:
-      - layer: insight
-        incorta: "presentation variable prompt $<name> (no dashboard filter)"
-        sql_template: null
-        result_set: null
     texts:
       kind: "prompt only (parameter table)"
       note: "{column} is on a table with no active relationship: the slicer filters no data, so it is a presentation variable prompt only (no dashboard filter)"
@@ -111,11 +96,6 @@ patterns:
     home: insight_formula
     reason: "a parameter table switching measures is a presentation variable with a list of values"
     needs_check: true
-    implementations:
-      - layer: insight
-        incorta: "case($<name> = v1, m1, $<name> = v2, m2, ..., else)"
-        sql_template: null
-        result_set: null
     checks:
       pv: "presentation variable {name} lists the values of {column} (default {default}); {syntax}"
     texts:
@@ -136,11 +116,6 @@ patterns:
     home: insight_formula
     reason: "ISINSCOPE is known per insight from its grouping columns"
     needs_check: false
-    implementations:
-      - layer: insight
-        incorta: "per insight: the branch for true where the insight groups by c, the branch for false elsewhere"
-        sql_template: null
-        result_set: null
     checks:
       totals: "ISINSCOPE({columns}) is true on the rows of {visuals}; on their total and subtotal rows Power BI gives false: check the total row"
     texts:

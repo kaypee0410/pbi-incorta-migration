@@ -1,0 +1,6 @@
+# Incorta implementation of pattern selector_in_scope (library/patterns/selector.yaml), merged by the loader.
+implementations:
+  - layer: insight
+    incorta: "per insight: the branch for true where the insight groups by c, the branch for false elsewhere"
+    sql_template: null
+    result_set: null

@@ -1,0 +1,6 @@
+# Incorta implementation of pattern selector_switch_pv (library/patterns/selector.yaml), merged by the loader.
+implementations:
+  - layer: insight
+    incorta: "case($<name> = v1, m1, $<name> = v2, m2, ..., else)"
+    sql_template: null
+    result_set: null

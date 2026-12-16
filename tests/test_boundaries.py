@@ -36,8 +36,31 @@ TOOL_WORDS_ALLOWED = {
     "analyze/periods.py": 1,
     "analyze/querygen.py": 2,
     "analyze/tabs.py": 18,
-    "pipeline.py": 24,
+    "pipeline.py": 21,
+    # the neutral library (library/targets/** excluded): source keys (incorta-*) and pattern texts the planner reads
+    "library/functions.yaml": 117,
+    "library/patterns/additive_parts.yaml": 2,
+    "library/patterns/aggregate.yaml": 12,
+    "library/patterns/calculated_column.yaml": 5,
+    "library/patterns/date_table.yaml": 4,
+    "library/patterns/decide.yaml": 15,
+    "library/patterns/filter_reach.yaml": 7,
+    "library/patterns/filter_removal.yaml": 13,
+    "library/patterns/lookup.yaml": 6,
+    "library/patterns/multi_fact.yaml": 10,
+    "library/patterns/mv_only.yaml": 5,
+    "library/patterns/never_blank.yaml": 4,
+    "library/patterns/per_entity.yaml": 7,
+    "library/patterns/prior_period_mv.yaml": 3,
+    "library/patterns/rank_topn.yaml": 7,
+    "library/patterns/ratio.yaml": 6,
+    "library/patterns/schema_prereq.yaml": 11,
+    "library/patterns/scope_flag.yaml": 3,
+    "library/patterns/selector.yaml": 19,
+    "library/patterns/tab_class.yaml": 2,
+    "library/patterns/time_shift.yaml": 24,
 }
+LIBRARY = PKG.parent / "library"
 
 
 def _is_target(name: str) -> bool:
@@ -67,5 +90,9 @@ def test_import_resolution():
 def test_core_tool_words_only_go_down():
     files = sorted(p for d in ("extract", "analyze") for p in (PKG / d).rglob("*.py")) + [PKG / "pipeline.py"]
     counts = {f.relative_to(PKG).as_posix(): len(TOOL_WORDS.findall(f.read_text(encoding="utf-8"))) for f in files}
+    lib_files = [LIBRARY / "functions.yaml", *sorted((LIBRARY / "patterns").glob("*.yaml")),
+                 *sorted((LIBRARY / "sql").glob("*.sql"))]
+    counts |= {f.relative_to(PKG.parent).as_posix(): len(TOOL_WORDS.findall(f.read_text(encoding="utf-8")))
+               for f in lib_files}
     rose = {f: n for f, n in counts.items() if n > TOOL_WORDS_ALLOWED.get(f, 0)}
     assert not rose, f"target words rose (allowed: {[TOOL_WORDS_ALLOWED.get(f, 0) for f in rose]}): {rose}"

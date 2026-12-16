@@ -1,0 +1,10 @@
+# Incorta implementation of pattern scope_flag (library/patterns/scope_flag.yaml), merged by the loader.
+implementations:
+  - layer: insight
+    incorta: "sum(if(in_<x>_scope = 1, col, 0))"
+    sql_template: null
+    result_set: null
+  - layer: mv
+    incorta: "flag column on Y's source MV (or <Y>_FLAGS_MV)"
+    sql_template: flag_column
+    result_set: null

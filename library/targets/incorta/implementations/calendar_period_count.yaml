@@ -1,0 +1,10 @@
+# Incorta implementation of pattern calendar_period_count (library/patterns/date_table.yaml), merged by the loader.
+implementations:
+  - layer: mv
+    incorta: "a column of the date table's MV, one value per date row: SUM(CASE WHEN <attributes> THEN 1 END) OVER (PARTITION BY the period) (through the anchor date: ORDER BY the date); a date table with no MV gets <date>_CALENDAR_MV"
+    sql_template: calendar_column
+    result_set: null
+  - layer: insight
+    incorta: "max(<date table>.<column>): exact where the insight groups by a date level inside the period (day, or month for a month / quarter / year count), or the dashboard selects one period (a single-select presentation variable on a date column at that level or finer)"
+    sql_template: null
+    result_set: null

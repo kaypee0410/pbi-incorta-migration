@@ -11,15 +11,6 @@ patterns:
       - "an insight on a tab MV is skipped (the tab MV carries the tab's slicer columns)"
       - "a Base Field per measure: every fact Power BI filters must reach the filter"
       - "fixes, in order: an insight MV carries the column and joins to the filter table's key or <table>_<column>_Filter_MV; else the base becomes a table the visual aggregates that reaches it; else a Manual Check"
-    implementations:
-      - layer: physical_formula
-        incorta: "a join child -> parent on a shared key (Left outer)"
-        sql_template: null
-        result_set: null
-      - layer: mv
-        incorta: "<table>_<column>_Filter_MV: the distinct values of the filter column, which the fact and the MVs join to"
-        sql_template: filter_values_mv
-        result_set: null
     checks:
       object: "{tab}: {insights}"
       issue: "filter {filter} does not reach {insights}: in Incorta it would ignore this slicer"

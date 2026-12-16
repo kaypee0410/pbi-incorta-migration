@@ -10,11 +10,6 @@ patterns:
     context:
       - "the measure keeps its own home; <Y>_MV keeps the grouping and filter columns of every visual that uses Y (or a measure on it)"
       - "the MV stores Y as additive parts, so a measure that sums or divides over it stays right with several or no values selected"
-    implementations:
-      - layer: mv
-        incorta: "<Y>_MV: grain = the columns the visuals group and filter by; parts by Y's shape (ratio _num / _den, average _sum / _cnt, distinct count: the counted key + _has, SUM / COUNT the value, MIN / MAX the value)"
-        sql_template: null
-        result_set: null
     texts:
       mv: "{measure}_MV"
       placement: "Insight formula on {mv} (additive parts)"
@@ -47,11 +42,6 @@ patterns:
       detector: {kind: engine, name: "HomeEngine.mv_rows"}
       applies_to: [measure]
     context: ["filter removal (ALL / REMOVEFILTERS / ALLSELECTED / ALLEXCEPT) needs no extra rows: the parts add up"]
-    implementations:
-      - layer: mv
-        incorta: "MV (its own logic needs the rows)"
-        sql_template: null
-        result_set: null
     texts:
       reason: "evaluates {ref} over {columns}, which {mv} does not keep: an MV with those rows"
       all_rows: "every row of {table}"
@@ -67,11 +57,6 @@ patterns:
       applies_to: [measure]
     context:
       - "the bridge's key is unique: both ends join to it child -> parent, and the slicer / grouping column sits on the bridge's key, which filters both ends"
-    implementations:
-      - layer: mv
-        incorta: "<near>_<far>_BRIDGE_MV: SELECT DISTINCT key FROM both ends (UNION)"
-        sql_template: null
-        result_set: null
     texts:
       reason: "build a bridge MV of the distinct {key} values of {near} and {far} (UNION, DISTINCT): both join to it child -> parent; put the slicer / grouping column on the bridge's key, which then filters both ({columns}); the measure keeps its home"
     known_differences: []
@@ -89,11 +74,6 @@ patterns:
     home: mv
     reason: "builds a table inside the measure"
     needs_check: false
-    implementations:
-      - layer: mv
-        incorta: "MV"
-        sql_template: null
-        result_set: null
     known_differences: []
     sources: [project-spec]
     verified: {tests: [tests/test_incorta_homes.py], reports_hit: 1, measures_hit: 4, reconciled_match: 0, reconciled_accepted: 0, reconciled_unexplained: 0, reconciled_not_run: 2}
@@ -109,11 +89,6 @@ patterns:
     home: mv
     reason: "an as-of join on effective dates"
     needs_check: false
-    implementations:
-      - layer: mv
-        incorta: "MV"
-        sql_template: null
-        result_set: null
     texts:
       detail: "FILTER on {columns} against one value (as-of)"
     known_differences: []

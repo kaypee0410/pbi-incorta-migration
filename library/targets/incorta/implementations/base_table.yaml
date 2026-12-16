@@ -1,0 +1,6 @@
+# Incorta implementation of pattern base_table (library/patterns/schema_prereq.yaml), merged by the loader.
+implementations:
+  - layer: insight
+    incorta: "a base table on the insight (the many side)"
+    sql_template: null
+    result_set: null

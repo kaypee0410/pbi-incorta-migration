@@ -1,0 +1,10 @@
+# Incorta implementation of pattern prior_period_mv (library/patterns/prior_period_mv.yaml), merged by the loader.
+implementations:
+  - layer: mv
+    incorta: "<fact>_PM_MV: Row_Type 'current' rows UNION ALL 'prior_copy' rows moved forward (add_months)"
+    sql_template: prior_period_block
+    result_set: null
+  - layer: insight
+    incorta: "sum(<col>_PM); counts, distinct counts, averages and min / max keep Row_Type = 'current'"
+    sql_template: null
+    result_set: null

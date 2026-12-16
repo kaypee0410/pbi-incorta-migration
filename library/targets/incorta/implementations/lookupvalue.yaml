@@ -1,0 +1,6 @@
+# Incorta implementation of pattern lookupvalue (library/patterns/lookup.yaml), merged by the loader.
+implementations:
+  - layer: insight
+    incorta: "lookup(result, key, value)"
+    sql_template: null
+    result_set: null

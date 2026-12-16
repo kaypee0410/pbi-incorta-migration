@@ -1,0 +1,6 @@
+# Incorta implementation of pattern ignore_filter (library/patterns/filter_removal.yaml), merged by the loader.
+implementations:
+  - layer: result_set
+    incorta: "result set without those dashboard filters; sum(x, groupBy(...)) in the insight over it"
+    sql_template: null
+    result_set: "group by the kept columns, the visual's other columns, then the removed filtered columns; the dashboard filters on the removed columns NOT applied; base measures and <leaf>_All = sum(<leaf>, groupBy(<kept>)); the insight applies the removed-column filters only to choose rows and reads max(<leaf>_All)"

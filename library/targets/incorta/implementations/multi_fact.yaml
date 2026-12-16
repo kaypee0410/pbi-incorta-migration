@@ -1,0 +1,6 @@
+# Incorta implementation of pattern multi_fact (library/patterns/multi_fact.yaml), merged by the loader.
+implementations:
+  - layer: insight
+    incorta: "one Base Field per measure pill (the fact it aggregates)"
+    sql_template: null
+    result_set: null

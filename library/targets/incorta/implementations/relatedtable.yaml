@@ -1,0 +1,6 @@
+# Incorta implementation of pattern relatedtable (library/patterns/per_entity.yaml), merged by the loader.
+implementations:
+  - layer: result_set
+    incorta: "insight over a result set"
+    sql_template: null
+    result_set: null

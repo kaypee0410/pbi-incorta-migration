@@ -6,7 +6,8 @@ sheet apart, where the Incorta sections became one neutral line; REMOVED_COLUMNS
 duplicate the Incorta Workbook). The Overview keeps its rows (only its title changed).
 
 Before = the code of BASE (git archive), after = this tree, both run on the same file in a subprocess with the same
-library (PBI_LIBRARY_DIR: the evidence counts are data, not layout) and the same hash seed. Both plans must be
+library (PBI_LIBRARY_DIR: the evidence counts are data, not layout; BASE reads it merged, in its one-folder layout)
+and the same hash seed. Both plans must be
 identical first, so a sheet that differs can only be layout. A neutral dict model in the fast suite; the two smallest
 files of samples/ in the corpus suite (skipped without them)."""
 from __future__ import annotations
@@ -15,6 +16,7 @@ import io
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tarfile
@@ -50,12 +52,31 @@ def base_tree(tmp_path_factory):
     d = tmp_path_factory.mktemp("base_tree")
     with tarfile.open(fileobj=io.BytesIO(tar.stdout)) as t:
         t.extractall(d, filter="data")
+    _flat_library(d / "library")
     return d
+
+
+def _flat_library(root: Path) -> None:
+    """This tree's library merged with Incorta (load("incorta")), written in BASE's one-folder layout
+    (incorta_capabilities.yaml, implementations inside the patterns, one sql/ folder)."""
+    import yaml
+    from pbi_insights.library import load
+    L = load("incorta")
+    for rel, doc in L.documents().items():
+        f = root / ("incorta_capabilities.yaml" if rel.endswith("/capabilities.yaml") else rel)
+        f.parent.mkdir(parents=True, exist_ok=True)
+        f.write_text(yaml.safe_dump(doc, sort_keys=False, allow_unicode=True), encoding="utf-8")
+    (root / "sql").mkdir(exist_ok=True)
+    for d in L.sql_dirs:
+        for f in Path(d).glob("*.sql"):
+            shutil.copyfile(f, root / "sql" / f.name)
+    shutil.copyfile(ROOT / "library" / "schema.json", root / "schema.json")
 
 
 def _run(tree: Path, src: Path, out: Path) -> dict:
     out.mkdir(parents=True)
-    env = dict(os.environ, PYTHONHASHSEED="0", PBI_LIBRARY_DIR=str(ROOT / "library"))
+    lib_dir = tree / "library" if (tree / "library" / "incorta_capabilities.yaml").is_file() else ROOT / "library"
+    env = dict(os.environ, PYTHONHASHSEED="0", PBI_LIBRARY_DIR=str(lib_dir))
     res = subprocess.run([sys.executable, "-c", RUN, str(tree), str(src), str(out)], cwd=out, env=env,
                          capture_output=True, text=True, timeout=1800)
     assert res.returncode == 0, res.stderr[-2000:]

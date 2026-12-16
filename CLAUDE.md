@@ -144,7 +144,7 @@ This file is a starter: grow it as the project grows (decisions, conventions, go
   plans + corpus reconcile results); never edit them by hand. Status candidate / seen / verified / disputed
   (`Library.rule_status`; a difference counts for the rules of the measures that differ, accepted ones apart). Only
   candidate rules that decide a measure home or the insight's own base / MV mark the insight; prerequisites are marked
-  on their Schema Prereqs row (`evidence.marks` in incorta_capabilities.yaml). The planner records the insight-level
+  on their Schema Prereqs row (`evidence.marks` in targets/incorta/capabilities.yaml). The planner records the insight-level
   rules it applies in `plan_rules`; a rule the counters cannot see reads 0 by mistake: record it, do not guess.
 - Corpus reconcile (`python tools/corpus.py reconcile [--refresh | --saved]`, `reconcile/corpus.py`): one file at a
   time, Desktop started and closed by the run (settings PBI_DESKTOP_* / PBI_RECONCILE_* in .env.example); finished

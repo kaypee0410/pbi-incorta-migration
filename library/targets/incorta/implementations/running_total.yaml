@@ -1,0 +1,6 @@
+# Incorta implementation of pattern running_total (library/patterns/per_entity.yaml), merged by the loader.
+implementations:
+  - layer: result_set
+    incorta: "insight over a result set (running total)"
+    sql_template: null
+    result_set: "the measure per date; the insight sums the rows up to each date"

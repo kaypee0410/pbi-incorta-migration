@@ -12,15 +12,6 @@ patterns:
     home: insight_formula
     reason: "scalar logic over aggregates"
     needs_check: false
-    implementations:
-      - layer: insight
-        incorta: "formula in the measure tray (x / y, if(), case())"
-        sql_template: null
-        result_set: null
-      - layer: business_view
-        incorta: "a business view formula when two or more insights (or other measures) use it"
-        sql_template: null
-        result_set: null
     texts:
       placement_insight: "Insight formula ({insight})"
       placement_bv: "Business view formula ({business_schema}.{view})"
@@ -40,11 +31,6 @@ patterns:
     home: insight_formula
     reason: "scalar logic over aggregates"
     needs_check: false
-    implementations:
-      - layer: insight
-        incorta: "formula in the measure tray"
-        sql_template: null
-        result_set: null
     known_differences: []
     sources: [incorta-aggregation]
     verified: {tests: [tests/test_incorta_homes.py], reports_hit: 7, measures_hit: 62, reconciled_match: 11, reconciled_accepted: 0, reconciled_unexplained: 0, reconciled_not_run: 10}
