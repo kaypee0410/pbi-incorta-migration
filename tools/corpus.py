@@ -354,7 +354,10 @@ def main(argv=None) -> int:
             return 0
         reports = [hit_report(r) for r in results]
         (out / "pattern_hits.md").write_text(hits_markdown(reports), encoding="utf-8")
-        (out / "pattern_hits.json").write_text(json.dumps(reports, indent=1, ensure_ascii=False), encoding="utf-8")
+        # sorted keys: the pattern counts are Counters filled from sets (their tie order follows the hash seed);
+        # the lists keep their order (reports in file order, unmatched in model order, functions already sorted)
+        (out / "pattern_hits.json").write_text(json.dumps(reports, indent=1, ensure_ascii=False, sort_keys=True),
+                                               encoding="utf-8")
         print(f"wrote {out / 'pattern_hits.md'} and pattern_hits.json (client material: outputs/ is git-ignored)")
         return 0
     if not files:
