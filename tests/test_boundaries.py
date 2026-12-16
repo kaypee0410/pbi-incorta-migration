@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 
 PKG = Path(__file__).resolve().parents[1] / "pbi_insights"
-CORE = ["extract", "analyze", "library"]
+CORE = ["extract", "powerquery", "sources", "analyze", "library"]
 TARGETS = ("pbi_insights.targets", "pbi_insights.incorta")
 
 
@@ -85,7 +85,8 @@ def test_import_resolution():
 
 
 def test_core_tool_words_only_go_down():
-    files = sorted(p for d in ("extract", "analyze") for p in (PKG / d).rglob("*.py")) + [PKG / "pipeline.py"]
+    files = sorted(p for d in ("extract", "powerquery", "sources", "analyze") for p in (PKG / d).rglob("*.py")) + \
+        [PKG / "pipeline.py"]
     counts = {f.relative_to(PKG).as_posix(): len(TOOL_WORDS.findall(f.read_text(encoding="utf-8"))) for f in files}
     lib_files = [LIBRARY / "functions.yaml", *sorted((LIBRARY / "patterns").glob("*.yaml")),
                  *sorted((LIBRARY / "sql").glob("*.sql"))]

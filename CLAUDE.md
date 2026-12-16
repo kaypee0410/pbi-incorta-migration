@@ -15,7 +15,8 @@ This file is a starter: grow it as the project grows (decisions, conventions, go
 
 ## How it works
 `pbi_insights/pipeline.py` runs these steps; each lives in its own module:
-1. `extract/package.py` opens the zip. `extract/layout.py` reads pages, visuals, fields, filters, sorts
+1. `sources/pbix_file.py` (`PbixFileSource.open` -> `SourceBundle`: report, model, sources, data, provenance) runs
+   steps 1-3. `extract/package.py` opens the zip. `extract/layout.py` reads pages, visuals, fields, filters, sorts
    (legacy `Report/Layout` and PBIR). Visual IDs are `<page prefix>-<nn>`, e.g. `OV-02`.
 2. `extract/model.py` reads the semantic model: VertiPaq via pbixray for .pbix, TMSL JSON for .pbit/.bim.
 3. `extract/mquery.py` decodes Power Query M (connector, server, database, native SQL, renames, types);
@@ -37,9 +38,11 @@ This file is a starter: grow it as the project grows (decisions, conventions, go
    Plan sheet says in one line that the build is in the package) and the Incorta Workbook
    (`<slug>_incorta_workbook.xlsx`, `incorta/sheets.py`: Overview, then `SHEETS` in build order), a file of the
    package only (the page links the zip, never the Incorta Workbook on its own).
-   Power Query: `mlang.py` parses M into a tuple AST; `m2sql.py` translates each query step by step to Spark
-   SQL (Rel = the table so far, one CTE per group of steps) and `PowerQueryGraph` orders the queries by their
-   references (one physical table per external source, one `<query>_MV` per query with steps); `verify.py`
+   Power Query: `powerquery/mlang.py` parses M into a tuple AST; `powerquery/graph.py` (`QueryGraph`, neutral:
+   refs, navigation split, order, unique names from a `namer` callable) orders the queries by their references;
+   `m2sql.py` translates each query step by step to Spark SQL (Rel = the table so far, one CTE per group of steps)
+   and `PowerQueryGraph(QueryGraph)` names them for Incorta (one physical table per external source, one
+   `<query>_MV` per query with steps); `verify.py`
    runs each MV in DuckDB on the rows saved in the .pbix (`check_graph`, `run_query`, `run_chain`).
 9. Tabs (with `--incorta`, step "Classify tabs"): `analyze/shapes.py` (core) matches each measure and calculated
    column to library patterns with no home (`Shapes.match` -> `PatternMatch`, the analysis output's `pattern_matches`)

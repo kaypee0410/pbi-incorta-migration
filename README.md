@@ -83,7 +83,7 @@ in the Decision Log. Items a person must confirm carry `[MANUAL CHECK REQUIRED]`
 queries, each joined to item, cost and optional-field queries). The package follows that chain: each query's
 source (ODBC native query, database query, file) is a physical table loaded as-is, and each query with steps is
 an MV `<query>_MV` that reads the MVs of the queries it references, so every Power Query step has its Incorta
-place. The M code is parsed (`incorta/mlang.py`) and translated step by step to Spark SQL (`incorta/m2sql.py`);
+place. The M code is parsed (`powerquery/mlang.py`) and translated step by step to Spark SQL (`incorta/m2sql.py`);
 steps it cannot translate are listed for a manual rewrite. Simple single-source queries (types,
 renames, a filter) stay plain tables.
 
@@ -163,9 +163,11 @@ templates/index.html    The page
 static/css, static/js   Page style and behaviour
 pbi_insights/
   extract/              PBIX package, report layout, semantic model, Power Query, native SQL lineage
+  powerquery/           M parser (mlang.py) and the query graph (graph.py)
+  sources/              Source adapters: a file -> SourceBundle (report, model, sources, data, provenance)
   analyze/              DAX parser and translator, SQL rendering, query builder, planner, findings, views
   incorta/              Incorta build package: spec.md (rules), plan.py (rule engine), sparksql.py (MV SQL),
-                        mlang.py (Power Query parser), m2sql.py (Power Query -> Spark SQL, query graph),
+                        m2sql.py (Power Query -> Spark SQL, Incorta names for the query graph),
                         verify.py (layer checks in DuckDB), sheets.py,
                         package.py (SQL, PDF, diagrams, zip)
   report/workbook.py    The Excel writer

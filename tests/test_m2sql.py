@@ -8,8 +8,9 @@ import zipfile
 import pytest
 import sqlglot
 
-from pbi_insights.incorta.m2sql import PowerQueryGraph, query_refs
-from pbi_insights.incorta.mlang import MSyntaxError, parse_m, table_type_columns
+from pbi_insights.incorta.m2sql import PowerQueryGraph
+from pbi_insights.powerquery.graph import query_refs
+from pbi_insights.powerquery.mlang import MSyntaxError, parse_m, table_type_columns
 
 ITEM = '''let
     Source = Odbc.Query("dsn=SRCA", "SELECT PARTNO, ""DESC"" FROM SRCA.dbo.ITEMTAB"),

@@ -13,15 +13,13 @@ from . import __version__
 from .analyze.findings import build_decisions, build_findings
 from .analyze.planner import Planner
 from .analyze.profile import data_checks, error_text
-from .analyze.sources import analyze_sources, build_view, column_source, source_dialect
+from .analyze.sources import build_view, column_source, source_dialect
 from .analyze.sqlrender import Renderer, column, lookup_subquery
 from .analyze.tabs import TabModel
 from .analyze.dax_translate import AGO_PATTERN, PTD_PATTERN, fiscal_start
 from .analyze.ir import ptd_ready, walk
 from .library import T
-from .extract.layout import parse_report
-from .extract.model import extract_model
-from .extract.package import open_package
+from .sources.pbix_file import PbixFileSource
 from .targets import registry as targets
 
 log = logging.getLogger(__name__)
@@ -130,17 +128,8 @@ def analyze(path: str | Path, options: Options | None = None, progress=None) -> 
     options = options or Options()
     say = progress or (lambda i, msg: None)
     t0 = time.time()
-    say(0, f"Opening {Path(path).name}")
-    pkg = open_package(path)
-    try:
-        say(1, "Reading report pages and visuals")
-        report = parse_report(pkg)
-        say(2, "Decoding the semantic model")
-        model = extract_model(pkg)
-    finally:
-        pkg.close()
-    say(3, "Decoding Power Query and native SQL")
-    sources = analyze_sources(model)
+    bundle = PbixFileSource().open(path, progress=say)    # steps 0-3; bundle.provenance joins the output in A9
+    report, model, sources = bundle.report, bundle.model, bundle.sources
     src_dialect = source_dialect(sources)
     dialect = SQL_DIALECT
     say(4, "Translating DAX measures and calculated columns to SQL")
