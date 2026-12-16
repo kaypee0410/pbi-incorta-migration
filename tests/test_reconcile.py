@@ -341,14 +341,29 @@ def test_reconcile_takes_any_emulator(built, tmp_path):
 
 
 def test_desktop_truth_unavailable(tmp_path, monkeypatch):
-    """Without a client: off Windows, or without PBI_CHECK_MCP_CMD, there is no Desktop truth (no process starts)."""
+    """Without a client and without PBI_CHECK_MCP_CMD there is no truth (no process starts); with a client that finds
+    no window titled like the file, the reason says so."""
     from pbi_insights.validation import truth
     monkeypatch.delenv("PBI_CHECK_MCP_CMD", raising=False)
-    monkeypatch.setattr(truth, "_on_windows", lambda: False)
-    with pytest.raises(truth.TruthUnavailable, match="Windows"):
-        truth.DesktopTruth(tmp_path, "rec").open()
-    monkeypatch.setattr(truth, "_on_windows", lambda: True)
     with pytest.raises(truth.TruthUnavailable, match="PBI_CHECK_MCP_CMD"):
         truth.DesktopTruth(tmp_path, "rec").open()
     with pytest.raises(truth.TruthUnavailable, match="no Power BI Desktop window"):
         truth.DesktopTruth(tmp_path, "rec", FakeMcp(title="other")).open()
+
+
+def test_truth_command_works_off_windows(tmp_path, monkeypatch):
+    """The truth command (Power BI Desktop's MCP server or the offline oracle) is used on any OS."""
+    import sys
+    from pbi_insights.validation import truth
+    started = []
+
+    def fake_server(cmd, args):
+        started.append((cmd, args))
+        return FakeMcp()
+
+    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.setenv("PBI_CHECK_MCP_CMD", "fake-oracle")
+    monkeypatch.setenv("PBI_CHECK_MCP_ARGS", "--folder x")
+    monkeypatch.setattr(truth, "McpClient", fake_server)
+    desktop = truth.DesktopTruth(tmp_path, "rec").open()
+    assert started == [("fake-oracle", "--folder x")] and desktop.connection == "PBIDesktop-rec-1"

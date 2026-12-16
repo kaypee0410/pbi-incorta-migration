@@ -262,14 +262,10 @@ class TruthUnavailable(Exception):
     """No Power BI truth for this run; the message says why (every insight is Not run)."""
 
 
-def _on_windows() -> bool:
-    return os.name == "nt"
-
-
 class DesktopTruth:
     """The open Power BI Desktop model of the report, asked through the MCP server; the answers are saved as CSV
     under `csv_dir`. `client`: any object with call(tool, request) (tests, the corpus run); without one the server
-    starts from PBI_CHECK_MCP_CMD / PBI_CHECK_MCP_ARGS, Windows only."""
+    starts from PBI_CHECK_MCP_CMD / PBI_CHECK_MCP_ARGS, on any OS (Power BI Desktop itself, or the offline oracle)."""
     saved = False
 
     def __init__(self, csv_dir, stem: str, client=None):
@@ -277,11 +273,8 @@ class DesktopTruth:
 
     def open(self) -> Desktop:
         """The connected Desktop, or TruthUnavailable with the reason."""
-        if self.client is None:
-            if not _on_windows():
-                raise TruthUnavailable("Power BI Desktop runs on Windows only")
-            if not os.environ.get("PBI_CHECK_MCP_CMD", "").strip():
-                raise TruthUnavailable("PBI_CHECK_MCP_CMD is not set")
+        if self.client is None and not os.environ.get("PBI_CHECK_MCP_CMD", "").strip():
+            raise TruthUnavailable("PBI_CHECK_MCP_CMD is not set")
         desktop, reason = Desktop.open(self.stem, self.client)
         if desktop is None:
             raise TruthUnavailable(reason)
