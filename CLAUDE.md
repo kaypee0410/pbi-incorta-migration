@@ -53,15 +53,19 @@ This file is a starter: grow it as the project grows (decisions, conventions, go
    "Incorta Tabs" and "Schema Prereqs" sheets; key / scope flags (TREATAS over a key set) become 0/1 columns on Y's
    source MV (`_flag_columns`, `flag_sql`, checked on saved rows by `check_flags`); the package gets `tabs/`
    (tab-closure.json, one brief.md per tab). Rules: docs/INCORTA_CAPABILITIES.md.
-10. Reconcile (with `--incorta --reconcile`, after "Classify tabs"): `reconcile/truth.py` asks the open Power BI
+10. Reconcile (with `--incorta --reconcile`, after "Classify tabs"): `validation/` is the neutral reconcile
+   (`run_reconcile(plan, data, emulator_factory, truth, accepted=, namer=)`, truth `DesktopTruth` / `SavedTruth`,
+   `TruthUnavailable`); `reconcile/__init__.py` passes the Incorta pieces (emulator, `decisions.accepted`, `ident`) with
+   the old call. `validation/truth.py` asks the open Power BI
    Desktop (stdio MCP client, no extra dependency) one `SUMMARIZECOLUMNS` per insight and variant (no slicer, then
    each dashboard filter of the tab at its first value) and saves `outputs/<stem>_truth/<insight>__<variant>.csv`;
-   `reconcile/emulate.py` runs the Incorta build in DuckDB on the saved rows (derived MVs in run order, then each
-   insight: base + joins child -> parent, filters, the Incorta formula through `reconcile/formula.py`; result set =
-   CTE, Base Field per measure = one query per fact); `reconcile/compare.py` joins on the grouping values (0.01 abs
-   or 1e-6 rel) -> Match / Match (blank shown as 0) / Extra rows in Incorta / Differs / Missing rows / Not run. The
-   insight's "Reconciled" cell is its worst variant; "Reconciliation" sheet; Overview counts. Rows stay in the CSV
-   files and the workbook: summary, warnings and logs carry counts only (the AI layer reads the summary).
+   `targets/incorta/emulate.py` runs the Incorta build in DuckDB on the saved rows (derived MVs in run order, then each
+   insight: base + joins child -> parent, filters, the Incorta formula through `targets/incorta/emulate_formula.py`;
+   result set = CTE, Base Field per measure = one query per fact); `validation/compare.py` joins on the grouping
+   values (0.01 abs or 1e-6 rel) -> Match / Match (blank shown as 0) / Extra rows in Incorta / Differs / Missing
+   rows / Not run. The insight's "Reconciled" cell is its worst variant; "Reconciliation" sheet; Overview counts. Rows
+   stay in the CSV files and the workbook: summary, warnings and logs carry counts only (the AI layer reads the
+   summary).
    Details: docs/RECONCILE.md.
    Offline oracle (`tools/daxsql_oracle`): a stdio MCP server that answers connection_operations (ListLocalInstances /
    Connect: one instance per .pbix in `--folder`, titled with the file name) and dax_query_operations Execute by
@@ -71,7 +75,9 @@ This file is a starter: grow it as the project grows (decisions, conventions, go
 11. Decisions: `incorta/neverblank.py` (end of `build()`) finds measures that keep a value for a dimension member
    without fact rows (rank, ALL() benchmark, HASONEVALUE, blank-as-0 arithmetic; a Total counts only when it clears
    that dimension's filter, by `RelGraph.removal`) and writes one Decision Log entry per (fact, dimension) with
-   `accepts`. `incorta/decisions.py` applies `decisions/<stem>.json` (git-ignored, client material; keys = the entry's
+   `accepts`. `incorta/decisions.py` applies `decisions/incorta/<stem>.json` (`pipeline.decisions_file`; the old
+   `decisions/<stem>.json` is read with a warning until `tools/migrate_decisions.py --move`; git-ignored, client
+   material; keys = the entry's
    `key`: rule id + the objects it is about, `decisions.key()`, never its text or D#; older topic keys still read,
    `tools/migrate_decisions.py` rewrites them): Status "Decided" with owner, date, choice. A recorded key that matches
    no entry is "recorded decision not applied: <key>" (plan, warnings, Decision Log, corpus reconcile), never silent.
@@ -154,7 +160,8 @@ This file is a starter: grow it as the project grows (decisions, conventions, go
   rules it applies in `plan_rules`; a rule the counters cannot see reads 0 by mistake: record it, do not guess.
 - Corpus reconcile (`python tools/corpus.py reconcile [--refresh | --saved]`, `reconcile/corpus.py`): one file at a
   time, Desktop started and closed by the run (settings PBI_DESKTOP_* / PBI_RECONCILE_* in .env.example); finished
-  files resume from `<stem>_truth/_done.json`; a limit or gap is "Not run: <reason>", grouped by `reconcile/gaps.py`.
+  files resume from `<stem>_truth/_done.json`; a limit or gap is "Not run: <reason>", grouped by
+  `validation/gaps.py` (limits, truth) then `reconcile/gaps.py` (the Incorta emulator's gaps).
 - Date tables (marked, or a calendar: one row per date, snowflaked only to lookups) are dimensions, never a base by
   fact rules, and the base is never picked by name order (`_choose_base`).
 - Multi-fact insights (no fact reaches the others): a Base Field per measure = the fact it aggregates, with every

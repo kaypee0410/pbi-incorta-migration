@@ -1,5 +1,7 @@
-"""Rewrite recorded decision files (decisions/<report stem>.json) to the stable Decision Log keys (rule id + objects).
+"""Rewrite recorded decision files (decisions/incorta/<report stem>.json) to the stable Decision Log keys (rule id +
+objects), or move them from the old place (decisions/<stem>.json) to the target's folder.
 
+    python tools/migrate_decisions.py --move [--dry-run]       (prints counts only)
     python tools/migrate_decisions.py [--dry-run] [--only <text>]
 
 For each decisions/<stem>.json with a Power BI file samples/<stem>.pbix / .pbit: the file is planned again, each
@@ -44,14 +46,37 @@ def migrate_file(rec_path: Path, samples: Path, dry_run: bool = False, plan_of=_
     return out
 
 
+def move_to_target(decisions: Path, target: str = "incorta", dry_run: bool = False) -> tuple[int, int]:
+    """Move each decisions/<stem>.json to decisions/<target>/<stem>.json -> (moved, or to move in a dry run; kept).
+    A file already in the target's folder is never overwritten: the old one stays (kept) and the run reads the
+    target's. Backups (.bak) and other files stay where they are."""
+    dest = Path(decisions) / target
+    moved = kept = 0
+    for f in sorted(Path(decisions).glob("*.json")):
+        if (dest / f.name).exists():
+            kept += 1
+            continue
+        if not dry_run:
+            dest.mkdir(parents=True, exist_ok=True)
+            f.replace(dest / f.name)
+        moved += 1                                     # a dry run counts what it would move
+    return moved, kept
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--decisions", default=str(ROOT / "decisions"))
     ap.add_argument("--samples", default=str(ROOT / "samples"))
     ap.add_argument("--only", default="")
     ap.add_argument("--dry-run", action="store_true")
+    ap.add_argument("--move", action="store_true", help="move decisions/<stem>.json to decisions/incorta/")
     args = ap.parse_args(argv)
-    files = sorted(p for p in Path(args.decisions).glob("*.json") if args.only.lower() in p.name.lower())
+    if args.move:
+        moved, kept = move_to_target(Path(args.decisions), "incorta", args.dry_run)
+        print(f"moved: {moved}, kept (already in incorta/): {kept}{' (dry run)' if args.dry_run else ''}")
+        return 0
+    d = Path(args.decisions)
+    files = sorted(p for p in [*(d / "incorta").glob("*.json"), *d.glob("*.json")] if args.only.lower() in p.name.lower())
     for f in files:
         r = migrate_file(f, Path(args.samples), args.dry_run)
         if r["why"]:

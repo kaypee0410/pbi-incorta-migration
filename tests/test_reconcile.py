@@ -317,3 +317,38 @@ def test_ago_inside_an_aggregate_says_so():
     comp = Compiler(lambda p: "b.x", [])
     with pytest.raises(NotRun, match=r"ago\(\) in an aggregate is not emulated"):
         comp(parse('sum(S.T.x, ago(S.D.Date, 1, "MONTH"))'))
+
+
+# ---- the neutral reconcile (pbi_insights.validation) --------------------------------------------------------------
+def test_reconcile_takes_any_emulator(built, tmp_path):
+    """validation.run_reconcile works with any emulator (here one that returns fixed rows) and any truth source."""
+    from pbi_insights.validation import run_reconcile as run_neutral
+    from pbi_insights.validation.truth import SavedTruth
+
+    class FixedRows:
+        def run(self, insight, vp, slicer):
+            rows = TRUTH["Store_Region"] if slicer else TRUTH["none"]
+            return HEADER, list(rows), ["fixed rows"]
+
+    plan = _plan(built)
+    _write_truth(tmp_path, TRUTH, TRUTH4)
+    run_neutral(plan, built, lambda plan, frames: FixedRows(), SavedTruth(tmp_path / "rec_truth"),
+                accepted=lambda plan: {}, namer=str, frames={"Sales": frames()["Sales"]})
+    rows = {r["variant"]: r for r in plan["reconciliation"] if r["insight"] == "OV-03"}
+    assert rows["none"]["result"] == "Match" and rows["Store_Region"]["result"] == "Match"
+    assert rows["none"]["notes"] == "fixed rows"
+    assert plan["summary"]["reconcile_truth"] == "saved truth CSVs"
+
+
+def test_desktop_truth_unavailable(tmp_path, monkeypatch):
+    """Without a client: off Windows, or without PBI_CHECK_MCP_CMD, there is no Desktop truth (no process starts)."""
+    from pbi_insights.validation import truth
+    monkeypatch.delenv("PBI_CHECK_MCP_CMD", raising=False)
+    monkeypatch.setattr(truth, "_on_windows", lambda: False)
+    with pytest.raises(truth.TruthUnavailable, match="Windows"):
+        truth.DesktopTruth(tmp_path, "rec").open()
+    monkeypatch.setattr(truth, "_on_windows", lambda: True)
+    with pytest.raises(truth.TruthUnavailable, match="PBI_CHECK_MCP_CMD"):
+        truth.DesktopTruth(tmp_path, "rec").open()
+    with pytest.raises(truth.TruthUnavailable, match="no Power BI Desktop window"):
+        truth.DesktopTruth(tmp_path, "rec", FakeMcp(title="other")).open()

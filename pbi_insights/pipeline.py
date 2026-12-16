@@ -52,7 +52,7 @@ class Options:
     incorta_check: bool = True       # run each Power Query MV on the rows saved in the .pbix (DuckDB, local)
     explain_llm: bool = False        # glossary + business meaning per measure from the Claude API (pbi_insights.llm)
     reconcile: str = ""              # with incorta: "desktop" (Power BI Desktop via MCP) or "saved" (earlier truth CSVs)
-    decisions_dir: str = "decisions"  # recorded decisions per report: <dir>/<file stem>.json (git-ignored)
+    decisions_dir: str = "decisions"  # recorded decisions: <dir>/<target>/<file stem>.json (git-ignored)
     targets: tuple[str, ...] = ()    # registered build targets to write (pbi_insights.targets); incorta=True adds incorta
 
     def __post_init__(self):
@@ -61,11 +61,22 @@ class Options:
             self.targets += ("incorta",)
 
 
+def decisions_file(decisions_dir: str | Path, target: str, stem: str) -> Path:
+    """The recorded decisions of one report for one target: <dir>/<target>/<stem>.json; the old place <dir>/<stem>.json
+    is read only when the new one does not exist, with a warning (tools/migrate_decisions.py --move moves it)."""
+    new, old = Path(decisions_dir) / target / f"{stem}.json", Path(decisions_dir) / f"{stem}.json"
+    if new.is_file() or not old.is_file():
+        return new
+    log.warning("recorded decisions read from the old place (%s/<report>.json): run tools/migrate_decisions.py "
+                "--move to keep them under %s/%s/", Path(decisions_dir).name, Path(decisions_dir).name, target)
+    return old
+
+
 def _reconcile(plan: dict, data: dict, out: Path, stem: str, mode: str) -> None:
     """Power BI truth vs the emulated Incorta build; warnings carry counts only (rows stay in the CSV files and the
     workbook)."""
     from .reconcile import run_reconcile
-    from .reconcile.compare import ACCEPTED, MATCH, NOT_RUN
+    from .validation.compare import ACCEPTED, MATCH, NOT_RUN
     try:
         counts = run_reconcile(plan, data, out, stem, mode=mode)
     except Exception as ex:  # noqa: BLE001 - the package is still written
@@ -234,7 +245,7 @@ def run(path: str | Path, out_dir: str | Path, options: Options | None = None, p
         try:
             plan = target.plan(data, {"schema": options.incorta_schema, "report_name": stem,
                                       "check_data": options.incorta_check, "progress": say})
-            target.apply_decisions(plan, Path(options.decisions_dir) / f"{stem}.json")
+            target.apply_decisions(plan, decisions_file(options.decisions_dir, name, stem))
             data["summary"].setdefault("warnings", []).extend(target.warnings(plan))
             if options.reconcile:
                 say(8, "Reconciling every insight with Power BI")

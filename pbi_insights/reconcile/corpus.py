@@ -28,10 +28,10 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
 from . import Limits, _safe, run_reconcile
-from .compare import NOT_RUN, kind
+from ..validation.compare import NOT_RUN, kind
 from .gaps import gap
 from ..incorta.decisions import not_applied_text
-from .truth import Desktop
+from ..validation.truth import Desktop
 
 DONE = "_done.json"
 PARTIAL = "_partial"                     # a truth run that has not finished (asked again next time)
@@ -173,15 +173,16 @@ class FileResult:
 
 def prepare(path: Path, decisions_dir: Path | str = "decisions") -> dict:
     """The file's analysis and build plan (the corpus settings: the defaults, whatever .env says), with the recorded
-    decisions of decisions/<stem>.json applied as the pipeline applies them (the reconcile accepts what they cover)."""
+    decisions of decisions/incorta/<stem>.json applied as the pipeline applies them (the reconcile accepts what they
+    cover)."""
     for k in ("INCORTA_RESULT_SETS", "INCORTA_MULTI_FACT", "TAB_MV_REUSE_MIN", "PERIOD_MV_MAX_ROWS"):
         os.environ.pop(k, None)
     from ..incorta.decisions import apply
     from ..incorta.plan import build_plan
-    from ..pipeline import Options, analyze
+    from ..pipeline import Options, analyze, decisions_file
     data = analyze(path, Options())
     plan = build_plan(data, report_name=path.stem, check_data=False, classify=True)
-    apply(plan, Path(decisions_dir) / f"{path.stem}.json")
+    apply(plan, decisions_file(decisions_dir, "incorta", path.stem))
     return {"plan": plan, "data": data}
 
 

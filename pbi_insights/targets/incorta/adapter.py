@@ -80,5 +80,5 @@ class IncortaAdapter:
         data[self.name]["advice"] = incorta_advice(data)
 
     def emulator(self, plan: dict, frames: dict) -> object | None:
-        from ...reconcile.emulate import Emulator
+        from .emulate import Emulator
         return Emulator(plan, frames)

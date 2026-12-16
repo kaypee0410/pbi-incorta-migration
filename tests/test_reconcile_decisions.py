@@ -154,3 +154,45 @@ def test_rank_differences_on_zero_or_negative_rows_are_accepted():
     assert compare(1, truth, cand, ["Rank", "Sales"], acc)["result"] == "Accepted difference (D9)"
     pos = [("A", 7.0, 50.0), ("B", 2.0, -5.0)]
     assert compare(1, truth, pos, ["Rank", "Sales"], acc)["result"] == "Differs (1 rows)"
+
+
+# ---- where the recorded decisions live: decisions/<target>/<stem>.json ---------------------------------------------
+def test_decisions_read_from_the_target_folder_first(tmp_path, caplog):
+    from pbi_insights.pipeline import decisions_file
+    new, old = tmp_path / "incorta" / "xq7.json", tmp_path / "xq7.json"
+    assert decisions_file(tmp_path, "incorta", "xq7") == new              # nothing recorded: the new place
+    old.write_text("{}", encoding="utf-8")
+    with caplog.at_level("WARNING"):
+        assert decisions_file(tmp_path, "incorta", "xq7") == old          # only the old place: read it, say so
+    assert "migrate_decisions.py" in caplog.text and "xq7" not in caplog.text          # no report name
+    new.parent.mkdir()
+    new.write_text("{}", encoding="utf-8")
+    caplog.clear()
+    with caplog.at_level("WARNING"):
+        assert decisions_file(tmp_path, "incorta", "xq7") == new          # the target folder wins
+    assert not caplog.text
+
+
+def test_migrate_moves_decision_files_to_the_target_folder(tmp_path):
+    import sys
+    from pathlib import Path
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
+    from migrate_decisions import move_to_target
+    d = tmp_path / "decisions"
+    (d / "incorta").mkdir(parents=True)
+    files = {"a.json": '{"k": {"choice": "a"}}', "b.json": '{"k": {"choice": "b"}}', "a.json.bak": "{}"}
+    for name, text in files.items():
+        (d / name).write_text(text, encoding="utf-8")
+    (d / "incorta" / "c.json").write_text('{"c": {}}', encoding="utf-8")
+    (d / "incorta" / "b.json").write_text('{"newer": {}}', encoding="utf-8")       # already there: never overwritten
+    before = sorted(p.relative_to(d).as_posix() for p in d.rglob("*") if p.is_file())
+    moved, kept = move_to_target(d, "incorta")
+    after = sorted(p.relative_to(d).as_posix() for p in d.rglob("*") if p.is_file())
+    assert (moved, kept) == (1, 1) and len(after) == len(before)
+    assert (d / "incorta" / "a.json").read_text(encoding="utf-8") == files["a.json"] and not (d / "a.json").exists()
+    assert (d / "b.json").read_text(encoding="utf-8") == files["b.json"]             # the conflict stays where it is
+    assert (d / "incorta" / "b.json").read_text(encoding="utf-8") == '{"newer": {}}'
+    assert (d / "a.json.bak").exists()                                                # backups are not moved
+    assert move_to_target(d, "incorta", dry_run=True) == (0, 1)
+    (d / "e.json").write_text("{}", encoding="utf-8")
+    assert move_to_target(d, "incorta", dry_run=True) == (1, 1) and (d / "e.json").exists()    # counted, not moved

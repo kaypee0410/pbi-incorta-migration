@@ -226,7 +226,7 @@ def _settings():
 
 
 def _prep(path: Path) -> dict:
-    """The corpus reconcile's plan: decisions/<stem>.json applied (the folder of this project)."""
+    """The corpus reconcile's plan: decisions/incorta/<stem>.json applied (the folder of this project)."""
     from pbi_insights.reconcile.corpus import prepare
     return prepare(path, ROOT / "decisions")
 

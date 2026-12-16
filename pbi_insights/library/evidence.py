@@ -90,7 +90,7 @@ def report_rules(plan: dict) -> dict:
 
 # ---- reconcile records -----------------------------------------------------------------------------------------
 def _kind(cell: str) -> str:
-    from ..reconcile.compare import kind
+    from ..validation.compare import kind
     return kind(str(cell or ""))
 
 

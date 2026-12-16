@@ -1,22 +1,11 @@
-"""Not run reasons grouped: which emulator gap (or run limit) kept an insight from being reconciled.
-
-The first rule whose pattern finds the reason names its group; the groups are what the corpus reconcile report counts
-(per report and per rule) to show which gaps block the most evidence.
-"""
+"""Not run reasons grouped (validation/gaps.py: run limits and the truth side first), then the Incorta emulator's and
+plan's gaps below. GAPS lists them all in match order."""
 from __future__ import annotations
 
-import re
+from ..validation.gaps import GAPS as TRUTH_GAPS, OTHER, compile_rules, gap as _gap  # noqa: F401
 
-# (group, pattern on the Not run reason), first match wins: run limits and the truth side first, then the emulator
-GAPS: list[tuple[str, str]] = [
-    ("limit: report time", r"report time limit"),
-    ("limit: variants per insight", r"variant limit"),
-    ("limit: query timeout", r"query timeout|no answer to tools/call"),
-    ("limit: rows", r"more than [\d,]+ rows"),
-    ("truth: Power BI Desktop", r"Power BI Desktop|PBI_CHECK_MCP|MCP server|did not open|no Power BI Desktop window"),
-    ("truth: no saved truth", r"no saved Power BI truth"),
-    ("truth: DAX query not built", r"not translated to DAX"),
-    ("truth: Power BI query error", r"^Not run: RuntimeError"),
+# (group, pattern on the Not run reason), after the neutral rules: the emulated Incorta build and its plan
+EMULATOR_GAPS: list[tuple[str, str]] = [
     ("emulator: no saved rows", r"no rows saved"),
     ("emulator: presentation variable", r"\$|presentation variable|prompt"),
     ("emulator: ago()", r"\bago\(\)|next to ago"),
@@ -34,11 +23,10 @@ GAPS: list[tuple[str, str]] = [
                                          r"business view column|reference .* not resolved|no base table"),
     ("emulator: other formula", r"formula not emulated|in an aggregate is not emulated|not emulated"),
 ]
-_RX = [(g, re.compile(p, re.I)) for g, p in GAPS]
-OTHER = "other"
+GAPS = TRUTH_GAPS + EMULATOR_GAPS
+_RX = compile_rules(EMULATOR_GAPS)
 
 
 def gap(reason: str) -> str:
     """The group of a Not run reason ("Not run: ..."), "other" when no rule finds it."""
-    text = str(reason or "")
-    return next((g for g, rx in _RX if rx.search(text)), OTHER)
+    return _gap(reason, _RX)

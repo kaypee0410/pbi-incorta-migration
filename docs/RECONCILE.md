@@ -6,7 +6,7 @@ Power BI. `--reconcile saved` reruns the comparison on the truth CSVs of an earl
 ## Truth (Power BI Desktop)
 
 - Settings: `PBI_CHECK_MCP_CMD` / `PBI_CHECK_MCP_ARGS` in `.env` (see `.env.example`): the Power BI modeling MCP
-  server, started over stdio by `reconcile/truth.py` (`McpClient`, JSON-RPC, no extra dependency).
+  server, started over stdio by `validation/truth.py` (`McpClient`, JSON-RPC, no extra dependency).
 - The instance is the Power BI Desktop window titled like the file (its stem). None open, or the settings missing:
   every insight is `Not run: Power BI Desktop not connected`, the run goes on.
 - Per insight and variant:
@@ -26,7 +26,8 @@ Power BI. `--reconcile saved` reruns the comparison on the truth CSVs of an earl
 - An insight: its base, LEFT JOIN of the parents along the plan's joins (child -> parent), the visual / page filters,
   the variant's dashboard filter when its object is reachable from the base (Incorta ignores one that is not: noted),
   GROUP BY the grouping columns, each measure's Incorta formula (insight formula, else business view formula, else the
-  implicit aggregate) compiled by `reconcile/formula.py`: sum / count / avg / min / max / distinct, if / and / or /
+  implicit aggregate) compiled by `targets/incorta/emulate_formula.py`: sum / count / avg / min / max / distinct,
+  if / and / or /
   not / isNull, arithmetic, groupBy() -> window over the kept grouping columns, rank / denseRank -> window.
 - Result set: a CTE (dashboard filters except the removed columns), the insight an outer query over it.
 - Base Field per measure: one query per fact, combined on the grouping values.
@@ -51,7 +52,7 @@ absolute or 1e-6 relative.
 Accepted differences: the never-blank rule (`incorta/neverblank.py`) writes a Decision Log entry "<dimension> rows
 without <fact> rows (never-blank measures)" when a measure keeps a value for a member without fact rows (rank,
 ALL() benchmark, HASONEVALUE, blank-as-0 arithmetic): Power BI lists those members, Incorta does not. Record the choice
-in `decisions/<stem>.json` (git-ignored), keyed by the entry's Key (Decision Log column): the rule id and the objects
+in `decisions/incorta/<stem>.json` (git-ignored), keyed by the entry's Key (Decision Log column): the rule id and the objects
 the decision is about, e.g. `never_blank:<fact>|<dimension>`, so a recorded choice survives new wording and new
 entries. A key that matches no entry is reported as "recorded decision not applied: <key>" (run warnings, Decision Log,
 corpus reconcile). Files keyed by topic still apply; `python tools/migrate_decisions.py` rewrites them (and D# keys)
@@ -83,7 +84,8 @@ Resume: a file whose truth run finished (`outputs/<stem>_truth/_done.json`, or t
 `--saved` compares from the saved CSVs only (no Desktop). Each file's result is kept in
 `outputs/pattern_hits/reconcile/<stem>.json`; at the end the library evidence is written and
 `outputs/pattern_hits/reconcile.md` shows per report the result counts, the Not run insights and variants per
-emulator gap (`reconcile/gaps.py`: ago / toDate / presentation variable / period MV / tab MV / Top N / ..., run limits
+emulator gap (`reconcile/gaps.py`, after the limits and truth rules of `validation/gaps.py`: ago / toDate /
+presentation variable / period MV / tab MV / Top N / ..., run limits
 and the truth side apart) with the rules each gap blocks, and the evidence per rule (match, accepted, unexplained,
 not run with its gaps).
 
