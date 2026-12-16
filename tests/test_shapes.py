@@ -38,3 +38,23 @@ def test_home_engine_decides_from_the_shape_matches(pbit):
         if name.endswith("]"):
             continue
         assert engine.measure_home(name).as_dict()["rules_matched"] == [m["pattern_id"] for m in ms], name
+
+
+def test_pattern_match_error_is_recorded(pbit, monkeypatch):
+    """A detector that raises on one measure: the run completes, the error is listed, the others still match."""
+    from pbi_insights.analyze.shapes import Shapes
+
+    def broken(detector):
+        def run(self, ast, ctx):
+            if ctx["name"] == "Big Stores":
+                raise ValueError("detector failed")
+            return detector(self, ast, ctx)
+        return run
+
+    for key, detector in list(Shapes.SHAPES.items()):
+        monkeypatch.setitem(Shapes.SHAPES, key, broken(detector))
+    data = analyze(pbit, Options())
+    assert data["pattern_match_errors"] == [{"measure": "Big Stores", "error": "ValueError"}]
+    assert "Big Stores" not in data["pattern_matches"]
+    assert data["pattern_matches"]["Total"][0]["pattern_id"] == "aggregate"
+    assert "period_to_date" in [m["pattern_id"] for m in data["pattern_matches"]["YTD"]]

@@ -237,17 +237,23 @@ class TabModel:
         return out
 
     # ---- patterns ----------------------------------------------------------------------------------------
-    def pattern_matches(self) -> dict[str, list[dict]]:
+    def pattern_matches(self, errors: list | None = None) -> dict[str, list[dict]]:
         """Measure or Table[Column] -> the library patterns its DAX matches in its tab context (Shapes.match:
-        pattern_id, family, evidence; no home), in model order: the measures, then the calculated columns."""
+        pattern_id, family, evidence; no home), in model order: the measures, then the calculated columns.
+
+        With `errors` (a list), an item whose detectors raise is left out and {measure, error type} is appended to it
+        (optional enrichment, AGENTS.md "Errors"); without it the error propagates."""
+        items = [(name, m.get("dax") or "", m.get("table") or "", False) for name, m in self.idx.measures.items()]
+        items += [(f"{t}[{c}]", col["dax"], t, True) for (t, c), col in self.idx.columns.items()
+                  if col.get("dax") and not col.get("auto_date")]
         out: dict[str, list[dict]] = {}
-        for name, m in self.idx.measures.items():
-            ast = self.engine.ast(name, m.get("dax") or "")
-            out[name] = [dataclasses.asdict(x) for x in self.engine.match(
-                ast, m.get("table") or "", usage=self.engine.usage.get(name, ()), name=name)]
-        for (t, c), col in self.idx.columns.items():
-            if col.get("dax") and not col.get("auto_date"):
-                key = f"{t}[{c}]"
-                out[key] = [dataclasses.asdict(x) for x in self.engine.match(self.engine.ast(key, col["dax"]), t,
-                                                                              column=True)]
+        for key, dax, home, column in items:
+            try:
+                usage = () if column else self.engine.usage.get(key, ())
+                out[key] = [dataclasses.asdict(x) for x in self.engine.match(
+                    self.engine.ast(key, dax), home, column=column, usage=usage, name="" if column else key)]
+            except Exception as e:                # noqa: BLE001 - recorded per item, never silent
+                if errors is None:
+                    raise
+                errors.append({"measure": key, "error": type(e).__name__})
         return out

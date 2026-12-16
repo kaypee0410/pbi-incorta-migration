@@ -10,7 +10,7 @@ Break one of these and the change is rejected.
 
 1. **General for any .pbix.** Never put a report name, tab name, insight ID, client name or sample file name in code, tests, YAML, prompts, agent files, commit messages or PR text. A fix that helps only one report is not code. Make it a library entry or a review flag.
 2. **Correct or flagged, never guessed.** If DAX or M cannot be translated exactly, emit a review reason. Do not emit SQL that only looks right. An LLM may draft only the items the rules marked Needs design, and every draft is labelled `[DRAFT – NOT VERIFIED]`.
-3. **Client data stays where it is.** Never open, print or paste the contents of `samples/`, `uploads/`, `outputs/`, `decisions/`, `docs/private/`, `tests/private/`, `tests/corpus/_golden/` or `.env*`. Report counts and pass/fail only. Data rows and literals never go to an LLM. Search code with git grep or the built-in search tool only; never a recursive grep, rg --no-ignore or findstr /s over the working tree.
+3. **Client data stays where it is.** Never open, print or paste the contents of `samples/`, `uploads/`, `outputs/`, `decisions/`, `docs/private/`, `tests/private/`, `tests/corpus/_golden/` or `.env` and `.env.local` (`.env.example` is a tracked template and may be edited). Report counts and pass/fail only. Data rows and literals never go to an LLM. Search code with git grep or the built-in search tool only; never a recursive grep, rg --no-ignore or findstr /s over the working tree.
 4. **The developer workbook stays target-neutral.** Target content goes only into that target's package. For example, the Incorta Workbook lives inside the Incorta package and is never shown on the front end.
 5. **Never commit to `main`.** Work on the feature branch the current plan names. Do not merge.
 6. **Edit files in place with small targeted edits.** No whole-file rewrites, no replacement zips, and no new files the task did not name.
@@ -100,6 +100,7 @@ Check every trap your diff comes near.
 
 **Errors**
 - Do not add a broad `except Exception` that turns a failure into a warning. Raise a clear error and catch it only at the CLI or app boundary.
+- Exception: optional enrichment steps (pattern matching) record per-item errors in the output instead of stopping the run; core translation never does this.
 
 **Untrusted input**
 - Uploaded files are untrusted. Never extract archive members to disk by their stored names.
@@ -118,7 +119,7 @@ Check every trap your diff comes near.
 ## How to check
 
 - Wrap every command in `timeout 300`. If one times out, stop and report it. Do not retry with a bigger budget.
-- Commands that read samples/ write their output to outputs/_logs/ (git-ignored) and report only exit codes and counts.
+- Commands that read samples/ write full output to outputs/_logs/ (git-ignored). Report only the exit code, the last summary line (tail -n 1) and any FAILED/ERROR lines. Set the Bash tool timeout to 300000 ms for commands that may run over 2 minutes.
 - Run only the tests that cover the files you touched. The full suite runs once, right before a merge, and only when the user asks.
 - For any change to `extract/`, `analyze/`, `library/`, `incorta/` or `targets/`, run the before/after check on the whole corpus:
   - `timeout 300 python tools/corpus.py check`, plus `--layer analysis`;

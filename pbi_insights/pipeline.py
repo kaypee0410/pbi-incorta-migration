@@ -213,7 +213,11 @@ def analyze(path: str | Path, options: Options | None = None, progress=None) -> 
     data = {"summary": summary, "options": opts, "report": report, "model": model,
             "sources": sources, "measures": measures, "plans": plans, "views": views, "findings": findings,
             "decisions": decisions, "checks": checks, "graph": planner.graph, "naming": planner.naming}
-    data["pattern_matches"] = TabModel(data).pattern_matches()    # library patterns per measure / column, no home
+    errors: list[dict] = []
+    data["pattern_matches"] = TabModel(data).pattern_matches(errors)    # library patterns, no home
+    if errors:                                    # optional enrichment: the run goes on, each failure is listed
+        data["pattern_match_errors"] = sorted(errors, key=lambda e: (e["measure"], e["error"]))
+        log.warning("pattern matching failed on %d measure(s) or column(s): see pattern_match_errors", len(errors))
     return data
 
 
