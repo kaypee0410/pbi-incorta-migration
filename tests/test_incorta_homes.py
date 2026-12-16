@@ -1,4 +1,4 @@
-"""Incorta homes (pbi_insights.analyze.incorta_homes): one small test per rule, on a model built here as a dict.
+"""Incorta homes (pbi_insights.targets.incorta.homes): one small test per rule, on a model built here as a dict.
 
 Model: Sales -> Product -> PGroup, Sales -> Calendar, Budget -> Product, Tags <-> Segment (many-to-many), TagHits ->
 Tags (so Segment reaches TagHits through a dimension and the many-to-many),
@@ -11,7 +11,7 @@ from __future__ import annotations
 import pytest
 
 from pbi_insights.analyze.graph import RelGraph
-from pbi_insights.analyze.incorta_homes import (HOME_ORDER, RULES, HomeEngine, IncortaSettings, level_based_check, removed_filters,
+from pbi_insights.targets.incorta.homes import (HOME_ORDER, RULES, HomeEngine, IncortaSettings, level_based_check, removed_filters,
                                                 later)
 from pbi_insights.extract.model import from_tmsl
 
@@ -369,7 +369,7 @@ def test_a_calculated_table_keeps_the_measure_home_and_is_a_prerequisite():
 
 
 def ctx(grouping=(), filters=(), levels=(), visual="T-01") -> dict:
-    """One visual's usage context (analyze/tabs.py TabAnalyzer.usage)."""
+    """One visual's usage context (analyze/tabs.py TabModel.usage)."""
     return {"tab": "T", "visual": visual, "grouping": frozenset(grouping), "filters": frozenset(filters),
             "levels": frozenset(levels)}
 

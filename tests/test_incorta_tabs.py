@@ -61,7 +61,7 @@ def test_classify_tabs_is_its_own_step(result):
 def test_plan_and_tabs_give_the_same_home(result):
     res, _said, _out = result
     plan = res.data["incorta"]
-    from pbi_insights.analyze.incorta_homes import later
+    from pbi_insights.targets.incorta.homes import later
     tab_homes: dict = {}                     # the latest home over the tabs (a tab context can move it later)
     for t in plan["tab_closure"]["tabs"]:
         for m in t["measures"]:

@@ -1,5 +1,5 @@
 """Classify each report tab (page) for the Incorta build: static, direct, result-set or tab-mv, from the Incorta home
-of each measure (pbi_insights.analyze.incorta_homes), with the DAX closure, facts, dimensions, grain, slicer paths,
+of each measure (pbi_insights.targets.incorta.homes), with the DAX closure, facts, dimensions, grain, slicer paths,
 checks and a TODO list per tab.
 
     python tools/build_tabs.py samples/MyReport.pbix [--out outputs]
@@ -18,8 +18,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from pbi_insights.analyze.incorta_homes import HOME_ORDER, TODO, IncortaSettings  # noqa: E402
-from pbi_insights.analyze.tabs import CLASSES, tab_closure, write_tabs  # noqa: E402
+from pbi_insights.targets.incorta.homes import HOME_ORDER, TODO, IncortaSettings  # noqa: E402
+from pbi_insights.targets.incorta.tabs import CLASSES, tab_closure, write_tabs  # noqa: E402
 from pbi_insights.pipeline import analyze  # noqa: E402
 
 

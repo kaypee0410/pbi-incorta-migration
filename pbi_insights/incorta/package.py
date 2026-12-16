@@ -1073,7 +1073,7 @@ def write_package(plan: dict, data: dict, out_dir, stem: str | None = None) -> d
     if plan.get("tab_closure"):
         import shutil
 
-        from ..analyze.tabs import write_tabs
+        from ..targets.incorta.tabs import write_tabs
         shutil.rmtree(folder / "tabs", ignore_errors=True)
         res = attempt("tab classification files", write_tabs, plan["tab_closure"], folder / "tabs")
         if res:

@@ -21,7 +21,7 @@ import zipfile
 import pytest
 
 from pbi_insights.analyze.dax_parser import parse_dax, walk
-from pbi_insights.analyze.incorta_homes import _resolve, _vars
+from pbi_insights.analyze.shapes import _resolve, _vars
 from pbi_insights.analyze.periods import calculate_spec
 from pbi_insights.incorta.plan import period_check_sql, period_copies, period_suffix, pm_sql
 

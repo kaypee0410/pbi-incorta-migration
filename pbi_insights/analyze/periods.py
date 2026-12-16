@@ -1,6 +1,6 @@
 """Hand-written period filters on a date (library: manual_period_to_date, date_filter_shift).
 
-One detector on the parsed DAX, shared by the home engine (analyze/incorta_homes.py) and the translator
+One detector on the parsed DAX, shared by the shape detectors (analyze/shapes.py) and the translator
 (analyze/dax_translate.py, which turns a match into a TimeShift), so the two never disagree.
 
 The shapes (A = the anchor: MAX(d), SELECTEDVALUE(d[, alt]) or LASTDATE(d), or a VAR that holds one; EDATE(A, -k) moves

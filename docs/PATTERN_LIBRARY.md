@@ -1,7 +1,8 @@
 # Pattern library
 
 The rules that turn a Power BI measure, visual or tab into an Incorta design are data in `library/`. The engine
-(`analyze/incorta_homes.py`, `analyze/tabs.py`, `incorta/plan.py`, `incorta/neverblank.py`) reads them through
+(`analyze/shapes.py`, `analyze/tabs.py`, `targets/incorta/homes.py`, `targets/incorta/tabs.py`, `incorta/plan.py`,
+`incorta/neverblank.py`) reads them through
 `pbi_insights/library` and keeps only the detectors: the Python that recognises a DAX shape or a model situation.
 Which rule applies, which home it gives, which Incorta formula, SQL template, check text, decision text and note the
 output carries: all of that comes from the library.
@@ -21,9 +22,9 @@ library/
 
 ## How the engine reads it
 
-- **Rule table.** Every pattern with an `order` is a row of the measure rule table (`incorta_homes.RULES`), in
+- **Rule table.** Every pattern with an `order` is a row of the measure rule table (`targets/incorta/homes.py RULES`), in
   `order`. Its detector is either `kind: functions` (the measure calls a function of one of the listed
-  `functions.yaml` groups), `kind: shape` (a named Python detector in `HomeEngine.SHAPES`) or `kind: context` (decided
+  `functions.yaml` groups), `kind: shape` (a named Python detector in `Shapes.SHAPES`, `analyze/shapes.py`) or `kind: context` (decided
   by the tab, `ignore_filter`). `applies_to` says whether it runs on measures, calculated columns or both. A measure's
   home is the latest home among its matching rules and its dependencies (`targets/incorta/capabilities.yaml` `homes`, in
   order); `todo` (the home with `decide: true`) wins over every other home; a tie goes to the lower `order`.
@@ -45,7 +46,7 @@ library/
   keeps a function out of the known set (a measure that calls it is `unclassified`). `implicit` maps a visual's
   implicit aggregate (Sum, CountDistinct ...) to its Incorta function; `prereq` makes TREATAS / CROSSFILTER /
   USERELATIONSHIP schema prerequisites.
-- **Usage.** Some shape detectors read where the measure is used (`ctx["usage"]`, from `TabAnalyzer.usage()`: per
+- **Usage.** Some shape detectors read where the measure is used (`ctx["usage"]`, from `TabModel.usage()`: per
   visual that shows the measure or a measure that depends on it, its grouping columns and its slicer / page / report /
   visual filter columns). A column that crosses a many-to-many relationship to reach the aggregated table (directly
   or through a dimension) is a `m2m_slicer` prerequisite with a High Manual Check (no MV is exact); the
@@ -137,7 +138,7 @@ an experiment); the default is `library/` in the repository.
    rule: record it in the insight's `plan_rules` (plan.py `_plan_rule`) so the evidence sees it.
 3. **Functions.** A new DAX function goes into `functions.yaml` with its `groups`. Quote names YAML would read as
    something else (`"TRUE"`, `"FALSE"`, `"NULL"`, `"ON"`, `"NO"`); the loader refuses an unquoted one.
-4. **Detector.** Only for a new `shape`: add `shape_<name>` to `HomeEngine` and to `HomeEngine.SHAPES`.
+4. **Detector.** Only for a new `shape`: add `shape_<name>` to `Shapes` and to `Shapes.SHAPES` (`analyze/shapes.py`).
 5. **Texts.** Put every new output text in the pattern's `checks` or `texts` and read it with `T()`. Never write a
    report name, tab name or insight id into the library or the code: they arrive as fields.
 6. **Test.** A unit test for the shape (`tests/test_incorta_homes.py` style), `python -m pytest -q tests/test_library.py`

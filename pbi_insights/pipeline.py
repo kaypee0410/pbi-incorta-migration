@@ -15,6 +15,7 @@ from .analyze.planner import Planner
 from .analyze.profile import data_checks, error_text
 from .analyze.sources import analyze_sources, build_view, column_source, source_dialect
 from .analyze.sqlrender import Renderer, column, lookup_subquery
+from .analyze.tabs import TabModel
 from .analyze.dax_translate import AGO_PATTERN, PTD_PATTERN, fiscal_start
 from .analyze.ir import ptd_ready, walk
 from .library import T
@@ -209,9 +210,11 @@ def analyze(path: str | Path, options: Options | None = None, progress=None) -> 
     }
     # the analysis is the same whatever targets are asked for, so they stay out of its options
     opts = {k: v for k, v in dataclasses.asdict(options).items() if k != "targets"}
-    return {"summary": summary, "options": opts, "report": report, "model": model,
+    data = {"summary": summary, "options": opts, "report": report, "model": model,
             "sources": sources, "measures": measures, "plans": plans, "views": views, "findings": findings,
             "decisions": decisions, "checks": checks, "graph": planner.graph, "naming": planner.naming}
+    data["pattern_matches"] = TabModel(data).pattern_matches()    # library patterns per measure / column, no home
+    return data
 
 
 def run(path: str | Path, out_dir: str | Path, options: Options | None = None, progress=None) -> Result:

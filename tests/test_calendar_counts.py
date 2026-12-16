@@ -21,7 +21,7 @@ import pandas as pd
 import pytest
 
 from pbi_insights.analyze.dax_parser import parse_dax, walk
-from pbi_insights.analyze.incorta_homes import _resolve, _vars
+from pbi_insights.analyze.shapes import _resolve, _vars
 from pbi_insights.analyze.periods import calendar_spec
 from pbi_insights.incorta.plan import calendar_check, flag_sql
 

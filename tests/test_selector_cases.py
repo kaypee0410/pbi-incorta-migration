@@ -1,4 +1,4 @@
-"""Selector cases end to end (pbi_insights.analyze.incorta_homes selector_*, incorta/plan.py presentation variables).
+"""Selector cases end to end (pbi_insights.analyze.shapes selector_*, incorta/plan.py presentation variables).
 
 Model: Sales -> Product; Limit and Metric are disconnected tables (no relationship).
 One tab: a table grouped by Product[Category] with

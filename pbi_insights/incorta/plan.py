@@ -6,7 +6,7 @@ formula. Each row carries a status (Proposed / Needs design / Not needed) and it
 approve the plan row by row.
 
 Measures have one rule engine: their home, Incorta function, checks and schema prerequisites come from
-analyze/incorta_homes.py, and the tab classes from analyze/tabs.py (classify_tabs). This module keeps the tables,
+targets/incorta/homes.py, and the tab classes from targets/incorta/tabs.py (classify_tabs). This module keeps the tables,
 joins and MVs, and `placement` (where the formula is written: an insight, a business view, an insight-grain MV).
 Key and scope flags (TREATAS over a key set) become 0/1 columns on Y's source MV (_flag_columns).
 """
@@ -1343,10 +1343,10 @@ class IncortaPlanner:
 
     # ---- the one rule engine for measures, and the tab classes ------------------------------------------
     def _tab_engine(self):
-        """Measure homes from analyze/incorta_homes.py; tab classes, checks and schema prerequisites from
-        analyze/tabs.py. A failure keeps the homes (engine alone) and leaves the tabs empty, with a warning."""
-        from ..analyze.incorta_homes import HomeEngine
-        from ..analyze.tabs import TabAnalyzer
+        """Measure homes from targets/incorta/homes.py; tab classes, checks and schema prerequisites from
+        targets/incorta/tabs.py. A failure keeps the homes (engine alone) and leaves the tabs empty, with a warning."""
+        from ..targets.incorta.homes import HomeEngine
+        from ..targets.incorta.tabs import TabAnalyzer
         self.tab_closure = {"tabs": [], "counts": {}, "settings": {}, "warnings": []}
         self.home_engine = None
         try:
@@ -1614,7 +1614,7 @@ class IncortaPlanner:
     def _tab_homes(self) -> dict:
         """Measure -> its latest home over the tabs (a removal that clears a tab's slicer makes it ignore_filter:
         result_set), with the insights where it is computed over a result set and the filter columns it ignores."""
-        from ..analyze.incorta_homes import RULE_BY_ID, later
+        from ..targets.incorta.homes import RULE_BY_ID, later
         out: dict[str, dict] = {}
         for t in self.tab_closure.get("tabs", []):
             for m in t.get("measures", []):
@@ -1645,7 +1645,7 @@ class IncortaPlanner:
         """(kind, key) of the measure's outer expression, through CALCULATE, VAR ... RETURN and [measure] aliases:
         ratio (DIVIDE, /), avg, distinct (the counted column), add (SUM / COUNT kinds), min, max, else finished."""
         from ..analyze.dax_parser import DaxSyntaxError
-        from ..analyze.incorta_homes import _vars
+        from ..analyze.shapes import _vars
         canon = self.idx.measure(name) or name
         ast = self.home_engine.ast(canon, (self.idx.measures.get(canon) or {}).get("dax") or "")
         if isinstance(ast, DaxSyntaxError) or depth > 4:
@@ -1682,7 +1682,7 @@ class IncortaPlanner:
         """<Y>_MV: grain = the columns the visuals that use Y group and filter by (+ the counted key of a distinct
         count); Y stored as additive parts by its shape, so readers that sum or divide over it stay right with
         several or no values selected; finished values (single-select filters, High check) when it has none."""
-        from ..analyze.incorta_homes import measure_mv
+        from ..targets.incorta.homes import measure_mv
         eng, names = self.home_engine, self.names
         name = measure_mv(y)
         obj = f"{names.schema}.{name}"
@@ -4389,7 +4389,7 @@ def measure_status(rows: list[dict]) -> dict:
 def classify_tabs(plan: dict) -> dict:
     """The tab step of the build: Incorta Tabs and Schema Prereqs rows, the tab class / result set / checks of
     each insight, and the counts by tab class and by measure home."""
-    from ..analyze.tabs import CLASSES
+    from ..targets.incorta.tabs import CLASSES
     closure = plan.get("tab_closure") or {"tabs": [], "counts": {}}
     tabs = closure.get("tabs", [])
     plan["tabs"] = [{"tab": t["name"], "class": t["class"], "facts": t.get("facts", []), "dims": t.get("dims", []),

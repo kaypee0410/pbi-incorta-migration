@@ -11,9 +11,9 @@
         implementations/<pattern>.yaml  the pattern's implementations (and its other target keys)
         sql/<name>.sql                  the target's SQL templates (MV SQL)
 
-The engine (analyze/incorta_homes.py, analyze/tabs.py, incorta/plan.py, incorta/neverblank.py) asks the library which
-rule applies, which home, which template and which text: `lib()` is the library merged with Incorta, the one target
-today (read once per process); `load(None)` is the meaning alone.
+The engine (analyze/shapes.py, analyze/tabs.py, targets/incorta/homes.py, targets/incorta/tabs.py, incorta/plan.py,
+incorta/neverblank.py) asks the library which rule applies, which home, which template and which text: `lib()` is
+the library merged with Incorta, the one target today (read once per process); `load(None)` is the meaning alone.
 Detectors (the shape of a DAX tree, the joins of a model) stay in Python; what they decide comes from here.
 docs/PATTERN_LIBRARY.md says how to add a pattern.
 """

@@ -11,8 +11,8 @@ import zipfile
 
 import pytest
 
-from pbi_insights.analyze.incorta_homes import IncortaSettings
-from pbi_insights.analyze.tabs import tab_closure
+from pbi_insights.targets.incorta.homes import IncortaSettings
+from pbi_insights.targets.incorta.tabs import tab_closure
 from pbi_insights.incorta.plan import build_plan
 from pbi_insights.pipeline import Options, analyze
 from test_tabs import _visual, tmsl

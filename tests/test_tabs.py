@@ -1,4 +1,4 @@
-"""Tab closure (pbi_insights.analyze.tabs, tools/build_tabs.py) on a synthetic nine-tab report.
+"""Tab closure (pbi_insights.targets.incorta.tabs, tools/build_tabs.py) on a synthetic nine-tab report.
 
 Model: Sales -> Product, Sales -> Region, Budget -> Product (Budget has no path to Region). Budget's Power Query
 adds a column (Table.AddColumn): a source_mv prerequisite of the tabs that use Budget, never a home or a tab MV.
@@ -22,8 +22,9 @@ import zipfile
 
 import pytest
 
-from pbi_insights.analyze.incorta_homes import IncortaSettings
-from pbi_insights.analyze.tabs import ordered_closure, slugify, tab_closure
+from pbi_insights.analyze.tabs import ordered_closure, slugify
+from pbi_insights.targets.incorta.homes import IncortaSettings
+from pbi_insights.targets.incorta.tabs import tab_closure
 from pbi_insights.pipeline import analyze
 
 MEASURES = {
@@ -205,14 +206,14 @@ def test_per_entity_collapses_on_a_visual_grouped_by_its_key(data):
     assert (avg["home"], avg["tab_home"], avg["collapsed_on"]) == ("result_set", "insight_formula", [v["id"]])
     assert t["todos"] == []
     assert run(data, reuse_min=1)["By Category"]["class"] == "direct"       # no visual needs the result set
-    from pbi_insights.analyze.tabs import TabAnalyzer
+    from pbi_insights.targets.incorta.tabs import TabAnalyzer
     ta = TabAnalyzer(data, IncortaSettings())                               # a key fixed through a relationship
     assert ta.covered(("Sales", "ProductID"), [("Product", "ProductID")])
     assert not ta.covered(("Sales", "ProductID"), [("Product", "Category")])
 
 
 def test_slicer_saved_selection_is_a_default_filter_value(data):
-    from pbi_insights.analyze.tabs import brief_md
+    from pbi_insights.targets.incorta.tabs import brief_md
     slicer = next(v for v in data["report"]["visuals"] if v.get("is_slicer") and v.get("page") == "Overview")
     slicer["slicer_selection"] = {"condition": "In ('North')"}
     text = brief_md(run(data)["Overview"])

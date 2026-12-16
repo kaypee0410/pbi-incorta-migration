@@ -10,7 +10,8 @@ from pathlib import Path
 import pytest
 import yaml
 
-from pbi_insights.analyze import incorta_homes as homes
+from pbi_insights.analyze import shapes
+from pbi_insights.targets.incorta import homes
 from pbi_insights.analyze.dax_translate import AGG, ITER, SIMPLE_SCALAR
 from pbi_insights.library import ROOT, Library, LibraryError, lib
 
@@ -30,15 +31,15 @@ def test_rule_table_matches_translator_function_sets():
     L = lib()
     assert homes.RULE_BY_ID["aggregate"].match[1] == set(AGG) | set(ITER) | {"COUNTROWS", "COUNTBLANK"}
     assert L.group("iterator") == set(ITER)
-    assert set(SIMPLE_SCALAR) <= homes.KNOWN_FNS
-    assert set(homes.PREREQ_FNS) == {"TREATAS", "CROSSFILTER", "USERELATIONSHIP"}
+    assert set(SIMPLE_SCALAR) <= shapes.KNOWN_FNS
+    assert set(shapes.PREREQ_FNS) == {"TREATAS", "CROSSFILTER", "USERELATIONSHIP"}
     assert all(isinstance(n, str) for n in L.functions)          # TRUE / FALSE quoted in functions.yaml
 
 
 def test_every_shape_detector_exists_and_is_used():
     used = {p["dax_shape"]["detector"]["name"] for p in lib().rule_patterns()
             if p["dax_shape"]["detector"]["kind"] == "shape"}
-    assert used == set(homes.HomeEngine.SHAPES)
+    assert used == set(shapes.Shapes.SHAPES)
 
 
 def test_templates_are_format_strings():

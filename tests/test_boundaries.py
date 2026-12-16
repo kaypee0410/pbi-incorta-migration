@@ -31,11 +31,8 @@ def _imports(source: str, package: list[str]) -> list[str]:
 TOOL_WORDS = re.compile(r"(?i)incorta|quicksight|tableau|qlik")
 TOOL_WORDS_ALLOWED = {
     "analyze/dax_translate.py": 10,
-    "analyze/incorta_homes.py": 32,
     "analyze/ir.py": 2,
-    "analyze/periods.py": 1,
     "analyze/querygen.py": 2,
-    "analyze/tabs.py": 18,
     "pipeline.py": 21,
     # the neutral library (library/targets/** excluded): source keys (incorta-*) and pattern texts the planner reads
     "library/functions.yaml": 117,
