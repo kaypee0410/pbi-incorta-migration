@@ -118,6 +118,7 @@ Check every trap your diff comes near.
 ## How to check
 
 - Wrap every command in `timeout 300`. If one times out, stop and report it. Do not retry with a bigger budget.
+- Commands that read samples/ write their output to outputs/_logs/ (git-ignored) and report only exit codes and counts.
 - Run only the tests that cover the files you touched. The full suite runs once, right before a merge, and only when the user asks.
 - For any change to `extract/`, `analyze/`, `library/`, `incorta/` or `targets/`, run the before/after check on the whole corpus:
   - `timeout 300 python tools/corpus.py check`, plus `--layer analysis`;
