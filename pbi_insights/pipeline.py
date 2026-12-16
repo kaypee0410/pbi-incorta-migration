@@ -249,7 +249,7 @@ def run(path: str | Path, out_dir: str | Path, options: Options | None = None, p
                 f"{target.title} package not built ({type(ex).__name__}: {ex}). The workbook is complete; "
                 f"send this message to the tool's maintainer.")
         else:
-            target.advise(data)            # the target's own wording of the findings and open decisions
+            target.advise(data)            # the target's own wording, in data[name]["advice"]
     if options.explain_llm:
         say(9, "Writing business meanings (AI)")
         try:

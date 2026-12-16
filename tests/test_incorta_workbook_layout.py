@@ -3,7 +3,7 @@
 identical to the release before the split (value, number format, font, fill, alignment, column widths, row heights,
 freeze panes, filters, merged cells, links), and so is every sheet that stays in the migration workbook (the Plan
 sheet apart, where the Incorta sections became one neutral line; REMOVED_COLUMNS apart, the Incorta columns that
-duplicate the Incorta Workbook). The Overview keeps its rows (only its title changed).
+duplicate the Incorta Workbook; NEUTRAL_NOTES apart, the Incorta wording of measure notes, kept in the package now). The Overview keeps its rows (only its title changed).
 
 Before = the code of BASE (git archive), after = this tree, both run on the same file in a subprocess with the same
 library (PBI_LIBRARY_DIR: the evidence counts are data, not layout; BASE reads it merged, in its one-folder layout)
@@ -28,6 +28,8 @@ import pytest
 openpyxl = pytest.importorskip("openpyxl")
 
 from pbi_insights.incorta.sheets import SHEETS  # noqa: E402
+from pbi_insights.pipeline import PATTERN_NOTES  # noqa: E402
+from pbi_insights.targets.incorta.adapter import NOTE_ADVICE  # noqa: E402
 
 from test_incorta_tabs import model_and_layout  # noqa: E402
 
@@ -97,14 +99,16 @@ LATER_COLUMNS = ("Joins used",)                  # columns added after BASE (one
 # Measures header is BASE's name for "Incorta formula"
 REMOVED_COLUMNS = {"Tabs": ("Incorta class", "Why MV"), "Measures": ("Incorta (draft)",),
                    "Appendix - Build Plan": ("Incorta",)}
+# the Incorta wording of a pattern note BASE showed in the migration workbook -> its neutral text now (A5 follow-ups)
+NEUTRAL_NOTES = {PATTERN_NOTES[k].removesuffix(end) + inc: PATTERN_NOTES[k] for k, (end, inc) in NOTE_ADVICE.items()}
 PACKAGE_LINE = ("Each selected target's build is in its own package, next to this workbook (one folder and one zip "
                 "per target).")
 
 
-def snap(ws, skip=(), drop=()) -> dict:
+def snap(ws, skip=(), drop=(), neutral=False) -> dict:
     """Everything a sheet shows: each cell's value and look, the column widths, row heights, panes, merges, links.
     A column added after BASE (LATER_COLUMNS) or named in drop is left out and the columns after it move back one;
-    formula text is compared in the base tag's DIVIDE form (_formula_text)."""
+    formula text is compared in the base tag's DIVIDE form (_formula_text); neutral: NEUTRAL_NOTES applied."""
     from openpyxl.utils import get_column_letter
     later = sorted(c.column for c in ws[1] if c.value in LATER_COLUMNS + tuple(drop)) if ws.max_row else []
 
@@ -116,6 +120,8 @@ def snap(ws, skip=(), drop=()) -> dict:
             if c.coordinate in skip or (c.value is None and not c.has_style) or col(c.column) is None:
                 continue
             value = _formula_text(c.value)               # DIVIDE's blank test in the base tag's form
+            for inc, neu in NEUTRAL_NOTES.items() if neutral and isinstance(value, str) else ():
+                value = value.replace(inc, neu)
             cells[f"{get_column_letter(col(c.column))}{c.row}"] = (
                 value, c.number_format, c.font.b, c.font.i, c.font.sz, _color(c.font.color),
                 c.fill.fill_type, _color(c.fill.fgColor), c.alignment.wrap_text,
@@ -219,7 +225,7 @@ def check_split(before: dict, after: dict) -> list[str]:
         assert all(h in old_head for h in cols), (name, cols)       # the columns BASE had, by their BASE names
     for name in new_mig.sheetnames:
         if name != "Plan":
-            assert snap(new_mig[name]) == snap(old_mig[name], drop=REMOVED_COLUMNS.get(name, ())), name
+            assert snap(new_mig[name]) == snap(old_mig[name], drop=REMOVED_COLUMNS.get(name, ()), neutral=True), name
             compared.append(name)
     old_plan, new_plan = old_mig["Plan"], new_mig["Plan"]
     gen = next(c.row for c in old_plan["B"] if c.value == "Generated")

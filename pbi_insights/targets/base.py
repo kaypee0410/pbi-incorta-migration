@@ -26,7 +26,8 @@ class TargetAdapter(typing.Protocol):
         """The counts shown in data["summary"][name]."""
 
     def advise(self, data: dict) -> None:
-        """Put the target's own advice into the neutral findings and open decisions (after its package is built)."""
+        """Keep the target's own wording of the shared findings, open decisions and notes in data[name]["advice"]
+        (after its package is built); the shared text stays neutral."""
 
     def emulator(self, plan: dict, frames: dict) -> object | None:
         """Something that runs the build on saved rows for the reconcile, or None."""

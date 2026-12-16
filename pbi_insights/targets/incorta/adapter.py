@@ -26,6 +26,18 @@ NOTE_ADVICE = {    # pattern (pipeline.PATTERN_NOTES) -> (the neutral note's end
 }
 
 
+def incorta_advice(data: dict) -> dict:
+    """Today's Incorta wording of the shared (neutral) text: finding title -> recommendation, open decision topic ->
+    options, measure -> its pattern note; only the entries that have one, sorted. The shared text is not changed."""
+    from ...pipeline import PATTERN_NOTES
+    notes = {PATTERN_NOTES[k]: PATTERN_NOTES[k].removesuffix(end) + inc for k, (end, inc) in NOTE_ADVICE.items()}
+    findings = {f["finding"]: FINDING_ADVICE[f["finding"]] for f in data.get("findings") or [] if f["finding"] in FINDING_ADVICE}
+    decisions = {d[1]: DECISION_ADVICE[d[1]] for d in data.get("decisions") or [] if d[1] in DECISION_ADVICE}
+    measure_notes = {m["name"]: notes[n] for m in data.get("measures") or [] for n in m.get("notes") or [] if n in notes}
+    return {"decisions": dict(sorted(decisions.items())), "findings": dict(sorted(findings.items())),
+            "measure_notes": dict(sorted(measure_notes.items()))}
+
+
 class IncortaAdapter:
     name = "incorta"
     title = "Incorta"
@@ -65,13 +77,7 @@ class IncortaAdapter:
                 "checks": dict(collections.Counter(c["status"] for c in plan.get("pq_checks") or []))}
 
     def advise(self, data: dict) -> None:
-        for f in data.get("findings") or []:
-            f["recommendation"] = FINDING_ADVICE.get(f["finding"], f["recommendation"])
-        data["decisions"] = [(d[0], d[1], DECISION_ADVICE.get(d[1], d[2]), *d[3:]) for d in data.get("decisions") or []]
-        from ...pipeline import PATTERN_NOTES
-        notes = {PATTERN_NOTES[k]: PATTERN_NOTES[k].removesuffix(end) + inc for k, (end, inc) in NOTE_ADVICE.items()}
-        for m in data.get("measures") or []:
-            m["notes"] = [notes.get(n, n) for n in m.get("notes") or []]
+        data[self.name]["advice"] = incorta_advice(data)
 
     def emulator(self, plan: dict, frames: dict) -> object | None:
         from ...reconcile.emulate import Emulator

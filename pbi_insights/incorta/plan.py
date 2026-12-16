@@ -3679,11 +3679,13 @@ class IncortaPlanner:
 
     # ---- decisions and manual checks --------------------------------------------------------------------------
     def _model_decisions(self):
+        from ..targets.incorta.adapter import incorta_advice     # the plan is built before data["incorta"] exists
+        advice = incorta_advice(self.data)["decisions"]
         for d in self.data.get("decisions") or []:
             did, text, options, rec = (list(d) + ["", "", "", ""])[:4]
             if str(text).startswith(("First target tool", "Where the logic lives")):
                 continue                    # answered by the spec: Incorta, logic placed layer by layer
-            self.decision("Workbook finding", text, options, rec, f"from the migration workbook ({did})",
+            self.decision("Workbook finding", text, advice.get(text, options), rec, f"from the migration workbook ({did})",
                           source="Workbook", rule="workbook_finding", about=[did])
         composite = [j for j in self.joins if j.get("composite_from")]
         if composite:

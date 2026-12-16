@@ -2,6 +2,7 @@
 no runnable code), whose capabilities.yaml carry the researched notes with support unknown and nothing proven."""
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import pytest
@@ -61,8 +62,9 @@ def test_planned_target_drafts_import(name):
     assert registry.names() == ["incorta"]
 
 
-def test_incorta_adapter_restores_findings_text():
-    """The core findings and open decisions are neutral; the Incorta adapter puts back today's Incorta advice."""
+def test_incorta_adapter_keeps_findings_advice_apart():
+    """The core findings and open decisions are neutral; the Incorta adapter keeps today's Incorta advice in
+    data["incorta"]["advice"] and leaves the shared text as it is."""
     from pbi_insights.analyze.findings import build_decisions
     from pbi_insights.targets.incorta.adapter import IncortaAdapter
     neutral = [{"finding": "Row-level security roles", "recommendation": "Re-implement security in the target tool."},
@@ -73,25 +75,33 @@ def test_incorta_adapter_restores_findings_text():
                {"finding": "Hard-coded years", "recommendation": "Keep."}]
     data = {"findings": [dict(f) for f in neutral], "decisions": build_decisions(neutral)}
     assert not [d for d in data["decisions"] if "Incorta" in " ".join(d)]
+    shared = json.dumps(data)
+    data["incorta"] = {}
     IncortaAdapter().advise(data)
-    assert [f["recommendation"] for f in data["findings"]] == [
-        "Re-implement security in the target tool (Incorta session variables and security filters).",
-        "On a flat joined dataset the dimension part is repeated per fact row. Use the two-step SQL in the Insight "
-        "SQL tab (an insight-grain MV in Incorta).",
-        "Exclude them from dashboard filters (Incorta: a groupBy() level-based measure).", "Keep."]
-    assert [d[2] for d in data["decisions"]] == [
-        "Keep as is, or parameterise", "Rebuild RLS in Incorta",
-        "SQL views at the source, or in Incorta (MVs and formulas)", "Replicate them for sign-off, or fix them"]
+    assert json.dumps({k: v for k, v in data.items() if k != "incorta"}) == shared
+    assert data["incorta"]["advice"]["findings"] == {
+        "Measures mixing fact and dimension grains":
+            "On a flat joined dataset the dimension part is repeated per fact row. Use the two-step SQL in the "
+            "Insight SQL tab (an insight-grain MV in Incorta).",
+        "Measures that ignore filters": "Exclude them from dashboard filters (Incorta: a groupBy() level-based measure).",
+        "Row-level security roles":
+            "Re-implement security in the target tool (Incorta session variables and security filters)."}
+    assert data["incorta"]["advice"]["decisions"] == {
+        "Security model": "Rebuild RLS in Incorta",
+        "Where the logic lives": "SQL views at the source, or in Incorta (MVs and formulas)"}
 
 
-def test_incorta_adapter_restores_pattern_notes():
-    """The core's pattern notes on measures are neutral; the Incorta adapter puts back today's Incorta wording."""
+def test_incorta_adapter_keeps_pattern_notes_apart():
+    """The core's pattern notes on measures are neutral; the Incorta adapter keeps today's Incorta wording per
+    measure in data["incorta"]["advice"]["measure_notes"] (only the measures whose note has one)."""
     from pbi_insights.pipeline import PATTERN_NOTES
     from pbi_insights.targets.incorta.adapter import IncortaAdapter
-    data = {"findings": [], "decisions": [], "measures": [{"notes": ["first", note]} for note in PATTERN_NOTES.values()]}
+    data = {"findings": [], "decisions": [], "incorta": {},
+            "measures": [{"name": f"M{i}", "notes": ["first", note]} for i, note in enumerate(PATTERN_NOTES.values())]}
     assert not [n for n in PATTERN_NOTES.values() if "Incorta" in n]
     IncortaAdapter().advise(data)
-    assert [m["notes"] for m in data["measures"]] == [["first", n] for n in [
+    assert [m["notes"][1] for m in data["measures"]] == list(PATTERN_NOTES.values())
+    assert data["incorta"]["advice"]["measure_notes"] == {f"M{i}": n for i, n in enumerate([
         "Mixes a fact-table aggregate with a dimension-table aggregate. On one flat joined dataset the dimension part "
         "repeats per fact row: compute each part at its own grain (Insight SQL tab, an insight-grain MV in Incorta).",
         "Aggregates a dimension table: build it on a dataset of that table only, not on the fact join (which would "
@@ -100,7 +110,8 @@ def test_incorta_adapter_restores_pattern_notes():
         "level-based measure).",
         "Takes a total with some filters or groupings removed (ALL / REMOVEFILTERS / ALLSELECTED on columns or a lookup "
         "table): a window over the insight's rows in SQL (Insight SQL tab), a groupBy() level-based measure in Incorta.",
-        "Uses time-intelligence functions: rebuild with a date table (period offsets in SQL)."]]
+        "Uses time-intelligence functions: rebuild with a date table (period offsets in SQL).",
+    ]) if "Incorta" in n}
 
 
 @pytest.mark.parametrize("name", PLANNED)
