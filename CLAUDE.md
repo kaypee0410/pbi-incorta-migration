@@ -24,6 +24,9 @@ This file is a starter: grow it as the project grows (decisions, conventions, go
 4. `analyze/dax_parser.py` -> `analyze/dax_translate.py` -> IR (`analyze/ir.py`) -> `analyze/sqlrender.py`. The IR
    contract: `ir.to_json` / `from_json` (`IR_VERSION`, `pbi_insights/contracts/ir.schema.json`), and `ir.fingerprint`
    (shape hash, no names or literals); the inventory JSON writes the IR this way, plus `ir_version` and `provenance`.
+   The core reviews only what the DAX cannot express (`Translation.source_reviews`); a target's own limits are its
+   `gaps(ir, functions)`. Translator notes are neutral; Incorta's wording is `targets/incorta/adapter.note_advice`
+   (shown in its package, kept in `data["incorta"]["advice"]["measure_notes"]`).
 5. `analyze/planner.py` + `analyze/querygen.py`: one build plan and one reference SQL query per visual.
 6. `analyze/sources.py` (target views), `analyze/findings.py`, `analyze/formulas.py` (tool drafts),
    `analyze/profile.py` (optional: profile saved data, test-run every query on SQLite).
@@ -196,7 +199,9 @@ This file is a starter: grow it as the project grows (decisions, conventions, go
 - Time intelligence: period to date and period back / forward are translated (DATEADD / SAMEPERIODLASTYEAR /
   PARALLELPERIOD / PREVIOUSxxx / NEXTxxx by month, quarter, year -> TimeShift(ago), `ir.ago_ready`; Incorta
   ago(d, rollBack, "PART"), generic SQL by DATEADD's month-end rule, library time_shift.yaml + sql/period_back*.sql;
-  DAY shifts stay a review). Still open: a DATESxTD used as the table of an iterator (AVERAGEX(DATESYTD(...), ...)).
+  a DAY shift or a shift inside a shift by another period translates in the core as a generic SQL gap; Incorta
+  flags it through `TargetAdapter.gaps` / `targets/incorta/capabilities.py`, and its formula writer refuses it).
+  Still open: a DATESxTD used as the table of an iterator (AVERAGEX(DATESYTD(...), ...)).
 - Incorta plan round trip: read an edited Incorta Workbook back (approved rows) and regenerate the package.
 - TOPN-style measures (Top N share) have no automatic Incorta home: Decision Log + manual design.
 - Thin reports (live connection) have no model inside: export a .pbit or use the model's own .pbix.

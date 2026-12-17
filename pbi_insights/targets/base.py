@@ -29,6 +29,10 @@ class TargetAdapter(typing.Protocol):
         """Keep the target's own wording of the shared findings, open decisions and notes in data[name]["advice"]
         (after its package is built); the shared text stays neutral."""
 
+    def gaps(self, node, functions=()) -> list[str]:
+        """Review texts for what the target cannot build from a translated IR node (its capability limits);
+        `functions`: the DAX functions of the measure, to name them in the text."""
+
     def emulator(self, plan: dict, frames: dict) -> object | None:
         """Something that runs the build on saved rows for the reconcile, or None."""
 

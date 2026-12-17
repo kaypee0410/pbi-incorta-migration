@@ -19,6 +19,7 @@ from ..analyze.dax_parser import DaxSyntaxError, parse_dax
 from ..analyze.dax_translate import Translator, _Ctx
 from ..analyze.ir import Col, Null, OuterCol, cols_in, reviews_in
 from ..analyze.sqlrender import Renderer, column, literal, table_ref
+from ..targets.incorta.adapter import note_advice
 
 DIALECT = "spark"
 BOUNDS = "__bounds__"
@@ -269,7 +270,7 @@ def table_mv_sql(table: str, source_cols: list[str], calc_cols: list[str], deps:
                 reviews += [f"{c}: {r}" for r in tr.reviews]
                 flag = "[MANUAL CHECK REQUIRED] " + "; ".join(tr.reviews)
             items.append((f"-- {c}  |  DAX: {one_line(dax)}\n    {expr} AS {sid(names.column(table, c))}", flag))
-            notes += [f"{c}: {n}" for n in tr.notes]
+            notes += [f"{c}: {note_advice(n)}" for n in tr.notes]
         name = f"calc_{snake(table)}_{i}"
         what = "read the source columns" if i == 1 else f"read the columns of step {i - 1}"
         ctes.append((name, f"-- Step {i}: calculated columns that {what}\n  SELECT\n    src.*,\n"

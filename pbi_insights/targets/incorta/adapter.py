@@ -25,15 +25,38 @@ NOTE_ADVICE = {    # pattern (pipeline.PATTERN_NOTES) -> (the neutral note's end
     "Total at a coarser grain (ALL)": ("(Insight SQL tab).", "(Insight SQL tab), a groupBy() level-based measure in Incorta."),
 }
 
+# translator notes (analyze/dax_translate.py): (start, the neutral note's ending, its Incorta ending)
+TRANSLATOR_NOTE_ADVICE = (
+    ("LOOKUPVALUE fails when", "the MAX of the matches.",
+     "the MAX of the matches and Incorta lookup() needs a key on the search column(s)."),
+    ("RANKX over ALLSELECTED", "the slicers leave.", "the slicers leave; the Incorta rank does the same."),
+    ("the period reads SELECTEDVALUE(", "no anchor (blank).", "no anchor (blank); Incorta reads the insight's dates"),
+    ("the date filter reads SELECTEDVALUE(", "no anchor (blank).",
+     "no anchor (blank); Incorta reads the insight's date"),
+)
+
+
+def note_advice(text: str) -> str:
+    """A translator note in Incorta's wording (TRANSLATOR_NOTE_ADVICE); any other note unchanged."""
+    for start, end, inc in TRANSLATOR_NOTE_ADVICE:
+        if text.startswith(start) and text.endswith(end):
+            return text.removesuffix(end) + inc
+    return text
+
 
 def incorta_advice(data: dict) -> dict:
     """Today's Incorta wording of the shared (neutral) text: finding title -> recommendation, open decision topic ->
-    options, measure -> its pattern note; only the entries that have one, sorted. The shared text is not changed."""
+    options, measure -> its pattern and translator notes that have one (joined); only the entries that have one,
+    sorted. The shared text is not changed."""
     from ...pipeline import PATTERN_NOTES
     notes = {PATTERN_NOTES[k]: PATTERN_NOTES[k].removesuffix(end) + inc for k, (end, inc) in NOTE_ADVICE.items()}
     findings = {f["finding"]: FINDING_ADVICE[f["finding"]] for f in data.get("findings") or [] if f["finding"] in FINDING_ADVICE}
     decisions = {d[1]: DECISION_ADVICE[d[1]] for d in data.get("decisions") or [] if d[1] in DECISION_ADVICE}
-    measure_notes = {m["name"]: notes[n] for m in data.get("measures") or [] for n in m.get("notes") or [] if n in notes}
+    measure_notes = {}
+    for m in data.get("measures") or []:
+        advised = [notes.get(n) or note_advice(n) for n in m.get("notes") or [] if n in notes or note_advice(n) != n]
+        if advised:
+            measure_notes[m["name"]] = " ".join(advised)
     return {"decisions": dict(sorted(decisions.items())), "findings": dict(sorted(findings.items())),
             "measure_notes": dict(sorted(measure_notes.items()))}
 
@@ -78,6 +101,10 @@ class IncortaAdapter:
 
     def advise(self, data: dict) -> None:
         data[self.name]["advice"] = incorta_advice(data)
+
+    def gaps(self, node, functions=()) -> list[str]:
+        from .capabilities import gaps
+        return gaps(node, functions)
 
     def emulator(self, plan: dict, frames: dict) -> object | None:
         from .emulate import Emulator

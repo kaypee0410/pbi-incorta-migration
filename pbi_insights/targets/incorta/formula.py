@@ -12,6 +12,7 @@ from ...analyze.formulas import IR_AGG_DAX, ToolFormula, _unparen, _Unsupported,
 from ...analyze.ir import (Agg, BlankArith, Bin, CalendarCount, Case, Col, Fn, Lit, Lookup, Null, Rank, SafeDiv, Star,
                            TimeShift, Total, Un, ptd_ready)
 from ...library import lib
+from .capabilities import gaps
 
 AGG_NAMES = {f: lib().incorta_function(d) for f, d in IR_AGG_DAX.items()}     # library/functions.yaml
 
@@ -118,6 +119,8 @@ class IncortaFormula(ToolFormula):
         """The shift as an extra argument of every aggregate of its expression (library time_shift / period_to_date):
         ago(<date>, <rollBack>, "<DATEPART>"), toDate(<date>, "<DATEPART>"). A shift inside a shift by the same period
         adds up (one ago()); a translated period to date inside a shift is ago(toDate(<date>, ...), <rollBack>, ...)."""
+        if n.kind == "ago" and gaps(n):          # a day shift, a shift by another period inside: no ago() form
+            raise _Unsupported()
         d = self.col(n.date)
         outer = self._ago
         if n.kind == "ago":

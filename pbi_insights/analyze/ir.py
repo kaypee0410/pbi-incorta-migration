@@ -182,10 +182,12 @@ SHIFT_MONTHS = {"Month": 1, "Quarter": 3, "Year": 12}       # the parts ago() an
 def ago_ready(n) -> bool:
     """A period back / forward of DATEADD / SAMEPERIODLASTYEAR / PARALLELPERIOD / PREVIOUSxxx / NEXTxxx (library
     time_shift) whose aggregates reach the date table, by month, quarter or year (translated): Incorta ago(), the
-    shifted-dates SQL. Inside it only translated shifts (another ago_ready of the same part, a ptd_ready)."""
+    shifted-dates SQL. Inside it only translated shifts of the same date column (another ago_ready of the same part,
+    a ptd_ready): a shift by another period or of another date column stays a SQL gap."""
     if not (isinstance(n, TimeShift) and n.kind == "ago" and not n.whole and n.part in SHIFT_MONTHS and n.joins):
         return False
-    return all(x is n or ago_ready(x) or ptd_ready(x) for x in walk(n) if isinstance(x, TimeShift))
+    return all(x is n or (x.date == n.date and ((ago_ready(x) and x.part == n.part) or ptd_ready(x)))
+               for x in walk(n) if isinstance(x, TimeShift))
 
 
 @dataclass(frozen=True)

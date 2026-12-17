@@ -14,6 +14,8 @@ import datetime as dt
 import pytest
 
 from pbi_insights.analyze.dax_translate import AGO_PATTERN, ModelIndex, Translator, classify_measure
+from pbi_insights.analyze.formulas import _Unsupported
+from pbi_insights.targets.incorta.capabilities import gaps as incorta_gaps
 from pbi_insights.targets.incorta.formula import IncortaFormula
 from pbi_insights.analyze.graph import RelGraph
 from pbi_insights.analyze.ir import Bin, Col, Lit, TimeShift, ago_ready, sql_gaps, walk
@@ -125,15 +127,22 @@ def test_a_shift_inside_a_period_to_date(tr, name):
 
 
 @pytest.mark.parametrize("name,fn", [("Day", "DATEADD"), ("Prev Day", "PREVIOUSDAY"), ("Next Day", "NEXTDAY")])
-def test_a_day_shift_is_a_review(tr, name, fn):
+def test_a_day_shift_translates_and_incorta_flags_it(tr, name, fn):
+    """The core keeps the day shift (a generic SQL gap, neutral text); Incorta ago() cannot move by day: its gap."""
     t = tr.measure(name)
-    assert t.status == "Needs review" and t.reviews == [T("time_shift", "review_day", function=fn)]
+    n = shift(t.ir)
+    assert n.part == "Day" and not ago_ready(n) and t.source_reviews == []
+    assert t.status == "Needs review" and t.reviews == sql_gaps(t.ir)
     assert classify_measure(t, False, translator()[1]) == ("Time intelligence (needs review)", "High")
+    assert incorta_gaps(t.ir, t.functions) == [T("time_shift", "review_day", function=fn)]
+    with pytest.raises(_Unsupported):
+        incorta(t.ir)
 
 
-def test_mixed_parts_and_a_number_that_is_not_a_literal_are_reviews(tr):
+def test_mixed_parts_translate_and_a_number_that_is_not_a_literal_is_a_review(tr):
     mixed, var = tr.measure("Mixed"), tr.measure("Var n")
-    assert mixed.reviews == [T("time_shift", "review_mixed", a="1 month", b="1 year")]
+    assert mixed.source_reviews == [] and mixed.reviews == sql_gaps(mixed.ir) and not ago_ready(mixed.ir)
+    assert incorta_gaps(mixed.ir, mixed.functions) == [T("time_shift", "review_mixed", a="1 month", b="1 year")]
     assert var.reviews == [T("time_shift", "review_number", function="DATEADD")]
 
 

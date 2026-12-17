@@ -19,7 +19,9 @@ import re
 from collections import Counter
 
 from ..analyze.dax_parser import walk as dax_walk
-from ..analyze.dax_translate import SQL_GAP_PREFIXES, ModelIndex, Translator, fiscal_start
+from ..analyze.dax_translate import ModelIndex, Translator, fiscal_start
+from ..targets.incorta.adapter import note_advice
+from ..targets.incorta.capabilities import gaps as incorta_gaps
 from ..analyze.formulas import _Unsupported
 from ..targets.incorta.formula import IncortaFormula
 from ..analyze.graph import RelGraph
@@ -1126,7 +1128,7 @@ class IncortaPlanner:
                 if any(isinstance(n, CorrAgg) for n in walk(ir)):
                     needs_mv = True
                     reasons.append(f"{c} aggregates the table for each row ({_corr_text(ir)})")
-                elif [r for r in tr.reviews if not r.startswith(SQL_GAP_PREFIXES)]:
+                elif tr.source_reviews or incorta_gaps(ir, tr.functions):
                     needs_mv = True
                     reasons.append(f"{c}: {tr.reviews[0]}")
                 elif self.formula(ir)[0] is None:
@@ -1146,7 +1148,7 @@ class IncortaPlanner:
                 inline = bool(deps.get(c))
                 ir = self.translator.calc_column(name, c, inline_calc=True).ir if inline else tr.ir
                 text, used = self.formula(ir)
-                notes = list(tr.notes)
+                notes = [note_advice(n) for n in tr.notes]
                 if inline:
                     notes.append(f"repeats the logic of {', '.join(deps[c])}: an Incorta formula column cannot use another "
                                  f"formula column of the same table")
@@ -1756,7 +1758,7 @@ class IncortaPlanner:
         for m in self.measures:
             tr = m.get("translation")
             ir = tr.ir if tr is not None else None
-            hard = [r for r in (tr.reviews if tr else []) if not r.startswith(SQL_GAP_PREFIXES)]
+            hard = (tr.source_reviews + incorta_gaps(ir, tr.functions)) if tr else []
             view = ident(m.get("display_folder") or m["table"])
             self.names.views[m["name"]] = view
             base_name, n = ident(m["name"]), 2
@@ -1793,14 +1795,15 @@ class IncortaPlanner:
             for r in h.reads:                        # the reviews of an mv measure it reads stay in that MV
                 ytr = (self.mindex.get(r["ref"]) or {}).get("translation")
                 if ytr is not None and ytr.ir is not None and ir is not None and repr(ytr.ir) in repr(ir):
-                    hard = [x for x in hard if x not in (ytr.reviews or [])]
+                    hard = [x for x in hard if x not in (ytr.reviews or []) + incorta_gaps(ytr.ir, ytr.functions)]
                 elif not r["column"]:
                     row["notes"].append(T("mv_read", "note_reader_context", ref=f"[{r['ref']}]", mv=r["mv"],
                                           parts=", ".join(p["column"] for mv in self.mvs if mv["name"] == r["mv"]
                                                           for p in mv.get("parts") or [])))
             for b in h.blocked_by:                   # what it waits for is that measure's design, not its own
                 btr = (self.mindex.get(b) or {}).get("translation")
-                hard = [x for x in hard if x not in ((btr.reviews or []) if btr is not None else [])]
+                hard = [x for x in hard if x not in (((btr.reviews or []) + incorta_gaps(btr.ir, btr.functions))
+                                                     if btr is not None else [])]
             ignore_on = th["ignore_on"] if th else []
             if ignore_on:
                 row["checks"] = list(dict.fromkeys(row["checks"] + th["checks"]))

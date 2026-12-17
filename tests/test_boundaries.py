@@ -29,8 +29,7 @@ def _imports(source: str, package: list[str]) -> list[str]:
 
 # target words per core file today; a count may stay or fall, never rise, and a file not listed must have none
 TOOL_WORDS = re.compile(r"(?i)incorta|quicksight|tableau|qlik")
-TOOL_WORDS_ALLOWED = {
-    "analyze/dax_translate.py": 10,
+TOOL_WORDS_ALLOWED = {                    # A10: analyze/dax_translate.py fell from 10 to 0 and left the list
     "analyze/ir.py": 2,
     "analyze/querygen.py": 2,
     # A8: the reconcile result text "Extra rows in Incorta" and the key rows_incorta stay unchanged in Phase A

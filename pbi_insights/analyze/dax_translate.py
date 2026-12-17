@@ -132,6 +132,12 @@ class Translation:
     explanation: str = ""
     is_alias: bool = False
 
+    @property
+    def source_reviews(self) -> list[str]:
+        """The reviews about the DAX itself: every review except the gaps of the generic SQL (SQL_GAP_PREFIXES),
+        which a target may build natively. A target adds its own limits (TargetAdapter.gaps)."""
+        return [r for r in self.reviews if not r.startswith(SQL_GAP_PREFIXES)]
+
 
 @dataclass
 class _Ctx:
@@ -547,7 +553,7 @@ class Translator:
                               Agg("MAX", expr, table, False, ctx.pred)),), alt)
         if name == "ISINSCOPE" and len(a) == 1:
             col = self.column_arg(a[0], ctx)
-            if col:                                   # known per visual from its grouping (Incorta formulas)
+            if col:                                   # known per visual from its grouping (a target's formulas)
                 return Fn("ISINSCOPE", (Col(*col),))
         level = next((x for x in a if isinstance(x, tuple) and x and x[0] == "datepart"), None)
         if level is not None:                         # MAX(T[Date].[MonthNo]), SELECTEDVALUE(...): the level's reason
@@ -712,8 +718,7 @@ class Translator:
             i += 2
         default = self.tr(a[i], ctx) if i < len(a) else None
         self.pattern("Lookup (LOOKUPVALUE)")
-        self.note("LOOKUPVALUE fails when several rows match; the SQL takes the MAX of the matches and "
-                  "Incorta lookup() needs a key on the search column(s).")
+        self.note("LOOKUPVALUE fails when several rows match; the SQL takes the MAX of the matches.")
         return Lookup(Col(*res), tuple(pairs), default)
 
     def rankx(self, a, ctx: _Ctx):
@@ -729,7 +734,7 @@ class Translator:
             elif all(self.table_arg(x) for x in tbl[2]):
                 over = tuple(self.table_arg(x) for x in tbl[2])
             if tbl[1] == "ALLSELECTED":
-                self.note("RANKX over ALLSELECTED ranks only the values the slicers leave; the Incorta rank does the same.")
+                self.note("RANKX over ALLSELECTED ranks only the values the slicers leave.")
         elif self.table_arg(tbl):
             over = (self.table_arg(tbl),)
         if over is None:
@@ -807,15 +812,8 @@ class Translator:
 
     def _shift(self, node: TimeShift):
         """A shift of the dates in view (kind ago) with its date joins (_date_joins; none: a SQL gap, as before). A shift
-        inside it by another period or of another date column is a review (Incorta ago() moves by one datePart); one by
-        the same period adds up (ago of ago)."""
-        for x in walk(node.expr):
-            if isinstance(x, TimeShift) and x.kind == "ago" and (x.part != node.part or x.date != node.date):
-                return self.review(T("time_shift", "review_mixed", a=f"{abs(x.n)} {x.part.lower()}",
-                                     b=f"{abs(node.n)} {node.part.lower()}"))
-            if isinstance(x, TimeShift) and x.kind == "todate" and x.date != node.date:
-                return self.review(T("time_shift", "review_mixed", a=f"{x.date.table}[{x.date.column}]",
-                                     b=f"{node.date.table}[{node.date.column}]"))
+        inside it by another period or of another date column is kept as written (ir.ago_ready leaves it a SQL gap; a
+        target that moves one date column by one period flags it)."""
         joins = self._date_joins(node)
         return replace(node, joins=joins) if joins else node
 
@@ -934,9 +932,9 @@ class Translator:
 
     def shift_call(self, x, ctx: _Ctx):
         """A shift of the dates in view (library time_shift: DATEADD, SAMEPERIODLASTYEAR, PARALLELPERIOD,
-        PREVIOUSxxx, NEXTxxx) -> (date Col, n, part): n periods back (negative: forward, as Incorta ago()'s rollBack).
-        A review text when Incorta ago() cannot express it (a day shift, a number that is not a literal, another
-        argument); None when x is not a shift call."""
+        PREVIOUSxxx, NEXTxxx) -> (date Col, n, part): n periods back (negative: forward). A review text when the DAX
+        cannot be read exactly (a number that is not a literal, another argument); None when x is not a shift call.
+        A day shift translates; a target that cannot move by day flags it (TargetAdapter.gaps)."""
         if not (isinstance(x, tuple) and x and x[0] == "func" and x[1] in SHIFT_FNS):
             return None
         name, a = x[1], x[2]
@@ -961,22 +959,18 @@ class Translator:
                 return T("time_shift", "review_number", function=name)
             if not p:
                 return T("time_shift", "review_date", function=name)
-            if p == "Day":
-                return T("time_shift", "review_day", function=name)
             if name == "PARALLELPERIOD":
                 self.note(T("time_shift", "note_parallel"))
             return d, -n, p
         if name == "SAMEPERIODLASTYEAR":
             return d, 1, "Year"
         part, back = (PREVIOUS[name], 1) if name in PREVIOUS else (NEXT[name], -1)
-        if part == "Day":
-            return T("time_shift", "review_day", function=name)
         self.note(T("time_shift", "note_whole", function=name, which="previous" if back > 0 else "next",
                     part=part.lower()))
         return d, back, part
 
     def time_spec(self, name: str, a, ctx: _Ctx):
-        """(date column, kind, n, part) for the time-intelligence filters Incorta's ago() / toDate() cover; a period to
+        """(date column, kind, n, part) for the time-intelligence filters a shift / period to date covers; a period to
         date over shifted dates (DATESxTD(<shift>(d))) adds (n, part) of the shift as a 7th item. A review text when a
         shift cannot be translated (shift_call); None for anything else."""
         if name in SHIFT_FNS:
@@ -1166,13 +1160,13 @@ class Translator:
         self.pattern("Calendar period count")
         if spec.anchor == "SELECTEDVALUE":
             self.note(f"the period reads SELECTEDVALUE({d.table}[{d.column}]): with several dates selected Power BI has "
-                      f"no anchor (blank); Incorta reads the insight's dates")
+                      f"no anchor (blank).")
         return CalendarCount(spec.table, key, label, d, spec.part, spec.todate, spec.func,
                              Hidden(arg) if arg is not None else None, Hidden(cond) if cond is not None else None)
 
     def _period(self, a, ctx: _Ctx):
         """A hand-written period filter (analyze/periods.py): period to date, or the whole period n back of the
-        anchor -> TimeShift (Incorta toDate() / ago(), the period MV per insight). None for anything else."""
+        anchor -> TimeShift (a period to date or a shift, per insight or a period table). None for anything else."""
         from .periods import calculate_spec
         resolve = self._avar(ctx)
         spec = calculate_spec(a, resolve, lambda n: self.column_arg(n, ctx), self.table_arg)
@@ -1187,7 +1181,7 @@ class Translator:
         self.pattern("Time intelligence")
         if spec.anchor == "SELECTEDVALUE":
             self.note(f"the date filter reads SELECTEDVALUE({d.table}[{d.column}]): with several dates selected Power BI "
-                      f"has no anchor (blank); Incorta reads the insight's date")
+                      f"has no anchor (blank).")
         return node
 
     def _calculate(self, a, ctx: _Ctx):
@@ -1562,7 +1556,7 @@ def classify_measure(tr: Translation, ast_is_alias: bool, graph=None) -> tuple[s
     if ast_is_alias:
         return "Alias", "Low"
     if tr.reviews:
-        hard = [r for r in tr.reviews if not r.startswith(SQL_GAP_PREFIXES)]
+        hard = tr.source_reviews
         if "Time intelligence" in tr.patterns and not [r for r in hard if "time intelligence" not in r]:
             return "Time intelligence (needs review)", "High"
         if not hard and "Ranking (RANKX)" in tr.patterns:
