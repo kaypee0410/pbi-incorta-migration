@@ -21,7 +21,9 @@ This file is a starter: grow it as the project grows (decisions, conventions, go
 2. `extract/model.py` reads the semantic model: VertiPaq via pbixray for .pbix, TMSL JSON for .pbit/.bim.
 3. `extract/mquery.py` decodes Power Query M (connector, server, database, native SQL, renames, types);
    `extract/sqllineage.py` parses the native SQL with sqlglot (objects, column lineage, risky patterns).
-4. `analyze/dax_parser.py` -> `analyze/dax_translate.py` -> IR (`analyze/ir.py`) -> `analyze/sqlrender.py`.
+4. `analyze/dax_parser.py` -> `analyze/dax_translate.py` -> IR (`analyze/ir.py`) -> `analyze/sqlrender.py`. The IR
+   contract: `ir.to_json` / `from_json` (`IR_VERSION`, `pbi_insights/contracts/ir.schema.json`), and `ir.fingerprint`
+   (shape hash, no names or literals); the inventory JSON writes the IR this way, plus `ir_version` and `provenance`.
 5. `analyze/planner.py` + `analyze/querygen.py`: one build plan and one reference SQL query per visual.
 6. `analyze/sources.py` (target views), `analyze/findings.py`, `analyze/formulas.py` (tool drafts),
    `analyze/profile.py` (optional: profile saved data, test-run every query on SQLite).

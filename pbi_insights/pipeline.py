@@ -17,7 +17,7 @@ from .analyze.sources import build_view, column_source, source_dialect
 from .analyze.sqlrender import Renderer, column, lookup_subquery
 from .analyze.tabs import TabModel
 from .analyze.dax_translate import AGO_PATTERN, PTD_PATTERN, fiscal_start
-from .analyze.ir import ptd_ready, walk
+from .analyze.ir import IR_VERSION, fingerprint, ptd_ready, to_json, walk
 from .library import T
 from .sources.pbix_file import PbixFileSource
 from .targets import registry as targets
@@ -106,8 +106,8 @@ class Result:
 def _jsonable(o):
     if dataclasses.is_dataclass(o) and not isinstance(o, type):
         if type(o).__module__.endswith(".ir"):
-            return repr(o)
-        return {k: _jsonable(v) for k, v in dataclasses.asdict(o).items() if k != "ir"}
+            return to_json(o)                     # the IR contract (contracts/ir.schema.json)
+        return {f.name: _jsonable(getattr(o, f.name)) for f in dataclasses.fields(o)}
     if isinstance(o, dict):
         return {str(k): _jsonable(v) for k, v in o.items() if not str(k).startswith("_")}
     if isinstance(o, (list, tuple, set)):
@@ -132,6 +132,7 @@ def _measure_extras(m: dict) -> None:
         notes.append(f"Same value as [{m['depends_on'][0]}]: reuse that measure under a new name.")
     notes += [f"REVIEW: {r}" for r in tr.reviews]
     m["notes"] = notes
+    m["fingerprint"] = fingerprint(tr.ir)        # the IR's shape, no names or literals
 
 
 def analyze(path: str | Path, options: Options | None = None, progress=None) -> dict:
@@ -139,7 +140,7 @@ def analyze(path: str | Path, options: Options | None = None, progress=None) -> 
     options = options or Options()
     say = progress or (lambda i, msg: None)
     t0 = time.time()
-    bundle = PbixFileSource().open(path, progress=say)    # steps 0-3; bundle.provenance joins the output in A9
+    bundle = PbixFileSource().open(path, progress=say)    # steps 0-3
     report, model, sources = bundle.report, bundle.model, bundle.sources
     src_dialect = source_dialect(sources)
     dialect = SQL_DIALECT
@@ -212,7 +213,8 @@ def analyze(path: str | Path, options: Options | None = None, progress=None) -> 
     opts = {k: v for k, v in dataclasses.asdict(options).items() if k != "targets"}
     data = {"summary": summary, "options": opts, "report": report, "model": model,
             "sources": sources, "measures": measures, "plans": plans, "views": views, "findings": findings,
-            "decisions": decisions, "checks": checks, "graph": planner.graph, "naming": planner.naming}
+            "decisions": decisions, "checks": checks, "graph": planner.graph, "naming": planner.naming,
+            "ir_version": IR_VERSION, "provenance": bundle.provenance}
     errors: list[dict] = []
     try:                                          # optional enrichment (AGENTS.md "Errors"): the run goes on
         tabs = TabModel(data)
@@ -221,12 +223,10 @@ def analyze(path: str | Path, options: Options | None = None, progress=None) -> 
         errors.append({"step": "tab_model", "error": type(e).__name__})
         log.warning("pattern matching skipped: the tab model could not be built (%s)", type(e).__name__)
     data["pattern_matches"] = tabs.pattern_matches(errors) if tabs else {}    # library patterns, no home
-    if errors:                                    # each failure is listed
-        data["pattern_match_errors"] = sorted(errors, key=lambda e: (e.get("step", ""), e.get("measure", ""),
-                                                                     e["error"]))
-        if tabs:
-            log.warning("pattern matching failed on %d measure(s) or column(s): see pattern_match_errors",
-                        len(errors))
+    data["pattern_match_errors"] = sorted(errors, key=lambda e: (e.get("step", ""), e.get("measure", ""),
+                                                                 e["error"]))       # always there, [] when none failed
+    if errors and tabs:
+        log.warning("pattern matching failed on %d measure(s) or column(s): see pattern_match_errors", len(errors))
     return data
 
 

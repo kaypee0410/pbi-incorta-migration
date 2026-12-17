@@ -1,0 +1,721 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "$id": "pbi_insights/contracts/ir.schema.json",
+ "title": "IR contract",
+ "description": "The translated DAX of a measure, a calculated column or a filter as plain JSON (pbi_insights.analyze.ir.to_json / from_json): each node is {\"type\": <node>, <field>: <value>, ...}, tuples are arrays. Generated from the IR dataclasses; a change to a node's fields changes ir_version.",
+ "type": "object",
+ "properties": {
+  "ir_version": {
+   "const": "1"
+  },
+  "nodes": {
+   "type": "array",
+   "items": {
+    "$ref": "#/$defs/node"
+   }
+  }
+ },
+ "required": [
+  "ir_version"
+ ],
+ "$defs": {
+  "Col": {
+   "type": "object",
+   "properties": {
+    "type": {
+     "const": "Col"
+    },
+    "table": {
+     "type": "string"
+    },
+    "column": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "type",
+    "table",
+    "column"
+   ],
+   "additionalProperties": false
+  },
+  "Lit": {
+   "type": "object",
+   "properties": {
+    "type": {
+     "const": "Lit"
+    },
+    "value": {
+     "$ref": "#/$defs/value"
+    }
+   },
+   "required": [
+    "type",
+    "value"
+   ],
+   "additionalProperties": false
+  },
+  "Null": {
+   "type": "object",
+   "properties": {
+    "type": {
+     "const": "Null"
+    }
+   },
+   "required": [
+    "type"
+   ],
+   "additionalProperties": false
+  },
+  "Star": {
+   "type": "object",
+   "properties": {
+    "type": {
+     "const": "Star"
+    }
+   },
+   "required": [
+    "type"
+   ],
+   "additionalProperties": false
+  },
+  "Agg": {
+   "type": "object",
+   "properties": {
+    "type": {
+     "const": "Agg"
+    },
+    "func": {
+     "type": "string"
+    },
+    "arg": {
+     "$ref": "#/$defs/value"
+    },
+    "table": {
+     "type": "string"
+    },
+    "distinct": {
+     "type": "boolean"
+    },
+    "pred": {
+     "$ref": "#/$defs/value"
+    },
+    "replaced": {
+     "$ref": "#/$defs/value"
+    }
+   },
+   "required": [
+    "type",
+    "func",
+    "arg",
+    "table",
+    "distinct",
+    "pred",
+    "replaced"
+   ],
+   "additionalProperties": false
+  },
+  "Bin": {
+   "type": "object",
+   "properties": {
+    "type": {
+     "const": "Bin"
+    },
+    "op": {
+     "type": "string"
+    },
+    "left": {
+     "$ref": "#/$defs/value"
+    },
+    "right": {
+     "$ref": "#/$defs/value"
+    }
+   },
+   "required": [
+    "type",
+    "op",
+    "left",
+    "right"
+   ],
+   "additionalProperties": false
+  },
+  "Un": {
+   "type": "object",
+   "properties": {
+    "type": {
+     "const": "Un"
+    },
+    "op": {
+     "type": "string"
+    },
+    "x": {
+     "$ref": "#/$defs/value"
+    }
+   },
+   "required": [
+    "type",
+    "op",
+    "x"
+   ],
+   "additionalProperties": false
+  },
+  "Case": {
+   "type": "object",
+   "properties": {
+    "type": {
+     "const": "Case"
+    },
+    "whens": {
+     "$ref": "#/$defs/value"
+    },
+    "default": {
+     "$ref": "#/$defs/value"
+    }
+   },
+   "required": [
+    "type",
+    "whens",
+    "default"
+   ],
+   "additionalProperties": false
+  },
+  "Fn": {
+   "type": "object",
+   "properties": {
+    "type": {
+     "const": "Fn"
+    },
+    "name": {
+     "type": "string"
+    },
+    "args": {
+     "$ref": "#/$defs/value"
+    }
+   },
+   "required": [
+    "type",
+    "name",
+    "args"
+   ],
+   "additionalProperties": false
+  },
+  "SafeDiv": {
+   "type": "object",
+   "properties": {
+    "type": {
+     "const": "SafeDiv"
+    },
+    "num": {
+     "$ref": "#/$defs/value"
+    },
+    "den": {
+     "$ref": "#/$defs/value"
+    },
+    "alt": {
+     "$ref": "#/$defs/value"
+    }
+   },
+   "required": [
+    "type",
+    "num",
+    "den",
+    "alt"
+   ],
+   "additionalProperties": false
+  },
+  "BlankArith": {
+   "type": "object",
+   "properties": {
+    "type": {
+     "const": "BlankArith"
+    },
+    "op": {
+     "type": "string"
+    },
+    "left": {
+     "$ref": "#/$defs/value"
+    },
+    "right": {
+     "$ref": "#/$defs/value"
+    }
+   },
+   "required": [
+    "type",
+    "op",
+    "left",
+    "right"
+   ],
+   "additionalProperties": false
+  },
+  "IsNull": {
+   "type": "object",
+   "properties": {
+    "type": {
+     "const": "IsNull"
+    },
+    "x": {
+     "$ref": "#/$defs/value"
+    }
+   },
+   "required": [
+    "type",
+    "x"
+   ],
+   "additionalProperties": false
+  },
+  "InList": {
+   "type": "object",
+   "properties": {
+    "type": {
+     "const": "InList"
+    },
+    "x": {
+     "$ref": "#/$defs/value"
+    },
+    "values": {
+     "$ref": "#/$defs/value"
+    }
+   },
+   "required": [
+    "type",
+    "x",
+    "values"
+   ],
+   "additionalProperties": false
+  },
+  "Scalar": {
+   "type": "object",
+   "properties": {
+    "type": {
+     "const": "Scalar"
+    },
+    "expr": {
+     "$ref": "#/$defs/value"
+    },
+    "table": {
+     "type": "string"
+    },
+    "note": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "type",
+    "expr",
+    "table",
+    "note"
+   ],
+   "additionalProperties": false
+  },
+  "Review": {
+   "type": "object",
+   "properties": {
+    "type": {
+     "const": "Review"
+    },
+    "reason": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "type",
+    "reason"
+   ],
+   "additionalProperties": false
+  },
+  "OuterCol": {
+   "type": "object",
+   "properties": {
+    "type": {
+     "const": "OuterCol"
+    },
+    "table": {
+     "type": "string"
+    },
+    "column": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "type",
+    "table",
+    "column"
+   ],
+   "additionalProperties": false
+  },
+  "CorrAgg": {
+   "type": "object",
+   "properties": {
+    "type": {
+     "const": "CorrAgg"
+    },
+    "func": {
+     "type": "string"
+    },
+    "arg": {
+     "$ref": "#/$defs/value"
+    },
+    "table": {
+     "type": "string"
+    },
+    "distinct": {
+     "type": "boolean"
+    },
+    "pred": {
+     "$ref": "#/$defs/value"
+    },
+    "keys": {
+     "$ref": "#/$defs/value"
+    },
+    "inner": {
+     "$ref": "#/$defs/value"
+    },
+    "host": {
+     "type": "string"
+    },
+    "complex": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "type",
+    "func",
+    "arg",
+    "table",
+    "distinct",
+    "pred",
+    "keys",
+    "inner",
+    "host",
+    "complex"
+   ],
+   "additionalProperties": false
+  },
+  "Lookup": {
+   "type": "object",
+   "properties": {
+    "type": {
+     "const": "Lookup"
+    },
+    "result": {
+     "$ref": "#/$defs/Col"
+    },
+    "keys": {
+     "$ref": "#/$defs/value"
+    },
+    "default": {
+     "$ref": "#/$defs/value"
+    }
+   },
+   "required": [
+    "type",
+    "result",
+    "keys",
+    "default"
+   ],
+   "additionalProperties": false
+  },
+  "TimeShift": {
+   "type": "object",
+   "properties": {
+    "type": {
+     "const": "TimeShift"
+    },
+    "expr": {
+     "$ref": "#/$defs/value"
+    },
+    "date": {
+     "$ref": "#/$defs/Col"
+    },
+    "kind": {
+     "type": "string"
+    },
+    "n": {
+     "type": "integer"
+    },
+    "part": {
+     "type": "string"
+    },
+    "whole": {
+     "type": "boolean"
+    },
+    "year_end": {
+     "type": [
+      "string",
+      "null"
+     ]
+    },
+    "joins": {
+     "$ref": "#/$defs/value"
+    }
+   },
+   "required": [
+    "type",
+    "expr",
+    "date",
+    "kind",
+    "n",
+    "part",
+    "whole",
+    "year_end",
+    "joins"
+   ],
+   "additionalProperties": false
+  },
+  "Rank": {
+   "type": "object",
+   "properties": {
+    "type": {
+     "const": "Rank"
+    },
+    "expr": {
+     "$ref": "#/$defs/value"
+    },
+    "over": {
+     "$ref": "#/$defs/value"
+    },
+    "desc": {
+     "type": "boolean"
+    },
+    "dense": {
+     "type": "boolean"
+    }
+   },
+   "required": [
+    "type",
+    "expr",
+    "over",
+    "desc",
+    "dense"
+   ],
+   "additionalProperties": false
+  },
+  "Total": {
+   "type": "object",
+   "properties": {
+    "type": {
+     "const": "Total"
+    },
+    "expr": {
+     "$ref": "#/$defs/value"
+    },
+    "tables": {
+     "$ref": "#/$defs/value"
+    },
+    "columns": {
+     "$ref": "#/$defs/value"
+    },
+    "independent": {
+     "type": "string"
+    },
+    "kind": {
+     "type": "string"
+    },
+    "keep": {
+     "$ref": "#/$defs/value"
+    }
+   },
+   "required": [
+    "type",
+    "expr",
+    "tables",
+    "columns",
+    "independent",
+    "kind",
+    "keep"
+   ],
+   "additionalProperties": false
+  },
+  "CalendarCount": {
+   "type": "object",
+   "properties": {
+    "type": {
+     "const": "CalendarCount"
+    },
+    "table": {
+     "type": "string"
+    },
+    "key": {
+     "type": "string"
+    },
+    "label": {
+     "type": "string"
+    },
+    "date": {
+     "$ref": "#/$defs/Col"
+    },
+    "part": {
+     "type": "string"
+    },
+    "todate": {
+     "type": "boolean"
+    },
+    "func": {
+     "type": "string"
+    },
+    "arg": {
+     "$ref": "#/$defs/value"
+    },
+    "cond": {
+     "$ref": "#/$defs/value"
+    }
+   },
+   "required": [
+    "type",
+    "table",
+    "key",
+    "label",
+    "date",
+    "part",
+    "todate",
+    "func",
+    "arg",
+    "cond"
+   ],
+   "additionalProperties": false
+  },
+  "Hidden": {
+   "type": "object",
+   "properties": {
+    "type": {
+     "const": "Hidden"
+    },
+    "node": {
+     "$ref": "#/$defs/value"
+    }
+   },
+   "required": [
+    "type",
+    "node"
+   ],
+   "additionalProperties": false
+  },
+  "value": {
+   "anyOf": [
+    {
+     "type": [
+      "string",
+      "number",
+      "boolean",
+      "null"
+     ]
+    },
+    {
+     "type": "array",
+     "items": {
+      "$ref": "#/$defs/value"
+     }
+    },
+    {
+     "$ref": "#/$defs/node"
+    }
+   ]
+  },
+  "node": {
+   "type": "object",
+   "required": [
+    "type"
+   ],
+   "properties": {
+    "type": {
+     "enum": [
+      "Col",
+      "Lit",
+      "Null",
+      "Star",
+      "Agg",
+      "Bin",
+      "Un",
+      "Case",
+      "Fn",
+      "SafeDiv",
+      "BlankArith",
+      "IsNull",
+      "InList",
+      "Scalar",
+      "Review",
+      "OuterCol",
+      "CorrAgg",
+      "Lookup",
+      "TimeShift",
+      "Rank",
+      "Total",
+      "CalendarCount",
+      "Hidden"
+     ]
+    }
+   },
+   "oneOf": [
+    {
+     "$ref": "#/$defs/Col"
+    },
+    {
+     "$ref": "#/$defs/Lit"
+    },
+    {
+     "$ref": "#/$defs/Null"
+    },
+    {
+     "$ref": "#/$defs/Star"
+    },
+    {
+     "$ref": "#/$defs/Agg"
+    },
+    {
+     "$ref": "#/$defs/Bin"
+    },
+    {
+     "$ref": "#/$defs/Un"
+    },
+    {
+     "$ref": "#/$defs/Case"
+    },
+    {
+     "$ref": "#/$defs/Fn"
+    },
+    {
+     "$ref": "#/$defs/SafeDiv"
+    },
+    {
+     "$ref": "#/$defs/BlankArith"
+    },
+    {
+     "$ref": "#/$defs/IsNull"
+    },
+    {
+     "$ref": "#/$defs/InList"
+    },
+    {
+     "$ref": "#/$defs/Scalar"
+    },
+    {
+     "$ref": "#/$defs/Review"
+    },
+    {
+     "$ref": "#/$defs/OuterCol"
+    },
+    {
+     "$ref": "#/$defs/CorrAgg"
+    },
+    {
+     "$ref": "#/$defs/Lookup"
+    },
+    {
+     "$ref": "#/$defs/TimeShift"
+    },
+    {
+     "$ref": "#/$defs/Rank"
+    },
+    {
+     "$ref": "#/$defs/Total"
+    },
+    {
+     "$ref": "#/$defs/CalendarCount"
+    },
+    {
+     "$ref": "#/$defs/Hidden"
+    }
+   ]
+  }
+ }
+}

@@ -7,6 +7,8 @@ grain each aggregate must be computed at (fact vs dimension), which is how fan-o
 """
 from __future__ import annotations
 
+import hashlib
+import json
 from dataclasses import dataclass, field, fields
 
 
@@ -473,3 +475,60 @@ def override(existing, new):
     for c in kept:
         out = and_(out, c)
     return and_(out, new)
+
+
+# ---- contract JSON (pbi_insights/contracts/ir.schema.json) and shape fingerprints --------------------------------
+IR_VERSION = "1"
+_NODES = {cls.__name__: cls for cls in IR_TYPES + (Hidden,)}
+# string fields that say what a node does, not which object it reads: the fingerprint keeps them, every other string
+# (table, column, measure names, review texts, labels) and every literal becomes its type
+_SHAPE_WORDS = {("Agg", "func"), ("Bin", "op"), ("Un", "op"), ("Fn", "name"), ("CorrAgg", "func"),
+                ("TimeShift", "kind"), ("TimeShift", "part"), ("CalendarCount", "part"), ("CalendarCount", "func"),
+                ("Total", "kind")}
+
+
+def to_json(node):
+    """An IR tree -> plain JSON: {"type": <node class>, <field>: <value>, ...} for every field (TimeShift.joins
+    too); tuples become lists; Lit values stay JSON scalars."""
+    if isinstance(node, tuple(_NODES.values())):
+        return {"type": type(node).__name__, **{f.name: to_json(getattr(node, f.name)) for f in fields(node)}}
+    if isinstance(node, (tuple, list)):
+        return [to_json(x) for x in node]
+    if node is None or isinstance(node, (str, bool, int, float)):
+        return node
+    raise TypeError(f"not an IR value: {type(node).__name__}")
+
+
+def from_json(doc):
+    """The inverse of to_json: IR fields hold tuples, never lists, so every JSON list comes back as a tuple."""
+    if isinstance(doc, dict):
+        cls = _NODES.get(doc.get("type"))
+        if cls is None:
+            raise ValueError(f"unknown IR node type: {doc.get('type')!r}")
+        return cls(**{f.name: from_json(doc[f.name]) for f in fields(cls) if f.name in doc})
+    if isinstance(doc, list):
+        return tuple(from_json(x) for x in doc)
+    return doc
+
+
+def _shape(node):
+    """The tree with every name and literal replaced by its type (fields that do not take part in equality, the
+    TimeShift joins, are left out): what fingerprint() hashes."""
+    if isinstance(node, tuple(_NODES.values())):
+        kind = type(node).__name__
+        if kind == "Lit":
+            return [kind, type(node.value).__name__]
+        return [kind] + [_shape(v) if not isinstance(v, str) or (kind, f.name) not in _SHAPE_WORDS else v
+                         for f in fields(node) if f.compare for v in (getattr(node, f.name),)]
+    if isinstance(node, (tuple, list)):
+        return [_shape(x) for x in node]
+    if isinstance(node, bool):
+        return node
+    return type(node).__name__
+
+
+def fingerprint(node) -> str:
+    """The shape fingerprint: fp1: + SHA-256 of _shape(node), the same for any names and literals, never one of
+    them."""
+    text = json.dumps(_shape(node), separators=(",", ":"))
+    return "fp1:" + hashlib.sha256(text.encode("ascii")).hexdigest()
