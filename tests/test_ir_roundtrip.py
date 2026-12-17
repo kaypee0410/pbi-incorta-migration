@@ -81,6 +81,18 @@ def test_ir_contract_matches_its_schema(pbit):
         ir.from_json({"type": "NotANode"})
 
 
+# IR_VERSION -> SHA-256 of contracts/ir.schema.json (line endings as LF): a schema change needs a new version and entry
+SCHEMA_SHA256 = {"1": "fbe903c156c817d58b8749fb11e6f7f14eeb93d2aeaca3f98e1d5befdbc6f2d3"}
+
+
+def test_ir_schema_version_pinned():
+    import hashlib
+    from pbi_insights.analyze.ir import IR_VERSION
+    raw = (ROOT / "pbi_insights" / "contracts" / "ir.schema.json").read_bytes().replace(b"\r\n", b"\n")
+    assert SCHEMA_SHA256.get(IR_VERSION) == hashlib.sha256(raw).hexdigest(), \
+        "ir.schema.json changed: bump IR_VERSION and add its hash to SCHEMA_SHA256"
+
+
 def test_fingerprint_rename_invariant(pbit, tmp_path):
     from pbi_insights.analyze.ir import fingerprint
     a, b = _analyze(pbit), _analyze(_write_renamed(tmp_path / "renamed.pbit"))

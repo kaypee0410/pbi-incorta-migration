@@ -529,6 +529,7 @@ def _shape(node):
 
 def fingerprint(node) -> str:
     """The shape fingerprint: fp1: + SHA-256 of _shape(node), the same for any names and literals, never one of
-    them."""
+    them. It describes the DAX's shape, not the model around it: relationships (TimeShift.joins) are left out on
+    purpose, so a period to date with or without a date relationship has the same fingerprint."""
     text = json.dumps(_shape(node), separators=(",", ":"))
     return "fp1:" + hashlib.sha256(text.encode("ascii")).hexdigest()
